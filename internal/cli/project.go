@@ -285,7 +285,7 @@ func projectReport(ctx context.Context, s *state.Store, p state.Project) (projec
 		if err != nil {
 			r.PlanErr = err.Error()
 		} else {
-			r.Unanswered = project.Unanswered(b)
+			r.Unanswered, r.PlanWarnings = project.Unanswered(b), b.Warnings
 		}
 	}
 	return r, nil
@@ -1514,7 +1514,7 @@ func newMilestoneChainCommand() *cobra.Command {
 			"close runner on release/<M>. Backlog items the plan takes are marked planned. Run it " +
 			"again after a runner failed, even while others still run: done and unfinished nodes are " +
 			"kept, failed and stopped nodes run again, and a queued runner whose node, parents or branch " +
-			"changed is stopped and replaced. A running or done runner whose node's title or type " +
+			"changed is stopped and replaced. A running or done runner whose node's title, type or paths " +
 			"changed is refused: stop a running one and chain again, give a done node a new id. A " +
 			"failed node whose runner created its branch continues on <branch>-r<k>, from that branch " +
 			"when its parents are done, and any other existing branch is refused before anything is " +
@@ -1559,6 +1559,11 @@ func chainMilestone(ctx context.Context, out io.Writer, r *runner.Runner, p stat
 	plan, err := project.ReadPlan(ctx, p.Path, rec, id)
 	if err != nil {
 		return err
+	}
+	if o.Warn != nil {
+		for _, w := range plan.Warnings {
+			o.Warn(w)
+		}
 	}
 	if qs := project.Unanswered(plan); len(qs) > 0 {
 		return fmt.Errorf("the plan of %s leaves %d open question(s) unanswered:\n- %s\nask its plan runner to answer each with the recommended option, commit and report again",

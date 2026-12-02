@@ -63,6 +63,7 @@ type Node struct {
 	Type      string   `json:"type"`
 	Title     string   `json:"title"`
 	DependsOn []string `json:"dependsOn,omitempty"`
+	Paths     []string `json:"paths,omitempty"`
 }
 
 // Worktree describes the git worktree a task runs in.

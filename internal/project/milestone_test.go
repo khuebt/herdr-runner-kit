@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -572,6 +573,18 @@ func TestMilestoneBacklogMoves(t *testing.T) {
 	}
 }
 
+func TestNodeDataListsThePathsInScope(t *testing.T) {
+	d := NewStageData(NewRecord("demo-app"), "/work/demo-app", Tools{}, "", startedAt)
+	NodeData(&d, ChainStep{Node: BlockNode{ID: "F1", Type: NodeFeature, Title: "List", Paths: []string{"src/list/**", "docs/list.md"}}})
+	if want := "- paths (the files in this node's scope): src/list/**, docs/list.md\n```"; !strings.Contains(d.NodeBlock, want) {
+		t.Errorf("node block = %q, want %q", d.NodeBlock, want)
+	}
+	NodeData(&d, ChainStep{Node: BlockNode{ID: "F2", Type: NodeFeature, Title: "Share"}})
+	if strings.Contains(d.NodeBlock, "paths") {
+		t.Errorf("a node without paths lists some: %q", d.NodeBlock)
+	}
+}
+
 func TestMilestoneDataFencesUntrustedText(t *testing.T) {
 	rec := NewRecord("demo-app")
 	rec.ReferenceRepo = "https://user:secret@example.com/ref.git"
@@ -656,7 +669,7 @@ func chainTask(id string, n BlockNode, status task.Status, branch string, after 
 	created := status != task.Queued
 	return &task.Task{
 		ID: id, Project: "demo-app", Stage: "M1/" + n.ID, Status: status, After: after,
-		Node:     &task.Node{ID: n.ID, Type: n.Type, Title: n.Title, DependsOn: n.DependsOn},
+		Node:     &task.Node{ID: n.ID, Type: n.Type, Title: n.Title, DependsOn: n.DependsOn, Paths: n.Paths},
 		Worktree: &task.Worktree{Branch: branch, BranchCreated: &created},
 	}
 }
@@ -677,6 +690,7 @@ func TestChainKeepsAQueuedRunnerOnlyWhileItMatchesItsNode(t *testing.T) {
 		{"another type", []BlockNode{f1, {ID: "F2", Type: NodeIntegrate, Title: "Share", DependsOn: []string{"F1"}}}, true},
 		{"no parent now", []BlockNode{f1, {ID: "F2", Type: NodeFeature, Title: "Share"}}, true},
 		{"another branch", []BlockNode{f1, {ID: "F2", Type: NodeFeature, Title: "Share", DependsOn: []string{"F1"}, Branch: "share"}}, true},
+		{"paths added", []BlockNode{f1, {ID: "F2", Type: NodeFeature, Title: "Share", DependsOn: []string{"F1"}, Paths: []string{"src/share/**"}}}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			steps, err := PlanChain(chainInput(c.plan, tasks))
@@ -718,6 +732,28 @@ func TestChainRefusesARunnerWhoseNodeChanged(t *testing.T) {
 	nodes := []BlockNode{f1, {ID: "integrate", Type: NodeIntegrate, Title: "Merge the lists", DependsOn: []string{"F1"}}}
 	if _, err := PlanChain(chainInput(nodes, tasks)); err == nil || !strings.Contains(err.Error(), "the plan changed node integrate") {
 		t.Fatalf("plan node named integrate: %v", err)
+	}
+}
+
+func TestChainReplacesARunnerWhoseNodePathsChanged(t *testing.T) {
+	f1 := BlockNode{ID: "F1", Type: NodeFeature, Title: "List", Paths: []string{"src/list/**", "docs/list.md"}}
+	plan := &task.Task{ID: "t1", Project: "demo-app", Stage: "M1/plan", Status: task.Done}
+	q1 := chainTask("t2", f1, task.Queued, "feat/M1-F1-list")
+	if steps, err := PlanChain(chainInput([]BlockNode{f1}, []*task.Task{plan, q1})); err != nil || steps[0].Live != q1 {
+		t.Fatalf("same paths: %+v, %v", steps[0], err)
+	}
+	changed := f1
+	changed.Paths = []string{"src/list/**"}
+	if steps, err := PlanChain(chainInput([]BlockNode{changed}, []*task.Task{plan, q1})); err != nil || steps[0].Replace != q1 {
+		t.Fatalf("changed paths: %+v, %v", steps[0], err)
+	}
+	if got := (ChainStep{Node: f1}).TaskNode().Paths; !slices.Equal(got, f1.Paths) {
+		t.Errorf("recorded paths = %v", got)
+	}
+	running := chainTask("t3", f1, task.Running, "feat/M1-F1-list")
+	if _, err := PlanChain(chainInput([]BlockNode{changed}, []*task.Task{plan, running})); err == nil ||
+		!strings.Contains(err.Error(), "the plan changed node F1 (its paths from [src/list/**, docs/list.md] to [src/list/**])") {
+		t.Fatalf("running: %v", err)
 	}
 }
 

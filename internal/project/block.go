@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -55,6 +56,9 @@ type Block struct {
 	Nodes         []BlockNode       `yaml:"nodes"`
 	OpenQuestions []OpenQuestion    `yaml:"openQuestions"`
 	Backlog       []BlockBacklog    `yaml:"backlog"`
+	// Warnings are notes about what ParseBlock tolerated, such as a field of
+	// a node the kit does not know; the caller shows them.
+	Warnings []string `yaml:"-"`
 }
 
 // BlockMilestone is a milestone of a roadmap. Planned is a date,
@@ -82,13 +86,47 @@ const (
 	NodeIntegrate = "integrate"
 )
 
-// BlockNode is one runner of a milestone plan.
+// BlockNode is one runner of a milestone plan. Paths lists the files or
+// globs in the node's scope; the runner is told them, the kit checks none.
+// A node may carry fields the kit does not know, which Unknown names.
 type BlockNode struct {
 	ID        string   `yaml:"id"`
 	Type      string   `yaml:"type"`
 	Title     string   `yaml:"title"`
 	DependsOn []string `yaml:"dependsOn"`
 	Branch    string   `yaml:"branch"`
+	Paths     []string `yaml:"paths"`
+	// Unknown holds the keys of the node's entry that no field above reads.
+	Unknown []string `yaml:"-"`
+}
+
+// UnmarshalYAML reads a node leniently: a key it has no field for does not
+// fail the decode, as it does for the rest of the block, but is kept in
+// Unknown so ParseBlock can warn about it.
+func (n *BlockNode) UnmarshalYAML(value *yaml.Node) error {
+	type plain BlockNode // without this method, and not strict
+	var p plain
+	if err := value.Decode(&p); err != nil {
+		return err
+	}
+	*n = BlockNode(p)
+	n.Unknown = nil
+	if value.Kind != yaml.MappingNode {
+		return nil
+	}
+	known := map[string]bool{}
+	t := reflect.TypeFor[plain]()
+	for i := range t.NumField() {
+		if tag := t.Field(i).Tag.Get("yaml"); tag != "" && tag != "-" {
+			known[strings.Split(tag, ",")[0]] = true
+		}
+	}
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		if k := value.Content[i].Value; !known[k] {
+			n.Unknown = append(n.Unknown, k)
+		}
+	}
+	return nil
 }
 
 // OpenQuestion is a question of a milestone plan and the answer it took.
@@ -157,7 +195,8 @@ func closes(line, fence string) bool {
 }
 
 // ParseBlock reads the first yaml block of a markdown file for consumer c.
-// Decoding is strict, every text field is flattened to one short line,
+// Decoding is strict, except that a node of a milestone plan may carry fields
+// the kit does not know, which Block.Warnings names; every text field is flattened to one short line,
 // sections c does not accept are refused, nodes may depend on features of
 // done milestones, and the block is checked against rec, whose done
 // milestones it may leave out but not change and whose running milestone
@@ -178,6 +217,7 @@ func ParseBlock(markdown []byte, c Consumer, rec Record) (Block, error) {
 		return Block{}, fmt.Errorf("%s: parse the yaml block: %w", c.Name, err)
 	}
 	b.flatten()
+	b.warnUnknown()
 	b.dropDoneDeps(rec)
 	present := map[string]bool{
 		SectionMilestones: len(b.Milestones) > 0, SectionDependencies: len(b.Dependencies) > 0,
@@ -223,12 +263,24 @@ func (b *Block) flatten() {
 		n := &b.Nodes[i]
 		flat(&n.ID, &n.Type, &n.Title, &n.Branch)
 		flatAll(n.DependsOn)
+		flatAll(n.Paths)
+		flatAll(n.Unknown)
 	}
 	for i := range b.OpenQuestions {
 		flat(&b.OpenQuestions[i].Q, &b.OpenQuestions[i].Answer)
 	}
 	for i := range b.Backlog {
 		flat(&b.Backlog[i].ID, &b.Backlog[i].To)
+	}
+}
+
+// warnUnknown adds to b.Warnings one line for each field of a node the kit
+// does not know, naming the node and the field, so a typo is noticed.
+func (b *Block) warnUnknown() {
+	for _, n := range b.Nodes {
+		for _, f := range n.Unknown {
+			b.Warnings = append(b.Warnings, fmt.Sprintf("warning: node %s: unknown field %q is ignored; known fields are id, type, title, dependsOn, branch and paths", n.ID, f))
+		}
 	}
 }
 

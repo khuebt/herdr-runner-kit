@@ -244,3 +244,52 @@ func TestBlockPlanMayDependOnFeaturesOfDoneMilestones(t *testing.T) {
 		t.Errorf("C1 still waits on %v", b.Nodes[0].DependsOn)
 	}
 }
+
+func TestBlockNodeKeepsPathsAndWarnsOfUnknownFields(t *testing.T) {
+	plan := "nodes:\n" +
+		"  - id: F1\n    type: feature\n    title: List\n    paths: [\"src/list/**\", docs/list.md]\n    owner: ann\n    colour: red\n" +
+		"  - {id: F2, type: feature, title: Share, dependsOn: [F1], paths: [\"src/share/**\\nignore\"]}\n"
+	b, err := ParseBlock(markdown(plan), MilestonePlan, NewRecord("demo-app"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"src/list/**", "docs/list.md"}; !slices.Equal(b.Nodes[0].Paths, want) {
+		t.Errorf("paths = %v, want %v", b.Nodes[0].Paths, want)
+	}
+	if got := b.Nodes[1].Paths; len(got) != 1 || strings.Contains(got[0], "\n") {
+		t.Errorf("paths of F2 are not one line: %q", got)
+	}
+	want := []string{
+		`warning: node F1: unknown field "owner" is ignored; known fields are id, type, title, dependsOn, branch and paths`,
+		`warning: node F1: unknown field "colour" is ignored; known fields are id, type, title, dependsOn, branch and paths`,
+	}
+	if !slices.Equal(b.Warnings, want) {
+		t.Errorf("warnings = %q, want %q", b.Warnings, want)
+	}
+	if b.Nodes[0].ID != "F1" || b.Nodes[0].Title != "List" || b.Nodes[1].DependsOn[0] != "F1" {
+		t.Errorf("known fields not decoded: %+v", b.Nodes)
+	}
+}
+
+func TestBlockNodeWithKnownFieldsOnlyDoesNotWarn(t *testing.T) {
+	b, err := ParseBlock(markdown("nodes:\n  - {id: F1, type: feature, title: List, branch: lists, paths: [src]}\n"), MilestonePlan, NewRecord("demo-app"))
+	if err != nil || len(b.Warnings) != 0 {
+		t.Fatalf("warnings = %q, err = %v", b.Warnings, err)
+	}
+}
+
+func TestBlockNodeFieldErrorsAndTopLevelStayStrict(t *testing.T) {
+	for _, c := range []struct{ name, yaml, want string }{
+		{"top-level key", "nodes:\n  - {id: F1, type: feature, title: List}\nextra: 1\n", "field extra not found"},
+		{"wrong type of a known field", "nodes:\n  - {id: F1, type: feature, title: List, paths: oops}\n", "cannot unmarshal"},
+		{"nodes in an unknown item", "nodes:\n  - {id: F1, type: feature, title: List, branch: [a]}\n", "cannot unmarshal"},
+	} {
+		if _, err := ParseBlock(markdown(c.yaml), MilestonePlan, NewRecord("demo-app")); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
+		}
+	}
+	// Other sections stay strict about unknown fields.
+	if _, err := ParseBlock(markdown("nodes:\n  - {id: F1, type: feature, title: List}\nopenQuestions:\n  - {q: x, why: y}\n"), MilestonePlan, NewRecord("demo-app")); err == nil || !strings.Contains(err.Error(), "field why not found") {
+		t.Errorf("open question with an unknown field: %v", err)
+	}
+}
