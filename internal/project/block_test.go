@@ -282,11 +282,15 @@ func TestBlockNodeFieldErrorsAndTopLevelStayStrict(t *testing.T) {
 	for _, c := range []struct{ name, yaml, want string }{
 		{"top-level key", "nodes:\n  - {id: F1, type: feature, title: List}\nextra: 1\n", "field extra not found"},
 		{"wrong type of a known field", "nodes:\n  - {id: F1, type: feature, title: List, paths: oops}\n", "cannot unmarshal"},
+		{"node that is not a mapping", "nodes:\n  - F1\n", "blockNodeFields"},
 		{"nodes in an unknown item", "nodes:\n  - {id: F1, type: feature, title: List, branch: [a]}\n", "cannot unmarshal"},
 	} {
 		if _, err := ParseBlock(markdown(c.yaml), MilestonePlan, NewRecord("demo-app")); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
 		}
+	}
+	if _, err := ParseBlock(markdown("nodes:\n  - F1\n"), MilestonePlan, NewRecord("demo-app")); err == nil || strings.Contains(err.Error(), "project.plain") {
+		t.Errorf("error names an internal type: %v", err)
 	}
 	// Other sections stay strict about unknown fields.
 	if _, err := ParseBlock(markdown("nodes:\n  - {id: F1, type: feature, title: List}\nopenQuestions:\n  - {q: x, why: y}\n"), MilestonePlan, NewRecord("demo-app")); err == nil || !strings.Contains(err.Error(), "field why not found") {

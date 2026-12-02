@@ -1513,8 +1513,9 @@ func newMilestoneChainCommand() *cobra.Command {
 			"branch when they start. Integrate nodes work on integrate/<M>-<id>, the " +
 			"close runner on release/<M>. Backlog items the plan takes are marked planned. Run it " +
 			"again after a runner failed, even while others still run: done and unfinished nodes are " +
-			"kept, failed and stopped nodes run again, and a queued runner whose node, parents or branch " +
-			"changed is stopped and replaced. A running or done runner whose node's title, type or paths " +
+			"kept, failed and stopped nodes run again, and a queued runner whose node (paths included), parents " +
+			"or branch changed is stopped and replaced. A change of paths is ignored for a done runner, and for a " +
+			"running one it applies only to a new run, which a note says. A running or done runner whose node's title or type " +
 			"changed is refused: stop a running one and chain again, give a done node a new id. A " +
 			"failed node whose runner created its branch continues on <branch>-r<k>, from that branch " +
 			"when its parents are done, and any other existing branch is refused before anything is " +
@@ -1629,6 +1630,9 @@ func chainMilestone(ctx context.Context, out io.Writer, r *runner.Runner, p stat
 				}
 			}
 			fmt.Fprintln(out, line)
+			if st.Note != "" {
+				o.Warn(st.Note)
+			}
 			continue
 		}
 		if q := st.Replace; q != nil {

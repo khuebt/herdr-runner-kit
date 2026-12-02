@@ -750,10 +750,19 @@ func TestChainReplacesARunnerWhoseNodePathsChanged(t *testing.T) {
 	if got := (ChainStep{Node: f1}).TaskNode().Paths; !slices.Equal(got, f1.Paths) {
 		t.Errorf("recorded paths = %v", got)
 	}
+	// A done runner is left alone, a running one is kept with a note.
+	done := chainTask("t4", f1, task.Done, "feat/M1-F1-list")
+	if steps, err := PlanChain(chainInput([]BlockNode{changed}, []*task.Task{plan, done})); err != nil || steps[0].Done != done || steps[0].Note != "" {
+		t.Fatalf("done: %+v, %v", steps[0], err)
+	}
 	running := chainTask("t3", f1, task.Running, "feat/M1-F1-list")
-	if _, err := PlanChain(chainInput([]BlockNode{changed}, []*task.Task{plan, running})); err == nil ||
-		!strings.Contains(err.Error(), "the plan changed node F1 (its paths from [src/list/**, docs/list.md] to [src/list/**])") {
-		t.Fatalf("running: %v", err)
+	reordered := f1
+	reordered.Paths = []string{"docs/list.md", "src/list/**"}
+	for _, n := range []BlockNode{changed, reordered} {
+		steps, err := PlanChain(chainInput([]BlockNode{n}, []*task.Task{plan, running}))
+		if err != nil || steps[0].Live != running || !strings.Contains(steps[0].Note, "apply only to a new run") {
+			t.Fatalf("running: %+v, %v", steps[0], err)
+		}
 	}
 }
 

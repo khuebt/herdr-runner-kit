@@ -104,8 +104,8 @@ type BlockNode struct {
 // fail the decode, as it does for the rest of the block, but is kept in
 // Unknown so ParseBlock can warn about it.
 func (n *BlockNode) UnmarshalYAML(value *yaml.Node) error {
-	type plain BlockNode // without this method, and not strict
-	var p plain
+	type blockNodeFields BlockNode // without this method, and not strict
+	var p blockNodeFields
 	if err := value.Decode(&p); err != nil {
 		return err
 	}
@@ -115,7 +115,7 @@ func (n *BlockNode) UnmarshalYAML(value *yaml.Node) error {
 		return nil
 	}
 	known := map[string]bool{}
-	t := reflect.TypeFor[plain]()
+	t := reflect.TypeFor[blockNodeFields]()
 	for i := range t.NumField() {
 		if tag := t.Field(i).Tag.Get("yaml"); tag != "" && tag != "-" {
 			known[strings.Split(tag, ",")[0]] = true

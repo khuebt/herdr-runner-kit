@@ -227,6 +227,9 @@ func TestMilestoneChain(t *testing.T) {
 	if strings.Contains(out.String(), "unknown field") {
 		t.Errorf("the warning is in the chain output:\n%s", out.String())
 	}
+	if rep, err := projectReport(t.Context(), r.Store, p); err != nil || !slices.ContainsFunc(rep.PlanWarnings, func(l string) bool { return strings.Contains(l, `unknown field "owner"`) }) {
+		t.Errorf("status plan warnings = %q, %v", rep.PlanWarnings, err)
+	}
 	if lines := stateChecks(); len(lines) > 0 {
 		t.Errorf("a chain over a clean state warned:\n%s", strings.Join(lines, "\n"))
 	}
