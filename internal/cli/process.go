@@ -21,7 +21,8 @@ func newProjectCheckCommand() *cobra.Command {
 			" committed at HEAD and the files committed there. It lists each missing item, required or " +
 			"recommended, and the files the scaffold milestone " + project.ScaffoldMilestone + " still writes. " +
 			"A missing required item blocks approve spec and milestone start " + project.ScaffoldMilestone +
-			"; a missing recommended item only warns. It exits non-zero while a required item is missing. " +
+			"; a missing recommended item only warns, as does a missing handbook file until the project adopts " +
+			"the handbook layout with hrk project handbook apply. It exits non-zero while a required item is missing. " +
 			"It changes nothing.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -174,4 +175,80 @@ func printRegisteredProcess(cmd *cobra.Command, p state.Project, rec project.Rec
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "process: %s; list it with: hrk project check %s\n", c.Summary(), p.Name)
 	return err
+}
+
+func newProjectHandbookCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "handbook",
+		Short: "Adopt the standard handbook layout",
+		Long: "The standard handbook layout: product/ (charter, risks), foundation/ (architecture, test " +
+			"strategy, conventions, workflow, process.md), adr/, runbooks/ (deployment, rollback, incident) " +
+			"and process/ (onboarding, review, release), each file with its required sections. New projects " +
+			"follow it from the start; a running project adopts it with apply.",
+		Args: cobra.NoArgs,
+	}
+	cmd.AddCommand(newProjectHandbookApplyCommand())
+	return cmd
+}
+
+func newProjectHandbookApplyCommand() *cobra.Command {
+	var dryRun bool
+	cmd := &cobra.Command{
+		Use:   "apply [name]",
+		Short: "Add the missing handbook files and sections, and adopt the layout",
+		Long: "apply adds each file of the layout that the project's team keeps and the project lacks, from " +
+			"its template, and appends the sections an existing file under handbook/ lacks. It never " +
+			"overwrites, moves or renames a file: a file at another usual path, such as " +
+			"handbook/operations/deploy.md for handbook/runbooks/deployment.md or a path recorded with " +
+			"hrk project process set, is kept and used instead. It commits the files it wrote alone in " +
+			"the main checkout and records in the project record that the project adopted the layout: " +
+			"from then on a missing handbook file follows the process checklist's level instead of only " +
+			"warning. Running it again changes nothing. --dry-run prints the steps and changes nothing.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+				return err
+			}
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			store, p, err := openProject(name)
+			if err != nil {
+				return err
+			}
+			a, err := project.ApplyHandbook(cmd.Context(), store, p.Name, dryRun)
+			out := cmd.OutOrStdout()
+			for _, st := range a.Steps {
+				fmt.Fprintf(out, "%s\n", st.Line())
+			}
+			if a.Commit != "" {
+				fmt.Fprintf(out, "changed %d file(s); committed in %s\n", a.Changes(), a.Commit[:min(12, len(a.Commit))])
+			}
+			if err != nil {
+				return err
+			}
+			switch {
+			case dryRun && a.Changes() == 0 && !a.Adopt:
+				fmt.Fprintf(out, "dry run: %s follows the handbook layout; nothing would change\n", p.Name)
+			case dryRun:
+				fmt.Fprintf(out, "dry run: would change %d file(s)", a.Changes())
+				if a.Adopt {
+					fmt.Fprint(out, " and record that the project adopted the layout")
+				}
+				fmt.Fprintln(out, "; nothing was changed")
+			default:
+				if a.Commit == "" {
+					fmt.Fprintln(out, "no file to change")
+				}
+				if a.Adopt {
+					fmt.Fprintf(out, "%s adopted the handbook layout; committed with the next gate outcome or milestone\n", p.Name)
+				}
+				printProcess(out, a.Check)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print what would change and change nothing")
+	return cmd
 }

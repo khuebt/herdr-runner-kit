@@ -23,8 +23,9 @@ import (
 // ManifestVersion is the record schema this binary writes; it reads every
 // version up to it. Version 2 added the gate's content id and the change
 // request's file, which a version 1 reader refuses as unknown fields, so
-// that reader is told to upgrade instead. Version 3 added the team size.
-const ManifestVersion = 3
+// that reader is told to upgrade instead. Version 3 added the team size,
+// version 4 the handbook layout the project adopted.
+const ManifestVersion = 4
 
 // Record defaults.
 const (
@@ -51,7 +52,11 @@ type Record struct {
 	Track           string `json:"track" yaml:"track"`
 	// Team is the team size the process checklist scales with: solo,
 	// small or large; "" until the user names it.
-	Team            string        `json:"team,omitempty" yaml:"team,omitempty"`
+	Team string `json:"team,omitempty" yaml:"team,omitempty"`
+	// Handbook is the version of the standard handbook layout the project
+	// adopted, 0 when it has not: a record older than version 4 reads as
+	// not adopted, so a running project adopts it only by opting in.
+	Handbook        int           `json:"handbook,omitempty" yaml:"handbook,omitempty"`
 	ReferenceRepo   string        `json:"referenceRepo,omitempty" yaml:"referenceRepo,omitempty"`
 	TagFormat       string        `json:"tagFormat" yaml:"tagFormat"`
 	ParallelWarning int           `json:"parallelWarning" yaml:"parallelWarning"`
@@ -206,6 +211,9 @@ func (r *Record) Validate() error {
 	}
 	if err := CheckTeam(r.Team); err != nil {
 		return err
+	}
+	if r.Handbook < 0 || r.Handbook > HandbookVersion {
+		return fmt.Errorf("handbook layout version %d: want 0 to %d", r.Handbook, HandbookVersion)
 	}
 	if r.ParallelWarning < 0 {
 		return fmt.Errorf("parallelWarning %d is negative", r.ParallelWarning)

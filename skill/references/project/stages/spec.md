@@ -17,6 +17,7 @@ Write {{.Discovery}}/spec.md:
 - a change log, one line per version;
 - problem; users; scope and non-scope; user stories, each with acceptance criteria; non-functional requirements; constraints; open questions.
 
-Write handbook/product/charter.md: vision, users, success metrics, non-goals, quality bar, decision heuristics, and a "Working rules" section that later runners follow.
+Write handbook/product/charter.md with these sections as its "## " headings; later runners follow its "Working rules":
+{{.HandbookDocs "spec"}}
 
 Commit both files ("docs(discovery): spec v<version>"), then report done with both as --output. The user approves the spec before any later stage runs; a revision request arrives in this session: revise, raise the version, commit and report again.

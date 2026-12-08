@@ -64,7 +64,7 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 		t.Fatalf("register with a bad team: %v", err)
 	}
 	out, err := runCLI("project", "register", dir, "--name", "demo-app", "--team", "small")
-	if err != nil || !strings.Contains(out, "process: small team: 13 required and 2 recommended item(s) missing; M0 writes 7 file(s); list it with: hrk project check demo-app\n") {
+	if err != nil || !strings.Contains(out, "process: small team: 13 required and 2 recommended item(s) missing; M0 writes 11 file(s); list it with: hrk project check demo-app\n") {
 		t.Fatalf("register: %q %v", out, err)
 	}
 
@@ -106,6 +106,35 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 		!strings.Contains(out, "  required    release.process:") {
 		t.Fatalf("status: %q %v", out, err)
 	}
+
+	head := func() string {
+		out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	before := head()
+	out, err = runCLI("project", "handbook", "apply", "demo-app", "--dry-run")
+	if err != nil || !strings.Contains(out, "add    handbook/foundation/architecture.md\n") || !strings.Contains(out, "add    handbook/runbooks/incident.md\n") ||
+		!strings.Contains(out, "dry run: would change 14 file(s) and record that the project adopted the layout; nothing was changed\n") || head() != before {
+		t.Fatalf("handbook apply --dry-run: %q %v", out, err)
+	}
+	out, err = runCLI("project", "handbook", "apply", "demo-app")
+	if err != nil || !strings.Contains(out, "changed 14 file(s); committed in ") || !strings.Contains(out, "demo-app adopted the handbook layout") || head() == before {
+		t.Fatalf("handbook apply: %q %v", out, err)
+	}
+	before = head()
+	out, err = runCLI("project", "handbook", "apply", "demo-app")
+	if err != nil || !strings.Contains(out, "keep   handbook/foundation/architecture.md\n") || !strings.Contains(out, "no file to change\n") ||
+		strings.Contains(out, "adopted") || head() != before {
+		t.Fatalf("handbook apply again: %q %v", out, err)
+	}
+	out, err = runCLI("project", "handbook", "apply", "demo-app", "--dry-run")
+	if err != nil || !strings.Contains(out, "dry run: demo-app follows the handbook layout; nothing would change\n") {
+		t.Fatalf("handbook apply --dry-run when complete: %q %v", out, err)
+	}
+
 	brief := filepath.Join(t.TempDir(), "brief.md")
 	if err := os.WriteFile(brief, []byte("# idea\n"), 0o644); err != nil {
 		t.Fatal(err)

@@ -152,12 +152,24 @@ var Checklist = []ProcessItem{
 		Paths: []string{"AGENTS.md"}, Levels: [3]string{must, must, must},
 	},
 	{
-		Key: "files.conventions", Kind: KindFile, Title: "naming, folder layout and code conventions",
-		Paths: []string{"handbook/foundation/conventions.md"}, Levels: [3]string{must, must, must},
+		Key: "files.architecture", Kind: KindFile, Title: "architecture: components, data model, interfaces, deployment view and decisions",
+		Paths:  []string{"handbook/foundation/architecture.md", "docs/architecture.md", "docs/system-architecture.md"},
+		Levels: [3]string{must, must, must},
 	},
 	{
-		Key: "files.test-strategy", Kind: KindFile, Title: "test strategy and CI checks",
-		Paths: []string{"handbook/foundation/test-strategy.md"}, Levels: [3]string{must, must, must},
+		Key: "files.conventions", Kind: KindFile, Title: "naming, folder layout and code conventions",
+		Paths:  []string{"handbook/foundation/conventions.md", "docs/conventions.md", "docs/code-standards.md"},
+		Levels: [3]string{must, must, must},
+	},
+	{
+		Key: "files.test-strategy", Kind: KindFile, Title: "test strategy, CI checks and definition of done",
+		Paths:  []string{"handbook/foundation/test-strategy.md", "handbook/foundation/testing.md", "docs/test-strategy.md", "docs/testing.md"},
+		Levels: [3]string{must, must, must},
+	},
+	{
+		Key: "files.workflow", Kind: KindFile, Title: "workflow: branches, Jira, commits and pull requests from ticket to merge",
+		Paths:  []string{"handbook/foundation/workflow.md", "handbook/workflow", "docs/workflow.md", "docs/team-workflow.md"},
+		Levels: [3]string{should, must, must},
 	},
 	{
 		Key: "files.pr-template", Kind: KindFile, Title: "pull request template",
@@ -178,16 +190,28 @@ var Checklist = []ProcessItem{
 	},
 	{
 		Key: "files.adr", Kind: KindFile, Title: "architecture decision records",
-		Paths: []string{"handbook/adr"}, Levels: [3]string{should, should, must},
+		Paths: []string{"handbook/adr", "docs/adr", "docs/decisions"}, Levels: [3]string{should, should, must},
 	},
 	{
 		Key: "files.onboarding", Kind: KindFile, Title: "onboarding: access, local setup and first steps",
-		Paths:  []string{"handbook/onboarding.md", "handbook/foundation/local-setup.md", "docs/onboarding.md", "CONTRIBUTING.md"},
+		Paths: []string{
+			"handbook/process/onboarding.md", "handbook/onboarding.md", "handbook/foundation/local-setup.md",
+			"docs/onboarding.md", "docs/onboarding-getting-started.md", "CONTRIBUTING.md",
+		},
 		Levels: [3]string{"", should, must},
 	},
 	{
-		Key: "files.runbooks", Kind: KindFile, Title: "runbooks: deploy, rollback and backup",
-		Paths: []string{"handbook/operations", "handbook/runbooks", "docs/runbooks"}, Levels: [3]string{"", should, should},
+		Key: "files.review", Kind: KindFile, Title: "review: who reviews, what a review checks and its turnaround",
+		Paths: []string{"handbook/process/review.md", "docs/review.md"}, Levels: [3]string{"", should, must},
+	},
+	{
+		Key: "files.release", Kind: KindFile, Title: "release: versioning, steps and release notes",
+		Paths:  []string{"handbook/process/release.md", "handbook/workflow/release-and-qa.md", "docs/release.md", "RELEASING.md"},
+		Levels: [3]string{"", should, must},
+	},
+	{
+		Key: "files.runbooks", Kind: KindFile, Title: "runbooks: deployment, rollback and incident response",
+		Paths: []string{"handbook/runbooks", "handbook/operations", "docs/runbooks"}, Levels: [3]string{"", should, should},
 	},
 }
 
@@ -228,6 +252,9 @@ type ProcessCheck struct {
 	Missing []ProcessGap
 	// Pending lists the file items the scaffold milestone still writes.
 	Pending []ProcessGap
+	// Handbook is set once the project adopted the standard handbook
+	// layout. Before that a missing handbook file only warns.
+	Handbook bool
 }
 
 // Required returns the missing required items.
@@ -274,6 +301,9 @@ func (c ProcessCheck) Lines() []string {
 	}
 	for _, g := range c.Pending {
 		lines = append(lines, fmt.Sprintf("%-11s %s", ScaffoldMilestone+" writes", gapText(g)))
+	}
+	if !c.Handbook && slices.ContainsFunc(c.Missing, func(g ProcessGap) bool { return handbookItem(g.Item) }) {
+		lines = append(lines, fmt.Sprintf("the handbook layout is not adopted, so missing handbook files only warn; see what adopting it adds with: hrk project handbook apply %s --dry-run", c.Project))
 	}
 	return lines
 }
@@ -364,9 +394,10 @@ func CommittedProcess(ctx context.Context, root string) (map[string]string, erro
 // CheckProcess holds rec's checklist against the process standard
 // committed at HEAD of root. A file item is looked for at HEAD; before the
 // scaffold milestone is done, one that is not there is pending, as the
-// scaffold writes it.
+// scaffold writes it. Until the project adopts the handbook layout, a
+// handbook file is at most recommended.
 func CheckProcess(ctx context.Context, root string, rec Record) (ProcessCheck, error) {
-	c := ProcessCheck{Project: rec.Name, Team: rec.Team}
+	c := ProcessCheck{Project: rec.Name, Team: rec.Team, Handbook: rec.Handbook > 0}
 	if rec.Team == "" {
 		return c, nil
 	}
@@ -379,6 +410,9 @@ func CheckProcess(ctx context.Context, root string, rec Record) (ProcessCheck, e
 		level := it.Level(rec.Team)
 		if level == "" || (it.Forge && noForge(values)) {
 			continue
+		}
+		if !c.Handbook && handbookItem(it) {
+			level = LevelRecommended
 		}
 		v := strings.TrimSpace(values[it.Key])
 		if it.Kind == KindValue {

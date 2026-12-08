@@ -115,6 +115,7 @@ func Create(ctx context.Context, s *state.Store, ws Workspaces, o CreateOptions)
 	rec := NewRecord(p.name)
 	rec.ReferenceRepo = p.reference
 	rec.Team = o.Team
+	rec.Handbook = HandbookVersion
 	rec.Decisions = []Decision{{At: stamp(time.Now()), Text: "project created (hrk new)"}}
 	rec.Pending = 1
 	if err := Save(s, rec); err != nil {
