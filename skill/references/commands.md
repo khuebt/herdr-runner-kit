@@ -50,9 +50,12 @@ Use `hrk main --agent pi --exec --resume` or `hrk main --agent omp --exec --resu
 
 | Command | Use |
 |---|---|
-| `new <path> (--brief FILE \| --stdin) [--remote URL] [--reference REPO] [--name NAME] [--allow-non-empty]` | Start a project: a git repository with the git-ignored original brief, the project record, one first commit and a herdr workspace. Never pushes. |
-| `project status [name]` | Where a project stands and the next step. Reads only the kit's record and tasks. |
-| `project register <path> [--name NAME] [--reference PATH]` | Register an existing git repository as a project. A committed record names its reference repository without a local path; `--reference PATH` gives it. |
+| `new <path> (--brief FILE \| --stdin) [--remote URL] [--reference REPO] [--name NAME] [--team solo\|small\|large] [--allow-non-empty]` | Start a project: a git repository with the git-ignored original brief, the project record, one first commit and a herdr workspace. Never pushes. |
+| `project status [name]` | Where a project stands and the next step, with the process checklist. Reads the kit's record and tasks and the committed process standard. |
+| `project register <path> [--name NAME] [--reference PATH] [--team solo\|small\|large]` | Register an existing git repository as a project. A committed record names its reference repository without a local path; `--reference PATH` gives it. |
+| `project check [name]` | List what the process standard misses, required and recommended, and the files M0 still writes. Exits non-zero while a required item is missing. |
+| `project process set [--project NAME] key=value...` | Record answers in `handbook/foundation/process.md` and commit that file alone. An empty value removes a key; a value that looks like a secret is refused. |
+| `project team <solo\|small\|large> [--project NAME]` | Change the team size the checklist scales with. |
 | `project forget <name> [--yes]` | Drop a project from the registry; the repository is left alone. |
 | `project run <stage> [--stdin] [--after t1] [--gate auto\|human]` | Start a discovery stage runner from the kit's template. Refuses a stage whose gate is not approved yet. A `pack` given `--after` is held for `release` unless `--gate auto`. |
 | `project approve <spec\|pack> --by NAME [--note TEXT] [--waive-pack]` | Record the user's approval of the committed version and commit the project's records. |
@@ -75,7 +78,7 @@ A project's runners report to the owner `project:<name>`, and its news reaches a
 
 ### New project
 
-1. Ask in one message for the folder, the remote URL (or none) and an optional reference repository to learn from. Never accept a URL that holds a password or token; `new` refuses it.
+1. Ask in one message for the folder, the remote URL (or none), an optional reference repository to learn from, and the team size: solo, small (2-5 people) or large (6 or more), passed as `--team`. Never accept a URL that holds a password or token; `new` refuses it.
 2. Brief with the exact `new` command and end with "Start?".
 3. On yes, run it with the user's idea through `--stdin` and a quoted heredoc, or `--brief FILE` for a brief file:
 
@@ -87,7 +90,17 @@ A project's runners report to the owner `project:<name>`, and its news reaches a
 
 4. Relay the output, including any `not added`, `not created` or `not registered` line. Tell the user the original brief stays on disk, untracked, and is never committed.
 
-`new` refuses a folder that already holds files: ask the user before adding `--allow-non-empty`. For an existing git repository, run `hrk project register <path>` instead.
+`new` refuses a folder that already holds files: ask the user before adding `--allow-non-empty`. For an existing git repository, run `hrk project register <path> --team <size>` instead, then `hrk project check <name>` and fill the process standard as below.
+
+### Process standard
+
+Each project keeps its team's process standard in `handbook/foundation/process.md`: links, keys, patterns and short rules, never a secret. The checklist scales with the team size; `project check` and `project status` list what is missing. A missing required item blocks `project approve spec` and `project milestone start M0`, and there is no waiver; a missing recommended item only warns.
+
+1. When status, check or a refusal lists missing items, ask the user for every missing cell in one message: the required ones and the recommended ones, each with its example. With no team size yet, ask for it first and record it with `project team <size>`.
+2. Record every answer in one command: `hrk project process set --project <name> jira.key=ABC "branch.pattern=feat/ABC-<n>-<slug>" ...`. Quote values with spaces or `<>`. A file item (`files.*`) takes the path where the file lives, only when it is not the usual one.
+3. File items (AGENTS.md, conventions, test strategy, PR template, CODEOWNERS and the like) are written by the M0 runner from the values; they count as missing only once M0 is done. For a registered repository that already has them, check finds them at their usual paths.
+
+For a small or large team the checklist asks for the Jira board link, project key, ticket key pattern and workflow statuses, and branch, commit and pull request naming that carry the ticket key. Never call Jira; record what the user gives.
 
 ### Where are we
 
@@ -105,7 +118,7 @@ Runners never share work outside this machine (Stitch, hosted Lavish) until the 
 
 Two gates stop the project: the spec and the stakeholder pack. Only the user passes them.
 
-1. Spec done: present it and ask. Record the answer with `project approve spec --by <name>`, `project changes spec --by <name> --stdin` with the feedback, or `project reject spec --by <name> --note WHY`.
+1. Spec done: present it and ask. `approve spec` is refused while the process standard misses a required item: fill it first (see Process standard). Record the answer with `project approve spec --by <name>`, `project changes spec --by <name> --stdin` with the feedback, or `project reject spec --by <name> --note WHY`.
 2. On a lite-track project, add `--waive-pack` to `approve spec` only when the user chooses to skip the pack; it is refused once the pack has an outcome. With the pack waived, M0 starts without a roadmap; before M1, run `project run roadmap`: the next `milestone start` imports the committed roadmap proposal.
 3. Pack done: point the user to `pack.html` and `pack.pdf` in its output; the user shares them with the stakeholders. Record their outcome the same way with `pack`. Approving the pack imports the roadmap.
 4. A gate that says the spec or pack changed since its approval is open again: present the changed artifact and record the user's new outcome.
@@ -120,7 +133,7 @@ Two gates stop the project: the spec and the stakeholder pack. Only the user pas
 
 ### Milestones
 
-1. M0: brief the reference repository, the stack and the user's proposals, then `project milestone start M0`. It is refused until the pack is approved or waived, and while a scope change waits for a new pack approval.
+1. M0: brief the reference repository, the stack and the user's proposals, then `project milestone start M0`. It is refused until the pack is approved or waived, while a scope change waits for a new pack approval, and while the process standard misses a required item. Its runner writes AGENTS.md, the PR template, the conventions and the CI checks from the recorded values; relay a `warning:` about missing recommended items.
 2. M1 and later: `project milestone start M<n>` spawns the plan runner. Its `done` line lists `decided: …`, the open questions it answered with the recommended option: relay them first and give the user a turn to veto; `send` a change. Then `project milestone chain M<n>`. A chain refused for an open question without an answer: ask those questions in one round and `send` the answers to the plan runner.
 3. A feature runner failed: `send` it the failure, or run `chain` again, without waiting for the other runners; done and unfinished nodes are kept and stale queued runners are replaced. A child whose parent branch was deleted before its merge fails with `parent branch <b> is gone`: rerun the parent through `chain`.
 4. The close runner's `done` names `release/M<n>`. The user pushes it and merges it through a pull request; never merge or push for them.

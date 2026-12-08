@@ -17,10 +17,14 @@ import (
 // starts fresh with an unknown type. Nothing is written to the repository.
 // A non-empty reference replaces the record's reference repository: the
 // committed snapshot keeps only its name or URL, so this is how a path on
-// this machine is given back.
-func Register(ctx context.Context, s *state.Store, path, name, reference string) (state.Project, Record, error) {
+// this machine is given back. A non-empty team replaces the record's team
+// size.
+func Register(ctx context.Context, s *state.Store, path, name, reference, team string) (state.Project, Record, error) {
 	ref, err := checkReference(reference)
 	if err != nil {
+		return state.Project{}, Record{}, err
+	}
+	if err := CheckTeam(team); err != nil {
 		return state.Project{}, Record{}, err
 	}
 	dir, err := state.CanonicalPath(path)
@@ -58,6 +62,9 @@ func Register(ctx context.Context, s *state.Store, path, name, reference string)
 	rec.Name, rec.Pending = name, 0
 	if ref != "" {
 		rec.ReferenceRepo = ref
+	}
+	if team != "" {
+		rec.Team = team
 	}
 	p, err := s.ReserveProject(name, top)
 	if err != nil {

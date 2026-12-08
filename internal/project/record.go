@@ -23,8 +23,8 @@ import (
 // ManifestVersion is the record schema this binary writes; it reads every
 // version up to it. Version 2 added the gate's content id and the change
 // request's file, which a version 1 reader refuses as unknown fields, so
-// that reader is told to upgrade instead.
-const ManifestVersion = 2
+// that reader is told to upgrade instead. Version 3 added the team size.
+const ManifestVersion = 3
 
 // Record defaults.
 const (
@@ -45,10 +45,13 @@ var ErrNoRecord = errors.New("no project record")
 // state is the source of truth between commits; the repository holds the
 // snapshot rendered at each commit point.
 type Record struct {
-	ManifestVersion int           `json:"manifestVersion" yaml:"manifestVersion"`
-	Name            string        `json:"name" yaml:"name"`
-	Type            string        `json:"type" yaml:"type"`
-	Track           string        `json:"track" yaml:"track"`
+	ManifestVersion int    `json:"manifestVersion" yaml:"manifestVersion"`
+	Name            string `json:"name" yaml:"name"`
+	Type            string `json:"type" yaml:"type"`
+	Track           string `json:"track" yaml:"track"`
+	// Team is the team size the process checklist scales with: solo,
+	// small or large; "" until the user names it.
+	Team            string        `json:"team,omitempty" yaml:"team,omitempty"`
 	ReferenceRepo   string        `json:"referenceRepo,omitempty" yaml:"referenceRepo,omitempty"`
 	TagFormat       string        `json:"tagFormat" yaml:"tagFormat"`
 	ParallelWarning int           `json:"parallelWarning" yaml:"parallelWarning"`
@@ -200,6 +203,9 @@ func (r *Record) Validate() error {
 	}
 	if !slices.Contains(Tracks, r.Track) {
 		return fmt.Errorf("project track %q: want one of %v", r.Track, Tracks)
+	}
+	if err := CheckTeam(r.Team); err != nil {
+		return err
 	}
 	if r.ParallelWarning < 0 {
 		return fmt.Errorf("parallelWarning %d is negative", r.ParallelWarning)

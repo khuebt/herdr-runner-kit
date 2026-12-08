@@ -17,13 +17,14 @@ This page is for contributors. It lists every piece of lifecycle state the kit p
 | Cleanup mark | `<S>/<hash>-cleanup` mtime under `cursor-<hash>-cleanup.lock` | time of the last check | |
 | Plan run | no file of its own: the task fields `plan`, `phase`, `phaseStart`, `phaseCheck`, `review` and `fixupOf`; the `status:` line of `plan.md` and of each phase file; the marker `<S>/plans/plan-<hash>.done` | a phase is done when its newest task is done (`PhaseDone`) | `planrun.Read` |
 | Project registry | `<S>/projects.json` under `projects.lock` | reserved, committed | `CheckProjectName` |
-| Project record | `<S>/projects/<name>/record.json` under `<S>/project-locks/<name>/record.lock` | gates, milestones, changes, backlog, dependencies, `pending` | `project.Load`, `Record.Validate` (which does not check milestone, change or backlog statuses) |
+| Project record | `<S>/projects/<name>/record.json` under `<S>/project-locks/<name>/record.lock` | gates, milestones, changes, backlog, dependencies, `team` (`solo`, `small`, `large` or unset), `pending` | `project.Load`, `Record.Validate` (which does not check milestone, change or backlog statuses) |
 | Milestone | `record.milestones[]` | `planned`, `in-progress`, `done`; `tag`, `closed`, `branch`, `features`, `released`, `roadmapUpdate` | `findMilestone` |
 | Roadmap block | `discovery/roadmap-proposal.md` and `milestones/<M>/roadmap-update.md` in the project repository, read at HEAD | a yaml block | `ParseBlock`, `checkMilestones` |
 | Milestone plan | `milestones/<M>/plan.md` in the project repository, read again at HEAD by every `chain` | nodes with `dependsOn`, `branch` and `paths` | `ReadPlan`, `chainNodes`, `checkGraph` |
 | Chain mapping | not stored: the newest task of stage `<M>/<node>` is that node's runner | | `PlanChain` |
 | Change request, backlog item, dependency | `record.changes[]`, `backlog[]`, `dependencies[]` | change `open`, `now`, `next`, `backlog`, `rejected`; backlog `open`, `planned` | `DecideChange` |
 | Merged tip | `worktree.mergedTip` and `olderMergedTips` on the task, and the refs `refs/hrk/merged/<id>[-<sha>]` | | `Worktree.AddMergedTip` |
+| Process standard | `handbook/foundation/process.md` in the project repository, written and committed alone by `process set` under the project's `checkout` lock, read at HEAD | `values` in its front matter | `ParseProcess`, `CheckProcess`, `RequireProcess` (spec approval, M0 start) |
 | Rendered snapshot | `handbook/product/{project.md,decisions.md,backlog.md,roadmap.md}`, committed only at commit points | | only `project.md` is read back, by `Register` |
 
 ## Task transitions

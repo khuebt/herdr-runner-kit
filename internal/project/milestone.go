@@ -111,7 +111,9 @@ func milestoneStage(stage string) (milestone, template string, ok bool) {
 // it in roadmap order is done: reordering goes through a change request
 // and a new pack approval. While the pack is waived and the record holds
 // no roadmap, start imports the committed roadmap proposal first; without
-// one, only the scaffold milestone may start, and it starts bare.
+// one, only the scaffold milestone may start, and it starts bare. The
+// scaffold milestone starts only once the process standard holds every
+// required item.
 func StartMilestone(ctx context.Context, s *state.Store, p state.Project, id string, tasks []*task.Task, now time.Time) (Milestone, *task.Task, error) {
 	rec, err := Load(s, p.Name)
 	if err != nil {
@@ -119,6 +121,11 @@ func StartMilestone(ctx context.Context, s *state.Store, p state.Project, id str
 	}
 	for _, g := range []string{GateSpec, GatePack} {
 		if err := RequireGate(ctx, p.Path, rec, g); err != nil {
+			return Milestone{}, nil, fmt.Errorf("milestone %s: %w", id, err)
+		}
+	}
+	if id == ScaffoldMilestone && !scaffoldDone(rec) {
+		if err := RequireProcess(ctx, p.Path, rec); err != nil {
 			return Milestone{}, nil, fmt.Errorf("milestone %s: %w", id, err)
 		}
 	}

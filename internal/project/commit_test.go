@@ -53,11 +53,11 @@ func newRepo(t *testing.T) string {
 }
 
 // registered returns a store with the repository at dir registered as
-// demo-app.
+// demo-app, a solo project.
 func registered(t *testing.T, dir string) *state.Store {
 	t.Helper()
 	s := openStore(t)
-	if _, _, err := Register(context.Background(), s, dir, "", ""); err != nil {
+	if _, _, err := Register(context.Background(), s, dir, "", "", TeamSolo); err != nil {
 		t.Fatal(err)
 	}
 	return s

@@ -37,7 +37,8 @@ func newProjectCommand() *cobra.Command {
 		newProjectRunCommand(), newProjectShareCommand(),
 		newProjectGateCommand("approve"), newProjectGateCommand("changes"), newProjectGateCommand("reject"),
 		newProjectDecideCommand(), newProjectCRCommand(), newProjectBacklogCommand(), newProjectDepCommand(),
-		newProjectMilestoneCommand(), newProjectGraduateCommand())
+		newProjectMilestoneCommand(), newProjectGraduateCommand(),
+		newProjectCheckCommand(), newProjectProcessCommand(), newProjectTeamCommand())
 	return cmd
 }
 
@@ -98,6 +99,7 @@ func newNewCommand() *cobra.Command {
 	f.StringVar(&o.Reference, "reference", "", "path or URL of a repository to learn from")
 	f.StringVar(&o.InitialBranch, "initial-branch", "", "name of the first branch (default: git's init.defaultBranch, else main)")
 	f.BoolVar(&o.AllowNonEmpty, "allow-non-empty", false, "start the project in a folder that already holds files")
+	f.StringVar(&o.Team, "team", "", project.TeamHelp+"; the process checklist scales with it (change it later with hrk project team)")
 	return cmd
 }
 
@@ -279,6 +281,14 @@ func projectReport(ctx context.Context, s *state.Store, p state.Project) (projec
 	r := project.Status(rec, p, tasks, time.Now())
 	if rec != nil {
 		r.Drift = project.GateDrift(ctx, p.Path, *rec)
+		if _, err := os.Stat(p.Path); err == nil {
+			c, err := project.CheckProcess(ctx, p.Path, *rec)
+			if err != nil {
+				r.ProcessErr = err.Error()
+			} else {
+				r.Process = &c
+			}
+		}
 	}
 	if r.Running != nil && r.PlanDone {
 		b, err := project.ReadPlan(ctx, p.Path, *rec, r.Running.ID)
@@ -332,7 +342,7 @@ func printProjectList(ctx context.Context, out io.Writer, s *state.Store) error 
 }
 
 func newProjectRegisterCommand() *cobra.Command {
-	var name, reference string
+	var name, reference, team string
 	cmd := &cobra.Command{
 		Use:   "register <path>",
 		Short: "Register an existing git repository as a project",
@@ -350,7 +360,7 @@ func newProjectRegisterCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			p, rec, err := project.Register(cmd.Context(), store, args[0], name, reference)
+			p, rec, err := project.Register(cmd.Context(), store, args[0], name, reference, team)
 			if err != nil {
 				return err
 			}
@@ -358,6 +368,9 @@ func newProjectRegisterCommand() *cobra.Command {
 				p.Name, p.Path, rec.Type, rec.Track, task.ProjectOwner(p.Name))
 			if err == nil {
 				err = hintAttach(cmd, store, p.Name)
+			}
+			if err == nil {
+				err = printRegisteredProcess(cmd, p, rec)
 			}
 			if err == nil && project.ReferenceWithoutPath(rec) {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "note: the reference repository %s has no path on this machine; runners see its name only. to give one, run project forget, then register again with --reference PATH\n",
@@ -368,6 +381,7 @@ func newProjectRegisterCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&name, "name", "", "project name (default: the committed record's name, else the folder name)")
 	cmd.Flags().StringVar(&reference, "reference", "", "path or URL of the reference repository on this machine (default: the committed record's)")
+	cmd.Flags().StringVar(&team, "team", "", project.TeamHelp+" (default: the committed record's); change it later with hrk project team")
 	return cmd
 }
 
@@ -893,6 +907,9 @@ func decideGate(cmd *cobra.Command, r *runner.Runner, p state.Project, o project
 		fmt.Fprintf(out, "roadmap: imported %d milestone(s) and %d dependency(ies) from %s into %s\n",
 			d.Milestones, d.Dependencies, project.RoadmapProposalPath, project.RoadmapPath)
 	}
+	if d.Gate == project.GateSpec && d.Status == project.GateApproved {
+		warnProcess(ctx, r.Store, p, func(w string) { fmt.Fprintln(out, w) })
+	}
 	if d.Gate == project.GatePack && d.NoPDF {
 		fmt.Fprintf(out, "note: %s holds no %s\n", d.Folder, project.PackPDF)
 	}
@@ -1377,6 +1394,9 @@ func startMilestone(ctx context.Context, out io.Writer, r *runner.Runner, p stat
 	rec, err := project.Load(r.Store, p.Name)
 	if err != nil {
 		return err
+	}
+	if id == project.ScaffoldMilestone {
+		warnProcess(ctx, r.Store, p, o.Warn)
 	}
 	if !project.HasRoadmap(before) && project.HasRoadmap(rec) {
 		fmt.Fprintf(out, "imported the roadmap from %s (%d milestones), the pack gate being waived\n", project.RoadmapProposalPath, len(rec.Milestones))

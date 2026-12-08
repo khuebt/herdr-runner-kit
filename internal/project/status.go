@@ -62,7 +62,12 @@ type Report struct {
 	CloseStale bool
 	// Drift lists the approved gates whose content changed since approval.
 	Drift []string
-	Now   time.Time
+	// Process is the process checklist held against the committed
+	// standard, nil when it was not read; ProcessErr says why it could not
+	// be read.
+	Process    *ProcessCheck
+	ProcessErr string
+	Now        time.Time
 }
 
 // Status builds the report of a registered project from its record (nil
@@ -186,6 +191,7 @@ func (r Report) Text() string {
 	}
 	b.WriteString("changes: " + changesLine(rec.Changes) + "\n")
 	b.WriteString("blockers: " + blockersLine(rec.Dependencies) + "\n")
+	r.writeProcess(&b)
 	r.writeTasks(&b, "runners", r.Runners)
 	r.writeTasks(&b, "waiting on you", r.Waiting)
 	if rec.ParallelWarning > 0 {
@@ -199,6 +205,41 @@ func (r Report) Text() string {
 	}
 	fmt.Fprintf(&b, "next: %s\n", r.Next())
 	return b.String()
+}
+
+// writeProcess writes the process checklist: a summary line, then each
+// missing item and each file the scaffold milestone writes.
+func (r Report) writeProcess(b *strings.Builder) {
+	switch {
+	case r.ProcessErr != "":
+		fmt.Fprintf(b, "process: cannot be read: %s\n", oneLine(r.ProcessErr))
+		return
+	case r.Process == nil:
+		return
+	}
+	fmt.Fprintf(b, "process: %s\n", r.Process.Summary())
+	for _, line := range r.Process.Lines() {
+		fmt.Fprintf(b, "  %s\n", line)
+	}
+}
+
+// processNext is the step that fills the process standard while it misses
+// a required item, else "".
+func (r Report) processNext() string {
+	switch {
+	case r.ProcessErr != "":
+		return fmt.Sprintf("fix %s, which cannot be read (%s); hrk project check %s shows it again", ProcessPath, oneLine(r.ProcessErr), r.Name)
+	case r.Process == nil || r.Process.Err() == nil:
+		return ""
+	case r.Process.Team == "":
+		return fmt.Sprintf("ask the user for the team size (%s), then record it: %s", TeamHelp, r.Process.SetCommand())
+	}
+	keys := []string{}
+	for _, g := range r.Process.Required() {
+		keys = append(keys, g.Item.Key)
+	}
+	return fmt.Sprintf("the process standard misses %d required item(s) (%s): ask the user for every missing value, recommended ones too, in one message, then record them: %s",
+		len(keys), strings.Join(keys, ", "), r.Process.SetCommand())
 }
 
 // changesLine lists the change requests not yet done, rejected or moved
@@ -371,6 +412,9 @@ func (r Report) milestoneNext() string {
 			if rec.Reapproval.Needed {
 				return fmt.Sprintf("the pack needs a new approval before %s starts: %s, then approve it", next.ID, r.command("run pack", ""))
 			}
+			if next.ID == ScaffoldMilestone && r.processNext() != "" {
+				return fmt.Sprintf("before %s starts, %s", next.ID, r.processNext())
+			}
 			return fmt.Sprintf("start %s %s: %s", next.ID, oneLine(next.Title), r.command("milestone start "+next.ID, ""))
 		}
 		return ""
@@ -427,6 +471,8 @@ func (r Report) waivedNext() string {
 	switch {
 	case rec.Reapproval.Needed:
 		return fmt.Sprintf("the pack needs a new approval before the next milestone starts: %s, then approve it", r.command("run pack", ""))
+	case !scaffoldDone && r.processNext() != "":
+		return fmt.Sprintf("before %s starts, %s", ScaffoldMilestone, r.processNext())
 	case !scaffoldDone:
 		return fmt.Sprintf("start the scaffold milestone %s: %s; later milestones need the roadmap (%s), which a milestone start imports",
 			ScaffoldMilestone, r.command("milestone start "+ScaffoldMilestone, ""), r.command("run roadmap", ""))
@@ -469,6 +515,8 @@ var laterStages = []string{"ux", "design", "architecture", "roadmap"}
 func (r Report) specNext() string {
 	spec := r.Latest["spec"]
 	switch {
+	case spec != nil && spec.Status == task.Done && r.revised(spec, r.Record.Gates.Spec) && r.processNext() != "":
+		return "spec done; before it can be approved, " + r.processNext()
 	case spec != nil && spec.Status == task.Done && r.revised(spec, r.Record.Gates.Spec):
 		return fmt.Sprintf("spec done: ask the user to approve it, then record the outcome: %s (or %s --stdin with the feedback)",
 			r.command("approve spec", "--by NAME"), r.command("changes spec", ""))

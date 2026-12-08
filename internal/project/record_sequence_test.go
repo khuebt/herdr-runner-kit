@@ -188,10 +188,13 @@ func newRecWorld(t *testing.T) *recWorld {
 	w := &recWorld{t: t, ctx: context.Background(), s: s, p: state.Project{Name: "demo-app", Path: dir}, now: time.Date(2026, 10, 20, 9, 0, 0, 0, time.UTC)}
 	w.git("init", "-q", "-b", "main")
 	w.git("commit", "-q", "--allow-empty", "-m", "init")
-	if w.p, _, err = project.Register(w.ctx, s, dir, "", ""); err != nil {
+	if w.p, _, err = project.Register(w.ctx, s, dir, "", "", project.TeamSolo); err != nil {
 		t.Fatal(err)
 	}
-	w.commit(map[string]string{project.SpecPath: "---\nversion: 1\ntype: cli\ntrack: standard\n---\n\n# Spec\n"}, "docs(discovery): spec")
+	w.commit(map[string]string{
+		project.SpecPath:    "---\nversion: 1\ntype: cli\ntrack: standard\n---\n\n# Spec\n",
+		project.ProcessPath: project.CompleteProcess(project.TeamSolo),
+	}, "docs(discovery): spec")
 	if _, err := project.Decide(w.ctx, s, "demo-app", project.DecideOptions{Gate: project.GateSpec, Outcome: "approve", By: "Lan Pham", Now: w.now}); err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +420,7 @@ func (w *recWorld) register() string {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	_, rec, err := project.Register(w.ctx, s, w.p.Path, "", "")
+	_, rec, err := project.Register(w.ctx, s, w.p.Path, "", "", "")
 	if err != nil {
 		return "register: " + err.Error()
 	}
