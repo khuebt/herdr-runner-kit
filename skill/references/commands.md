@@ -56,6 +56,7 @@ Use `hrk main --agent pi --exec --resume` or `hrk main --agent omp --exec --resu
 | `project check [name]` | List what the process standard misses, required and recommended, and the files M0 still writes. Exits non-zero while a required item is missing. |
 | `project process set [--project NAME] key=value...` | Record answers in `handbook/foundation/process.md` and commit that file alone. An empty value removes a key; a value that looks like a secret is refused. |
 | `project team <solo\|small\|large> [--project NAME]` | Change the team size the checklist scales with. |
+| `project handbook apply [name] [--dry-run]` | Opt a running project into the standard handbook layout: add the missing files and sections only, then record the opt-in. Run `--dry-run` first and show the user. |
 | `project forget <name> [--yes]` | Drop a project from the registry; the repository is left alone. |
 | `project run <stage> [--stdin] [--after t1] [--gate auto\|human]` | Start a discovery stage runner from the kit's template. Refuses a stage whose gate is not approved yet. A `pack` given `--after` is held for `release` unless `--gate auto`. |
 | `project approve <spec\|pack> --by NAME [--note TEXT] [--waive-pack]` | Record the user's approval of the committed version and commit the project's records. |
@@ -99,6 +100,7 @@ Each project keeps its team's process standard in `handbook/foundation/process.m
 1. When status, check or a refusal lists missing items, ask the user for every missing cell in one message: the required ones and the recommended ones, each with its example. With no team size yet, ask for it first and record it with `project team <size>`.
 2. Record every answer in one command: `hrk project process set --project <name> jira.key=ABC "branch.pattern=feat/ABC-<n>-<slug>" ...`. Quote values with spaces or `<>`. A file item (`files.*`) takes the path where the file lives, only when it is not the usual one.
 3. File items (AGENTS.md, conventions, test strategy, PR template, CODEOWNERS and the like) are written by the M0 runner from the values; they count as missing only once M0 is done. For a registered repository that already has them, check finds them at their usual paths.
+4. The handbook layout (product/, foundation/, adr/, runbooks/, process/, each file with fixed sections) is the default for projects made by `new`. A registered project keeps its own docs: its missing handbook files only warn until the user opts in. Offer `hrk project handbook apply <name> --dry-run`, show the steps, and run it without `--dry-run` only on the user's yes; it never overwrites, moves or renames a file.
 
 For a small or large team the checklist asks for the Jira board link, project key, ticket key pattern and workflow statuses, and branch, commit and pull request naming that carry the ticket key. Never call Jira; record what the user gives.
 

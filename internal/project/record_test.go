@@ -79,7 +79,7 @@ func TestRecordStrictParse(t *testing.T) {
 	}
 	for _, c := range []struct{ name, doc, want string }{
 		{"unknown field", strings.Replace(valid, "track: standard\n", "track: standard\nextra: 1\n", 1), "field extra not found"},
-		{"newer manifest", strings.Replace(valid, "manifestVersion: 1\n", "manifestVersion: 4\nfuture: x\n", 1), "upgrade herdr-runner-kit"},
+		{"newer manifest", strings.Replace(valid, "manifestVersion: 1\n", "manifestVersion: 5\nfuture: x\n", 1), "upgrade herdr-runner-kit"},
 		{"no manifest", strings.Replace(valid, "manifestVersion: 1\n", "", 1), "no manifestVersion"},
 		{"bad type", strings.Replace(valid, "type: cli", "type: game", 1), "project type"},
 		{"bad name", strings.Replace(valid, "name: demo-app", "name: Demo", 1), "invalid project name"},
@@ -133,7 +133,7 @@ func TestRecordLoadSaveUpdate(t *testing.T) {
 	if got := load(t, s); got.ManifestVersion != ManifestVersion || got.Type != "cli" {
 		t.Fatalf("older record after an update: %+v", got)
 	}
-	newer := `{"manifestVersion": 4, "name": "demo-app"}`
+	newer := `{"manifestVersion": 5, "name": "demo-app"}`
 	if err := os.WriteFile(filepath.Join(s.ProjectDir("demo-app"), "record.json"), []byte(newer), 0o600); err != nil {
 		t.Fatal(err)
 	}

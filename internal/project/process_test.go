@@ -82,24 +82,24 @@ func TestProcessChecklistScalesWithTeam(t *testing.T) {
 	}{
 		{
 			TeamSolo,
-			[]string{"repo.host", "branch.pattern", "commit.format", "ci.checks", "dod", "files.agents", "files.conventions", "files.test-strategy", "files.pr-template"},
-			[]string{"branch.model", "branch.protection", "pr.title", "review.process", "release.process", "files.adr"},
-			[]string{"jira.board", "jira.key", "jira.ticket-pattern", "jira.statuses", "hooks", "files.codeowners", "files.onboarding", "files.runbooks"},
-			9, 6,
+			[]string{"repo.host", "branch.pattern", "commit.format", "ci.checks", "dod", "files.agents", "files.architecture", "files.conventions", "files.test-strategy", "files.pr-template"},
+			[]string{"branch.model", "branch.protection", "pr.title", "review.process", "release.process", "files.workflow", "files.adr"},
+			[]string{"jira.board", "jira.key", "jira.ticket-pattern", "jira.statuses", "hooks", "files.codeowners", "files.onboarding", "files.review", "files.release", "files.runbooks"},
+			10, 7,
 		},
 		{
 			TeamSmall,
-			[]string{"jira.board", "jira.key", "jira.ticket-pattern", "jira.statuses", "branch.model", "branch.protection", "pr.title", "review.process"},
-			[]string{"release.process", "hooks", "files.adr", "files.onboarding", "files.runbooks"},
+			[]string{"jira.board", "jira.key", "jira.ticket-pattern", "jira.statuses", "branch.model", "branch.protection", "pr.title", "review.process", "files.workflow"},
+			[]string{"release.process", "hooks", "files.adr", "files.onboarding", "files.review", "files.release", "files.runbooks"},
 			[]string{"files.codeowners"},
-			17, 5,
+			19, 7,
 		},
 		{
 			TeamLarge,
-			[]string{"files.codeowners", "review.owners", "review.process", "release.process", "files.adr", "files.onboarding"},
+			[]string{"files.codeowners", "review.owners", "review.process", "release.process", "files.adr", "files.onboarding", "files.review", "files.release"},
 			[]string{"hooks", "files.runbooks"},
 			nil,
-			22, 2,
+			26, 2,
 		},
 	} {
 		req, rec := checklistKeys(c.team, LevelRequired), checklistKeys(c.team, LevelRecommended)
@@ -156,7 +156,7 @@ func TestProcessCheckListsMissingItems(t *testing.T) {
 	if w := c.Warning(); !strings.Contains(w, "release.process, hooks") {
 		t.Errorf("warning = %q", w)
 	}
-	if got := c.Summary(); got != "small team: 2 required and 2 recommended item(s) missing; M0 writes 7 file(s)" {
+	if got := c.Summary(); got != "small team: 2 required and 2 recommended item(s) missing; M0 writes 11 file(s)" {
 		t.Errorf("summary = %q", got)
 	}
 	lines := strings.Join(c.Lines(), "\n")
@@ -191,12 +191,27 @@ func TestProcessFilesCountOnceTheScaffoldIsDone(t *testing.T) {
 		}
 		return c
 	}
-	if c := check(); c.Err() != nil || len(c.Missing) != 0 || len(c.Pending) != 8 {
+	if c := check(); c.Err() != nil || len(c.Missing) != 0 || len(c.Pending) != 12 {
 		t.Fatalf("before M0: missing %v pending %v", gapKeys(c.Missing), gapKeys(c.Pending))
 	}
 	rec.Milestones = []Milestone{{ID: ScaffoldMilestone, Title: scaffoldTitle, Status: MilestoneDone}}
-	if c := check(); len(c.Required()) != 7 || len(c.Recommended()) != 1 || len(c.Pending) != 0 {
-		t.Fatalf("after M0: required %v recommended %v", gapKeys(c.Required()), gapKeys(c.Recommended()))
+	// Before the project adopts the handbook layout, a missing handbook
+	// file only warns; the other files keep their level.
+	hint := "the handbook layout is not adopted, so missing handbook files only warn; see what adopting it adds with: hrk project handbook apply demo-app --dry-run"
+	c := check()
+	if got := gapKeys(c.Required()); !slices.Equal(got, []string{"files.agents", "files.pr-template", "files.codeowners"}) || len(c.Recommended()) != 9 {
+		t.Fatalf("after M0, not adopted: required %v recommended %v", got, gapKeys(c.Recommended()))
+	}
+	if !strings.Contains(strings.Join(c.Lines(), "\n"), hint) || !strings.Contains(c.Warning(), "files.architecture") {
+		t.Errorf("not adopted: lines %q warning %q", c.Lines(), c.Warning())
+	}
+	rec.Handbook = HandbookVersion
+	c = check()
+	if len(c.Required()) != 11 || !slices.Equal(gapKeys(c.Recommended()), []string{"files.runbooks"}) || len(c.Pending) != 0 {
+		t.Fatalf("after M0, adopted: required %v recommended %v", gapKeys(c.Required()), gapKeys(c.Recommended()))
+	}
+	if strings.Contains(strings.Join(c.Lines(), "\n"), hint) || !strings.Contains(c.Err().Error(), "files.architecture") {
+		t.Errorf("adopted: lines %q err %v", c.Lines(), c.Err())
 	}
 	writeFile(t, dir, "AGENTS.md", "# rules\n")
 	writeFile(t, dir, ".bitbucket/pull_request_template.md", "## What\n")
@@ -214,7 +229,7 @@ func TestProcessFilesCountOnceTheScaffoldIsDone(t *testing.T) {
 	writeFile(t, dir, ProcessPath, string(data))
 	run(t, dir, "commit", "-q", "-am", "docs(process): paths")
 	got := gapKeys(check().Missing)
-	if want := []string{"files.test-strategy", "files.codeowners", "files.onboarding", "files.runbooks"}; !slices.Equal(got, want) {
+	if want := []string{"files.architecture", "files.test-strategy", "files.workflow", "files.codeowners", "files.onboarding", "files.review", "files.release", "files.runbooks"}; !slices.Equal(got, want) {
 		t.Errorf("missing = %v, want %v", got, want)
 	}
 	if c := check(); !strings.Contains(strings.Join(c.Lines(), "\n"), "files.codeowners: code owners who must review their areas (at OWNERS)") {

@@ -109,10 +109,13 @@ type StageData struct {
 	Team         string
 	Process      string
 	ProcessItems string
-	Tools        Tools
-	Share        Share
-	Notes        string
-	Today        string
+	// Handbook is set once the project adopted the standard handbook
+	// layout; the HandbookDocs method lists its files.
+	Handbook bool
+	Tools    Tools
+	Share    Share
+	Notes    string
+	Today    string
 	// PackVersion is the version the pack stage writes.
 	PackVersion int
 	// Docx asks the pack stage for a DOCX export as well.
@@ -166,7 +169,8 @@ func NewStageData(rec Record, root string, tools Tools, notes string, now time.T
 		Project: rec.Name, Root: root, Discovery: DiscoveryDir, ChangesDir: ChangesFolder(rec),
 		ApprovalDir: ApprovalFolder(rec), Spec: SpecPath, Prototype: DiscoveryDir + "/prototype",
 		Type: rec.Type, Track: rec.Track, Team: rec.Team, Process: ProcessPath, ProcessItems: ProcessItemsText(rec.Team),
-		Tools: tools, Share: rec.Share,
+		Handbook: rec.Handbook > 0,
+		Tools:    tools, Share: rec.Share,
 		Notes: strings.TrimSpace(notes), Today: now.Format(time.DateOnly),
 		Requirements: RequirementsPath, NewChangesDir: GraduatedChangesDir, NewApprovalDir: GraduatedApprovalDir,
 		ArchiveTag: ArchiveTag,
@@ -176,6 +180,10 @@ func NewStageData(rec Record, root string, tools Tools, notes string, now time.T
 	}
 	return d
 }
+
+// HandbookDocs lists the handbook files stage writes for the project's
+// team, with their sections; stage "" lists every file of the layout.
+func (d StageData) HandbookDocs(stage string) string { return HandbookDocsText(stage, d.Team) }
 
 // Stages returns every stage template, sorted by name.
 func Stages() ([]Stage, error) {
