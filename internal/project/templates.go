@@ -103,10 +103,16 @@ type StageData struct {
 	Graduated bool
 	Type      string
 	Track     string
-	Tools     Tools
-	Share     Share
-	Notes     string
-	Today     string
+	// Team is the team size, "" when not set; Process is the committed
+	// process standard and ProcessItems its checklist for Team, one item
+	// per line.
+	Team         string
+	Process      string
+	ProcessItems string
+	Tools        Tools
+	Share        Share
+	Notes        string
+	Today        string
 	// PackVersion is the version the pack stage writes.
 	PackVersion int
 	// Docx asks the pack stage for a DOCX export as well.
@@ -159,7 +165,8 @@ func NewStageData(rec Record, root string, tools Tools, notes string, now time.T
 	d := StageData{
 		Project: rec.Name, Root: root, Discovery: DiscoveryDir, ChangesDir: ChangesFolder(rec),
 		ApprovalDir: ApprovalFolder(rec), Spec: SpecPath, Prototype: DiscoveryDir + "/prototype",
-		Type: rec.Type, Track: rec.Track, Tools: tools, Share: rec.Share,
+		Type: rec.Type, Track: rec.Track, Team: rec.Team, Process: ProcessPath, ProcessItems: ProcessItemsText(rec.Team),
+		Tools: tools, Share: rec.Share,
 		Notes: strings.TrimSpace(notes), Today: now.Format(time.DateOnly),
 		Requirements: RequirementsPath, NewChangesDir: GraduatedChangesDir, NewApprovalDir: GraduatedApprovalDir,
 		ArchiveTag: ArchiveTag,

@@ -63,6 +63,8 @@ type CreateOptions struct {
 	BriefFile     string
 	Idea          string
 	AllowNonEmpty bool
+	// Team is the team size, one of Teams, or "" to name it later.
+	Team string
 	// Home is the user's home folder, which is never made a project.
 	Home string
 }
@@ -112,6 +114,7 @@ func Create(ctx context.Context, s *state.Store, ws Workspaces, o CreateOptions)
 	}
 	rec := NewRecord(p.name)
 	rec.ReferenceRepo = p.reference
+	rec.Team = o.Team
 	rec.Decisions = []Decision{{At: stamp(time.Now()), Text: "project created (hrk new)"}}
 	rec.Pending = 1
 	if err := Save(s, rec); err != nil {
@@ -185,6 +188,9 @@ func checkCreate(ctx context.Context, o CreateOptions) (plan, error) {
 	}
 	if strings.TrimSpace(o.Path) == "" {
 		return p, errors.New("a new project needs a folder")
+	}
+	if err := CheckTeam(o.Team); err != nil {
+		return p, err
 	}
 	if o.Remote != "" {
 		if err := CheckURL(o.Remote); err != nil {

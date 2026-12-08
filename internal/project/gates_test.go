@@ -34,11 +34,12 @@ func specText(version int, track string) string {
 }
 
 // commitSpec commits a spec of the given version and track, as the spec
-// runner does.
+// runner does, with a complete process standard for a solo team.
 func commitSpec(t *testing.T, dir string, version int, track string) {
 	t.Helper()
 	writeFile(t, dir, SpecPath, specText(version, track))
-	run(t, dir, "add", SpecPath)
+	writeFile(t, dir, ProcessPath, completeProcess(TeamSolo))
+	run(t, dir, "add", SpecPath, ProcessPath)
 	run(t, dir, "commit", "-q", "-m", "docs(discovery): spec")
 }
 

@@ -41,7 +41,7 @@ func stageRunner(t *testing.T) (*runner.Runner, string) {
 	}
 	gitIn(t, dir, "init", "-q")
 	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "init")
-	if _, _, err := project.Register(context.Background(), store, dir, "demo-app", ""); err != nil {
+	if _, _, err := project.Register(context.Background(), store, dir, "demo-app", "", project.TeamSolo); err != nil {
 		t.Fatal(err)
 	}
 	r := runner.New(store, config.Default(), "/usr/local/bin/hrk")
@@ -77,8 +77,13 @@ func commitFiles(t *testing.T, dir string, files map[string]string) {
 	gitIn(t, dir, "commit", "-q", "-m", "docs(discovery): artifacts")
 }
 
+// specFile is a spec of version, with a complete process standard for a
+// solo team.
 func specFile(version string) map[string]string {
-	return map[string]string{project.SpecPath: "---\nversion: " + version + "\ntype: ui\ntrack: standard\n---\n# Spec\n"}
+	return map[string]string{
+		project.SpecPath:    "---\nversion: " + version + "\ntype: ui\ntrack: standard\n---\n# Spec\n",
+		project.ProcessPath: processFor(project.TeamSolo, nil),
+	}
 }
 
 func TestProjectRunStage(t *testing.T) {

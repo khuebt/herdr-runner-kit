@@ -73,6 +73,10 @@ func TestProjectGuard(t *testing.T) {
 		{"project", "milestone", "close", "M1", "--project", "demo-app", "--agent", "codex"},
 		{"project", "run", "graduate"},
 		{"project", "graduate"},
+		{"project", "process", "set", "jira.key=ABC"},
+		{"project", "process", "set", "--project", "demo-app", "dod=tests pass"},
+		{"project", "team", "small"},
+		{"project", "team", "large", "--project", "demo-app"},
 		{"project", "graduate", "--project", "demo-app", "--export", t.TempDir(), "--include-original", "--yes"},
 	} {
 		if _, err := runCLI(args...); !errors.Is(err, project.ErrInsideRunner) {
@@ -99,7 +103,8 @@ func TestProjectRegisterAndForget(t *testing.T) {
 	}
 	out, err := runCLI("project", "register", dir, "--name", "demo-app")
 	if err != nil || out != "registered demo-app at "+dir+" (unknown, standard track); its runners report to project:demo-app\n"+
-		"to get its news in this session, run hrk main --project demo-app\n" {
+		"to get its news in this session, run hrk main --project demo-app\n"+
+		"process: team size not set (required); list it with: hrk project check demo-app\n" {
 		t.Fatalf("register: %q %v", out, err)
 	}
 	// Registering attaches nothing; the line above says how.

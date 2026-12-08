@@ -371,7 +371,8 @@ type Decided struct {
 // bound to that version's committed content, and commits every pending
 // record in one commit. It refuses an artifact that is not committed or
 // has uncommitted changes, and a version that already has an outcome for
-// the same content. --waive-pack is refused once the pack has an outcome. Approving the pack imports the roadmap block of
+// the same content. --waive-pack is refused once the pack has an outcome. Approving the spec is refused while the
+// process standard misses a required item. Approving the pack imports the roadmap block of
 // the committed roadmap proposal and clears the re-approval flag.
 func Decide(ctx context.Context, s *state.Store, name string, o DecideOptions) (Decided, error) {
 	status, ok := outcomeOf[o.Outcome]
@@ -418,6 +419,11 @@ func Decide(ctx context.Context, s *state.Store, name string, o DecideOptions) (
 	}
 	if err := checkWaiver(rec, o.WaivePack); err != nil {
 		return Decided{}, err
+	}
+	if o.Gate == GateSpec && status == GateApproved {
+		if err := RequireProcess(ctx, p.Path, rec); err != nil {
+			return Decided{}, fmt.Errorf("approve spec: %w", err)
+		}
 	}
 	if o.WaivePack && spec.Track != "lite" {
 		return Decided{}, fmt.Errorf("only a lite-track project may skip the pack gate, and the committed spec says track %s", orDash(spec.Track))

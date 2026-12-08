@@ -688,7 +688,7 @@ func TestParallelNoteAfterProjectSpawns(t *testing.T) {
 func TestMilestoneStartOnALiteProjectWithThePackWaived(t *testing.T) {
 	r, dir := stageRunner(t)
 	gitIn(t, dir, "branch", "-M", "main")
-	commitFiles(t, dir, map[string]string{project.SpecPath: "---\nversion: 1\ntype: cli\ntrack: lite\n---\n# Spec\n"})
+	commitFiles(t, dir, map[string]string{project.SpecPath: "---\nversion: 1\ntype: cli\ntrack: lite\n---\n# Spec\n", project.ProcessPath: processFor(project.TeamSolo, nil)})
 	p, err := r.Store.ProjectByName("demo-app")
 	if err != nil {
 		t.Fatal(err)

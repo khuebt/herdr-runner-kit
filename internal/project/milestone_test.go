@@ -644,7 +644,7 @@ func TestRegisterRefusesASnapshotThatBreaksMilestoneRules(t *testing.T) {
 			writeFile(t, dir, SnapshotPath, string(data))
 			run(t, dir, "add", SnapshotPath)
 			run(t, dir, "commit", "-q", "-m", "docs(project): snapshot")
-			if _, _, err := Register(context.Background(), openStore(t), dir, "", ""); err == nil || !strings.Contains(err.Error(), c.want) {
+			if _, _, err := Register(context.Background(), openStore(t), dir, "", "", ""); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("register = %v, want %q", err, c.want)
 			}
 		})
