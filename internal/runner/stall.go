@@ -68,6 +68,9 @@ type progressState struct {
 	IdleSince        time.Time `json:"idleSince,omitzero"`
 	BackgroundSince  time.Time `json:"backgroundSince,omitzero"`
 	BackgroundWarned bool      `json:"backgroundWarned,omitempty"`
+	// LimitNoted is set once usage-limit news went out for the agent's
+	// screen, so a limited runner that stays put is not reported every tick.
+	LimitNoted bool `json:"limitNoted,omitempty"`
 }
 
 // WatchProgress samples a running task's agent once per progressEvery
@@ -93,17 +96,27 @@ func (r *Runner) WatchProgress(ctx context.Context, id string) {
 // watchers of one task take turns under the task's progress lock, so each
 // step happens once.
 func (r *Runner) checkProgress(ctx context.Context, t *task.Task, now time.Time) {
+	if seen := r.sampleProgress(ctx, t, now); seen != nil {
+		// Outside the progress lock, which a switch takes itself.
+		_ = r.switchAgent(seen, false)
+	}
+}
+
+// sampleProgress is checkProgress under the progress lock. It returns the
+// task when its agent shows a usage limit and a fallback is left to switch
+// to, which the caller does once the lock is free.
+func (r *Runner) sampleProgress(ctx context.Context, t *task.Task, now time.Time) (switchT *task.Task) {
 	adapter, ok := adapterOf(t)
 	if !ok {
-		return
+		return nil
 	}
 	unlock, err := r.Store.LockFile(t.ID, "progress.lock")
 	if err != nil {
-		return
+		return nil
 	}
 	defer unlock()
 	if t, err = r.Store.Get(t.ID); err != nil {
-		return
+		return nil
 	}
 	st := r.loadProgress(t.ID)
 	if !st.UpdatedAt.Equal(t.UpdatedAt) {
@@ -116,12 +129,13 @@ func (r *Runner) checkProgress(ctx context.Context, t *task.Task, now time.Time)
 		// measured from here.
 		st.Since, st.Samples, st.RetrySince, st.RetryNoted = now, 0, time.Time{}, false
 		if t.Status == task.Running && !t.Stalled && err == nil && (a.Status == "idle" || a.Status == "done") {
-			r.checkIdle(ctx, t, adapter, &st, now)
+			switchT = r.checkIdle(ctx, t, adapter, &st, now)
 		} else if err == nil || t.Status != task.Running || t.Stalled {
 			st.IdleSince, st.BackgroundSince, st.BackgroundWarned = time.Time{}, time.Time{}, false
+			st.LimitNoted = false
 		}
 		r.saveProgress(t.ID, st)
-		return
+		return switchT
 	}
 	st.IdleSince, st.BackgroundSince, st.BackgroundWarned = time.Time{}, time.Time{}, false
 	if r.Store.HeavyWaiting(t.ID) {
@@ -129,11 +143,11 @@ func (r *Runner) checkProgress(ctx context.Context, t *task.Task, now time.Time)
 		// command, so it never nudges or interrupts this runner.
 		st.Since, st.Samples = now, 0
 		r.saveProgress(t.ID, st)
-		return
+		return switchT
 	}
 	screen, err := r.Herdr.PaneRead(ctx, t.Herdr.PaneID, progressScreenLines)
 	if err != nil {
-		return
+		return nil
 	}
 	sum := sha256.Sum256([]byte(adapter.ProgressText(screen)))
 	fp := hex.EncodeToString(sum[:])
@@ -155,7 +169,7 @@ func (r *Runner) checkProgress(ctx context.Context, t *task.Task, now time.Time)
 			r.emitStall(t, fmt.Sprintf("retrying for %d min; the runner is left open", int(span.Minutes())))
 		}
 		r.saveProgress(t.ID, st)
-		return
+		return switchT
 	}
 	st.RetrySince, st.RetryNoted = time.Time{}, false
 	if st.Samples >= minSamples && now.Sub(st.Since) >= stallAfter {
@@ -165,13 +179,21 @@ func (r *Runner) checkProgress(ctx context.Context, t *task.Task, now time.Time)
 		if st.Step == stepNone || st.Since.Sub(st.StepAt) >= stallAfter {
 			st.Step, st.Began = stepNone, st.Since
 		}
-		if st.Step < stepStalled {
+		limited := false
+		if st.Step == stepNone {
+			// An agent out of usage cannot act on a nudge.
+			limited, switchT = r.limitedInstead(ctx, t, &st)
+		}
+		if limited {
+			st.Since, st.Samples = now, 0
+		} else if st.Step < stepStalled {
 			st.Step++
 			r.climb(ctx, t, st.Step, now.Sub(st.Began))
 			st.Since, st.Samples, st.StepAt = now, 0, now
 		}
 	}
 	r.saveProgress(t.ID, st)
+	return switchT
 }
 
 // climb takes one step of the stall ladder for t, which has shown no
@@ -208,18 +230,21 @@ func (r *Runner) climb(ctx context.Context, t *task.Task, step int, idle time.Du
 
 // checkIdle nudges an idle runner without a report. Background work is
 // informational until it disappears or reaches the hard watchdog limit.
-func (r *Runner) checkIdle(ctx context.Context, t *task.Task, adapter harness.Adapter, st *progressState, now time.Time) {
+func (r *Runner) checkIdle(ctx context.Context, t *task.Task, adapter harness.Adapter, st *progressState, now time.Time) (switchT *task.Task) {
 	if st.IdleSince.IsZero() {
 		st.IdleSince = now
 	}
 	idle, bound := now.Sub(st.IdleSince), r.Config.StallAfter
 	if idle < bound || t.PendingDone != nil {
-		return
+		return nil
+	}
+	if limited, sw := r.limitedInstead(ctx, t, st); limited {
+		return sw
 	}
 	background, err := r.idleInBackground(ctx, t, adapter)
 	if err != nil {
 		if st.BackgroundSince.IsZero() {
-			return
+			return nil
 		}
 		background = true // an unreadable screen is not evidence the work ended
 	}
@@ -232,11 +257,11 @@ func (r *Runner) checkIdle(ctx context.Context, t *task.Task, adapter harness.Ad
 			st.BackgroundWarned = true
 			r.emitStall(t, "background work has not woken the runner for 4 hours; check it in the runner's tab")
 		}
-		return
+		return nil
 	}
 	st.BackgroundSince, st.BackgroundWarned = time.Time{}, false
 	if t.Unreported >= 2 {
-		return
+		return nil
 	}
 	minutes := int(idle.Minutes())
 	what := "without a report"
@@ -247,7 +272,7 @@ func (r *Runner) checkIdle(ctx context.Context, t *task.Task, adapter harness.Ad
 			// stretch, so a later stalled line never claims a nudge.
 			st.IdleSince = now
 			r.emit(t, "nudge-failed", fmt.Sprintf("idle at its prompt for %d min %s; the nudge could not be typed: %v", minutes, what, err), "")
-			return
+			return nil
 		}
 	}
 	before := t.Unreported
@@ -266,6 +291,27 @@ func (r *Runner) checkIdle(ctx context.Context, t *task.Task, adapter harness.Ad
 	case err == nil:
 		r.emit(cur, "stalled", fmt.Sprintf("idle at its prompt for %d min %s, after a nudge; the runner is left open", minutes, what), "")
 	}
+	return nil
+}
+
+// limitedInstead handles a runner whose screen shows its agent's usage-limit
+// line, which a nudge cannot help. It reports whether the caller should skip
+// its nudge. With a fallback agent left it returns the task for the caller to
+// switch once it holds no progress lock; otherwise it emits usage-limit news
+// once.
+func (r *Runner) limitedInstead(ctx context.Context, t *task.Task, st *progressState) (bool, *task.Task) {
+	if !r.usageLimited(ctx, t) {
+		st.LimitNoted = false
+		return false, nil
+	}
+	if r.switchable(t) {
+		return true, t
+	}
+	if !st.LimitNoted {
+		st.LimitNoted = true
+		r.emit(t, "usage-limit", limitNews, "")
+	}
+	return true, nil
 }
 
 // idleInBackground reports whether t's agent waits on background work of
