@@ -171,7 +171,7 @@ func TestHandbookApplyAddsOnlyWhatIsMissing(t *testing.T) {
 		"handbook/foundation/architecture.md":  "append handbook/foundation/architecture.md: Data model, Interfaces, Deployment view, Decisions",
 		"handbook/runbooks/deployment.md":      "append handbook/runbooks/deployment.md as handbook/operations/deploy.md: Prerequisites, Steps, Verify",
 		"handbook/runbooks/rollback.md":        "add    handbook/runbooks/rollback.md as handbook/operations/rollback.md",
-		"handbook/foundation/conventions.md":   "keep   handbook/foundation/conventions.md as docs/code-standards.md (lacks Naming, Folder layout, Code conventions, Module boundaries; apply writes only under handbook/)",
+		"handbook/foundation/conventions.md":   "keep   handbook/foundation/conventions.md as docs/code-standards.md (lacks Naming, Folder layout, Code conventions, Module boundaries; apply appends sections only under handbook/)",
 		"handbook/foundation/test-strategy.md": "keep   handbook/foundation/test-strategy.md (lacks Test pyramid, CI checks, Definition of done, but has changes not committed; commit them and run apply again)",
 		"handbook/process/review.md":           "add    handbook/process/review.md",
 	} {
@@ -246,11 +246,108 @@ func TestHandbookApplyNeedsATeamAndFollowsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, st := range dry.Steps {
-		if st.Doc.Item == "files.runbooks" || st.Doc.Item == "files.review" || st.Action != HandbookAdd {
+		if st.Doc.Item == "files.runbooks" || st.Doc.Item == "files.onboarding" || st.Doc.Item == "files.review" || st.Doc.Item == "files.release" || st.Action != HandbookAdd {
 			t.Errorf("solo step %q", st.Line())
 		}
 	}
 	if stepAt(dry.Steps, "handbook/foundation/workflow.md").Action != HandbookAdd {
 		t.Error("a solo team lacks the workflow")
+	}
+}
+
+func TestHandbookApplyKeepsADeletedCommittedFile(t *testing.T) {
+	s, _, dir := teamProject(t, TeamSmall, processValues(TeamSmall, nil))
+	writeFile(t, dir, "handbook/foundation/conventions.md", "our rules\n")
+	run(t, dir, "add", "-A")
+	run(t, dir, "commit", "-q", "-m", "docs: rules")
+	if err := os.Remove(filepath.Join(dir, "handbook/foundation/conventions.md")); err != nil {
+		t.Fatal(err)
+	}
+	want := "keep   handbook/foundation/conventions.md (deleted but not committed; restore it or commit the deletion, then run apply again)"
+	if dry, err := ApplyHandbook(context.Background(), s, "demo-app", true); err != nil || stepAt(dry.Steps, "handbook/foundation/conventions.md").Line() != want {
+		t.Fatalf("dry run: %q %v", stepAt(dry.Steps, "handbook/foundation/conventions.md").Line(), err)
+	}
+	if _, err := ApplyHandbook(context.Background(), s, "demo-app", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, dir, "show", "HEAD:handbook/foundation/conventions.md"); got != "our rules" {
+		t.Errorf("apply replaced the committed file: %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "handbook/foundation/conventions.md")); err == nil {
+		t.Error("apply wrote the deleted file back")
+	}
+	// A deletion staged but not committed is kept the same way.
+	run(t, dir, "rm", "-q", "handbook/foundation/workflow.md")
+	if dry, err := ApplyHandbook(context.Background(), s, "demo-app", true); err != nil || stepAt(dry.Steps, "handbook/foundation/workflow.md").Action != HandbookKeep {
+		t.Errorf("a staged deletion: %+v %v", stepAt(dry.Steps, "handbook/foundation/workflow.md"), err)
+	}
+}
+
+// failedApply runs apply on a small team's project where the first try
+// fails: wantErr must be in its error, the index must hold nothing, and the
+// record must not have adopted the layout; fix then removes the cause.
+func failedApply(t *testing.T, s *state.Store, dir, wantErr string, fix func()) {
+	t.Helper()
+	head := run(t, dir, "rev-parse", "HEAD")
+	if _, err := ApplyHandbook(context.Background(), s, "demo-app", false); err == nil || !strings.Contains(err.Error(), wantErr) {
+		t.Fatalf("first apply: %v, want %q", err, wantErr)
+	}
+	if got := run(t, dir, "diff", "--cached", "--name-only"); got != "" || run(t, dir, "rev-parse", "HEAD") != head || load(t, s).Handbook != 0 {
+		t.Fatalf("a failed apply left staged files %q, a commit or a record", got)
+	}
+	// A rerun neither adopts nor reports a clean layout while files are uncommitted.
+	a, err := ApplyHandbook(context.Background(), s, "demo-app", false)
+	if err == nil || !strings.Contains(err.Error(), "not adopted: ") || !strings.Contains(err.Error(), "handbook/process/review.md") || a.Commit != "" {
+		t.Fatalf("rerun: %+v %v", a, err)
+	}
+	if got := stepAt(a.Steps, "handbook/process/review.md"); got.Action != HandbookKeep || !got.Pending || !strings.Contains(got.Note, "not committed") {
+		t.Errorf("rerun step: %+v", got)
+	}
+	if load(t, s).Handbook != 0 {
+		t.Fatal("a rerun adopted the layout with files uncommitted")
+	}
+	// Once the user fixes the cause and commits the files, the next run adopts and writes nothing.
+	fix()
+	run(t, dir, "add", "-f", "-A")
+	run(t, dir, "commit", "-q", "-m", "docs: handbook")
+	done, err := ApplyHandbook(context.Background(), s, "demo-app", false)
+	if err != nil || done.Changes() != 0 || done.Commit != "" || !done.Adopt || load(t, s).Handbook != HandbookVersion {
+		t.Fatalf("run after the commit: %+v %v", done, err)
+	}
+}
+
+func TestHandbookApplyFailedAddIsUndoneAndNotAdopted(t *testing.T) {
+	s, _, dir := teamProject(t, TeamSmall, processValues(TeamSmall, nil))
+	writeFile(t, dir, ".gitignore", "handbook/process/\n")
+	failedApply(t, s, dir, "git add", func() {})
+}
+
+func TestHandbookApplyFailedCommitIsUndoneAndNotAdopted(t *testing.T) {
+	s, _, dir := teamProject(t, TeamSmall, processValues(TeamSmall, nil))
+	hook := filepath.Join(dir, ".git", "hooks", "pre-commit")
+	if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho refused by the hook >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	failedApply(t, s, dir, "commit failed: refused by the hook", func() {
+		if err := os.Remove(hook); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestHandbookApplyUsesAnExistingADRFolder(t *testing.T) {
+	s, _, dir := teamProject(t, TeamSmall, processValues(TeamSmall, nil))
+	writeFile(t, dir, "docs/adr/0001-a.md", "# ADR 1\n")
+	run(t, dir, "add", "-A")
+	run(t, dir, "commit", "-q", "-m", "docs: adr")
+	dry, err := ApplyHandbook(context.Background(), s, "demo-app", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := stepAt(dry.Steps, "handbook/adr/README.md").Line(), "add    handbook/adr/README.md as docs/adr/README.md"; got != want {
+		t.Errorf("adr step %q, want %q", got, want)
 	}
 }

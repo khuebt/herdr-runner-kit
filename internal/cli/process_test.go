@@ -130,6 +130,10 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 		strings.Contains(out, "adopted") || head() != before {
 		t.Fatalf("handbook apply again: %q %v", out, err)
 	}
+	out, err = runCLI("project", "handbook", "apply", "demo-app", "--dry-run")
+	if err != nil || !strings.Contains(out, "dry run: demo-app follows the handbook layout; nothing would change\n") {
+		t.Fatalf("handbook apply --dry-run when complete: %q %v", out, err)
+	}
 
 	brief := filepath.Join(t.TempDir(), "brief.md")
 	if err := os.WriteFile(brief, []byte("# idea\n"), 0o644); err != nil {

@@ -222,6 +222,9 @@ func newProjectHandbookApplyCommand() *cobra.Command {
 			for _, st := range a.Steps {
 				fmt.Fprintf(out, "%s\n", st.Line())
 			}
+			if a.Commit != "" {
+				fmt.Fprintf(out, "changed %d file(s); committed in %s\n", a.Changes(), a.Commit[:min(12, len(a.Commit))])
+			}
 			if err != nil {
 				return err
 			}
@@ -235,9 +238,7 @@ func newProjectHandbookApplyCommand() *cobra.Command {
 				}
 				fmt.Fprintln(out, "; nothing was changed")
 			default:
-				if a.Commit != "" {
-					fmt.Fprintf(out, "changed %d file(s); committed in %s\n", a.Changes(), a.Commit[:min(12, len(a.Commit))])
-				} else {
+				if a.Commit == "" {
 					fmt.Fprintln(out, "no file to change")
 				}
 				if a.Adopt {

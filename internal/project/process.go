@@ -190,7 +190,7 @@ var Checklist = []ProcessItem{
 	},
 	{
 		Key: "files.adr", Kind: KindFile, Title: "architecture decision records",
-		Paths: []string{"handbook/adr"}, Levels: [3]string{should, should, must},
+		Paths: []string{"handbook/adr", "docs/adr", "docs/decisions"}, Levels: [3]string{should, should, must},
 	},
 	{
 		Key: "files.onboarding", Kind: KindFile, Title: "onboarding: access, local setup and first steps",

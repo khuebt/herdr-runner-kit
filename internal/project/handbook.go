@@ -168,6 +168,9 @@ type HandbookStep struct {
 	Sections []string
 	// Note says why sections were not appended, "" when nothing stopped it.
 	Note string
+	// Pending is set for an existing file that HEAD lacks: adopting the
+	// layout would require a file the repository does not hold yet.
+	Pending bool
 }
 
 // Line is the step as one line of output.
@@ -225,9 +228,12 @@ func PlanHandbook(ctx context.Context, root string, rec Record, values map[strin
 		}
 		st := HandbookStep{Doc: d, Path: where, Action: HandbookAdd}
 		if found {
-			if st, err = planSections(ctx, root, st); err != nil {
-				return nil, err
-			}
+			st, err = planSections(ctx, root, st)
+		} else {
+			st, err = planAdd(ctx, root, st)
+		}
+		if err != nil {
+			return nil, err
 		}
 		steps = append(steps, st)
 	}
@@ -293,6 +299,20 @@ func exists(root, rel string) (bool, error) {
 	return false, err
 }
 
+// planAdd keeps a doc that is absent from the working tree but still in HEAD
+// or the index, as a deleted file: writing the template would replace
+// content the repository holds.
+func planAdd(ctx context.Context, root string, st HandbookStep) (HandbookStep, error) {
+	out, err := git(ctx, root, "status", "--porcelain", "--", st.Path)
+	if err != nil {
+		return st, err
+	}
+	if out != "" {
+		st.Action, st.Note = HandbookKeep, "deleted but not committed; restore it or commit the deletion, then run apply again"
+	}
+	return st, nil
+}
+
 // planSections sets st to append the sections the existing file at
 // st.Path lacks. Only a regular file committed without local changes takes
 // sections, so apply never commits the user's own edits, and only under
@@ -300,6 +320,10 @@ func exists(root, rel string) (bool, error) {
 // it is.
 func planSections(ctx context.Context, root string, st HandbookStep) (HandbookStep, error) {
 	st.Action = HandbookKeep
+	if _, err := git(ctx, root, "cat-file", "-e", "HEAD:"+st.Path); err != nil {
+		st.Pending, st.Note = true, "not committed; commit it, then run apply again"
+		return st, nil
+	}
 	info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(st.Path)))
 	if err != nil {
 		return st, err
@@ -328,7 +352,7 @@ func planSections(ctx context.Context, root string, st HandbookStep) (HandbookSt
 	}
 	lacks := strings.Join(st.Sections, ", ")
 	if !strings.HasPrefix(st.Path, "handbook/") {
-		st.Note, st.Sections = "lacks "+lacks+"; apply writes only under handbook/", nil
+		st.Note, st.Sections = "lacks "+lacks+"; apply appends sections only under handbook/", nil
 		return st, nil
 	}
 	out, err := git(ctx, root, "status", "--porcelain", "--", st.Path)
@@ -424,14 +448,21 @@ func ApplyHandbook(ctx context.Context, s *state.Store, name string, dryRun bool
 	}
 	if len(paths) > 0 {
 		if out, err := gitLocked(ctx, p.Path, append([]string{"add", "--"}, paths...)...); err != nil {
-			return a, errors.Join(fmt.Errorf("git add: %s", firstLine(out, err)), partial(paths))
+			return a, unstage(ctx, p.Path, paths, fmt.Errorf("git add: %s", firstLine(out, err)))
 		}
 		msg := fmt.Sprintf("docs(handbook): standard layout, %d file(s)", len(paths))
 		if a.Commit, err = commitPaths(ctx, p.Path, msg, paths); err != nil {
-			return a, err
+			var ce *commitError
+			if errors.As(err, &ce) {
+				err = fmt.Errorf("commit failed: %s", ce.reason)
+			}
+			return a, unstage(ctx, p.Path, paths, err)
 		}
 	}
 	if a.Adopt {
+		if pending := pendingPaths(a.Steps); len(pending) > 0 {
+			return a, fmt.Errorf("not adopted: %s not committed; commit them, then run apply again", strings.Join(pending, ", "))
+		}
 		if rec, err = Update(s, name, func(r *Record) error {
 			r.Handbook = HandbookVersion
 			r.Decisions = append(r.Decisions, Decision{At: stamp(time.Now()),
@@ -443,6 +474,27 @@ func ApplyHandbook(ctx context.Context, s *state.Store, name string, dryRun bool
 	}
 	a.Check, err = CheckProcess(ctx, p.Path, rec)
 	return a, err
+}
+
+// pendingPaths returns the existing layout files HEAD lacks.
+func pendingPaths(steps []HandbookStep) []string {
+	var out []string
+	for _, st := range steps {
+		if st.Pending {
+			out = append(out, st.Path)
+		}
+	}
+	return out
+}
+
+// unstage takes the files apply staged back out of the index after cause
+// stopped it, and names them so the user can commit or remove them.
+func unstage(ctx context.Context, root string, paths []string, cause error) error {
+	err := cause
+	if out, rerr := gitLocked(ctx, root, append([]string{"reset", "-q", "--"}, paths...)...); rerr != nil {
+		err = errors.Join(err, fmt.Errorf("git reset: %s", firstLine(out, rerr)))
+	}
+	return errors.Join(err, partial(paths))
 }
 
 // partial names the files apply wrote before it failed, so the user can
