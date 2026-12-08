@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.17.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.16.1...v0.17.0) (2026-12-08)
+
+
+### Features
+
+* **project:** process standard checklist scaled by team size ([#119](https://github.com/khuebt/herdr-runner-kit/issues/119)) ([e98a709](https://github.com/khuebt/herdr-runner-kit/commit/e98a70933d6ec41ded9cfb8d0ab6ce60544e5efd))
+
+
+### Bug Fixes
+
+* **project:** tolerate unknown plan node fields and add paths ([#116](https://github.com/khuebt/herdr-runner-kit/issues/116)) ([#117](https://github.com/khuebt/herdr-runner-kit/issues/117)) ([650788f](https://github.com/khuebt/herdr-runner-kit/commit/650788f2fc573fd0beb3d746985b1669c6ca8756))
+* switch or report usage limit on an idle runner instead of nudging it ([#118](https://github.com/khuebt/herdr-runner-kit/issues/118)) ([fc5c1a6](https://github.com/khuebt/herdr-runner-kit/commit/fc5c1a6360fc7a1f6bf8cd6792e8baadb60204f7))
+
 ## [0.16.1](https://github.com/khuebt/herdr-runner-kit/compare/v0.16.0...v0.16.1) (2026-11-11)
 
 
