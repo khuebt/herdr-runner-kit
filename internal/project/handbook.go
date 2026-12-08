@@ -465,8 +465,10 @@ func ApplyHandbook(ctx context.Context, s *state.Store, name string, dryRun bool
 		}
 		if rec, err = Update(s, name, func(r *Record) error {
 			r.Handbook = HandbookVersion
-			r.Decisions = append(r.Decisions, Decision{At: stamp(time.Now()),
-				Text: fmt.Sprintf("adopted the standard handbook layout (hrk project handbook apply, %d file(s) changed)", len(paths))})
+			r.Decisions = append(r.Decisions, Decision{
+				At:   stamp(time.Now()),
+				Text: fmt.Sprintf("adopted the standard handbook layout (hrk project handbook apply, %d file(s) changed)", len(paths)),
+			})
 			return nil
 		}); err != nil {
 			return a, err
