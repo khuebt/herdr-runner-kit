@@ -196,7 +196,7 @@ func TestMilestoneChain(t *testing.T) {
 	}
 	plan := func(answer string) map[string]string {
 		return map[string]string{project.MilestonePlanPath("M1"): "# M1 plan\n\n```yaml\nnodes:\n" +
-			"  - {id: F1, type: feature, title: Contract}\n" +
+			"  - {id: F1, type: feature, title: Contract, paths: [\"src/contract/**\"], owner: ann}\n" +
 			"  - {id: F2, type: feature, title: List, dependsOn: [F1]}\n" +
 			"  - {id: F3, type: feature, title: Settings}\n" +
 			"openQuestions:\n  - {q: \"Paging?\", answer: \"" + answer + "\"}\n" +
@@ -220,6 +220,15 @@ func TestMilestoneChain(t *testing.T) {
 	}
 	if err := chainMilestone(t.Context(), &out, r, p, "M1", o); err != nil {
 		t.Fatal(err)
+	}
+	if want := `warning: node F1: unknown field "owner" is ignored`; !slices.ContainsFunc(warned, func(l string) bool { return strings.HasPrefix(l, want) }) {
+		t.Errorf("no warning of the unknown node field in %q", warned)
+	}
+	if strings.Contains(out.String(), "unknown field") {
+		t.Errorf("the warning is in the chain output:\n%s", out.String())
+	}
+	if rep, err := projectReport(t.Context(), r.Store, p); err != nil || !slices.ContainsFunc(rep.PlanWarnings, func(l string) bool { return strings.Contains(l, `unknown field "owner"`) }) {
+		t.Errorf("status plan warnings = %q, %v", rep.PlanWarnings, err)
 	}
 	if lines := stateChecks(); len(lines) > 0 {
 		t.Errorf("a chain over a clean state warned:\n%s", strings.Join(lines, "\n"))
@@ -250,6 +259,12 @@ func TestMilestoneChain(t *testing.T) {
 		if c.tk.Worktree == nil || c.tk.Worktree.Branch != c.branch || c.tk.Worktree.Base != c.base || !slices.Equal(c.tk.After, c.after) || c.tk.Kind != "flow" {
 			t.Errorf("%s = %+v after %v", c.tk.Stage, c.tk.Worktree, c.tk.After)
 		}
+	}
+	if !strings.Contains(f1.Prompt, "- paths (the files in this node's scope): src/contract/**") || strings.Contains(f2.Prompt, "- paths") {
+		t.Errorf("paths in the briefs:\n%s\n%s", f1.Prompt, f2.Prompt)
+	}
+	if f1.Node == nil || !slices.Equal(f1.Node.Paths, []string{"src/contract/**"}) {
+		t.Errorf("recorded node = %+v", f1.Node)
 	}
 	if !strings.Contains(f2.Prompt, `/ak:cook "node F2 of handbook/product/milestones/M1/plan.md`) || !strings.Contains(in.Prompt, "git merge --no-edit") {
 		t.Errorf("prompts:\n%s\n%s", f2.Prompt, in.Prompt)

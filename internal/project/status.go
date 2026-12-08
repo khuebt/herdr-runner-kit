@@ -53,6 +53,8 @@ type Report struct {
 	PlanDone   bool
 	Unanswered []string
 	PlanErr    string
+	// PlanWarnings are the plan's Block.Warnings, each a "warning: " line.
+	PlanWarnings []string
 	// Close is the latest close runner of the running milestone, and
 	// CloseStale is set when the release it prepared was merged before the
 	// milestone was reopened.
@@ -172,6 +174,9 @@ func (r Report) Text() string {
 	fmt.Fprintf(&b, "gates: spec %s · pack %s\n", gateLine(rec.Gates.Spec), gateLine(rec.Gates.Pack))
 	for _, d := range r.Drift {
 		b.WriteString("warning: " + d + "\n")
+	}
+	for _, w := range r.PlanWarnings {
+		b.WriteString(w + "\n")
 	}
 	if rec.Reapproval.Needed {
 		fmt.Fprintf(&b, "re-approval needed before the next milestone: %s\n", orDash(oneLine(rec.Reapproval.Reason)))
