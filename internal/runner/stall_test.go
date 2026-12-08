@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/khuebt/herdr-runner-kit/internal/config"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 )
@@ -468,5 +469,41 @@ func TestBackgroundReadFailureDoesNotLookLikeLostWork(t *testing.T) {
 	sampleEvery(t, r, tk.ID, start, 91, 250)
 	if countEvents(t, r, tk.ID, "stalled") != 1 {
 		t.Fatal("unknown background work escaped hard watchdog")
+	}
+}
+
+// A Codex runner whose first prompt hit its usage limit sits idle with no turn
+// end. With no fallback it is not nudged, and the main session gets
+// usage-limit news once.
+func TestIdleUsageLimitWithoutFallbackIsNewsNotNudge(t *testing.T) {
+	r, fake, tk := idleRunner(t, "codex", 0, fixture(t, "usage-limit-codex.txt"))
+	sampleEvery(t, r, tk.ID, time.Now(), 0, 60)
+	if n := len(kitPrompts(fake)); n != 0 {
+		t.Errorf("nudges typed = %d, want 0", n)
+	}
+	if news := eventsOf(t, r, tk.ID, "usage-limit"); len(news) != 1 {
+		t.Errorf("usage-limit news = %+v, want one", news)
+	}
+	if ev := eventsOf(t, r, tk.ID, "nudged"); len(ev) != 0 {
+		t.Errorf("nudged = %+v", ev)
+	}
+	if got, _ := r.Store.Get(tk.ID); got.Status != task.Running || got.Unreported != 0 {
+		t.Errorf("task = %s, unreported %d", got.Status, got.Unreported)
+	}
+}
+
+// With a fallback left, the same idle runner is switched instead of nudged.
+func TestIdleUsageLimitSwitchesToFallback(t *testing.T) {
+	r, fake, tk := idleRunner(t, "codex", 0, fixture(t, "usage-limit-codex.txt"))
+	r.Config.QuotaFallback = []config.Fallback{{Agent: "claude"}}
+	launched := 0
+	r.StartLauncher = func(string) (int, error) { launched++; return 5151, nil }
+	sampleEvery(t, r, tk.ID, time.Now(), 0, 20)
+	got, _ := r.Store.Get(tk.ID)
+	if got.Status != task.Starting || got.Agent != "claude" || launched != 1 {
+		t.Errorf("task = %s %s, launchers %d", got.Status, got.Agent, launched)
+	}
+	if n := len(kitPrompts(fake)); n != 0 {
+		t.Errorf("nudges typed = %d, want 0", n)
 	}
 }
