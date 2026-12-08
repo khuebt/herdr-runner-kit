@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.17.0...v0.18.0) (2026-12-08)
+
+
+### Features
+
+* standard handbook layout, applied to new projects and opt-in for running ones ([#121](https://github.com/khuebt/herdr-runner-kit/issues/121)) ([5e41ca0](https://github.com/khuebt/herdr-runner-kit/commit/5e41ca0d4256d156bafc78fe3574c1185f54a41e))
+
 ## [0.17.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.16.1...v0.17.0) (2026-12-08)
 
 
