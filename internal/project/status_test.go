@@ -257,6 +257,13 @@ func TestStatusMilestoneSteps(t *testing.T) {
 		}
 	}
 
+	// A warning about the plan is printed with the other warnings.
+	wr := Status(record(MilestoneDone, MilestoneInProgress, false), reg, []*task.Task{plan}, time.Now())
+	wr.PlanWarnings = []string{`warning: node F1: unknown field "owner" is ignored`}
+	if text := wr.Text(); !strings.Contains(text, "\nwarning: node F1: unknown field \"owner\" is ignored\n") {
+		t.Errorf("status lacks the plan warning:\n%s", text)
+	}
+
 	// The running milestone's nodes show with their latest task.
 	tasks := []*task.Task{plan, tk("t4", "M1/F1", task.Failed), tk("t5", "M1/F2", task.Running), tk("t6", "M1/F1", task.Queued)}
 	r := Status(record(MilestoneDone, MilestoneInProgress, false), reg, tasks, time.Now())
