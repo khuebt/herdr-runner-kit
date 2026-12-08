@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -64,6 +64,9 @@ type ProcessItem struct {
 	// Levels holds the item's level for each team size in Teams order; ""
 	// leaves it off that team's checklist.
 	Levels [3]string
+	// Forge scopes the item to a repository host with pull requests: it is
+	// off the checklist when repo.host is none.
+	Forge bool
 }
 
 // Level returns the item's level for team, "" when it is not on that
@@ -162,7 +165,11 @@ var Checklist = []ProcessItem{
 			".github/pull_request_template.md", ".github/PULL_REQUEST_TEMPLATE.md", ".bitbucket/pull_request_template.md",
 			".gitlab/merge_request_templates/Default.md", "docs/pull_request_template.md", "pull_request_template.md",
 		},
-		Levels: [3]string{must, must, must},
+		Levels: [3]string{must, must, must}, Forge: true,
+	},
+	{
+		Key: "review.owners", Kind: KindValue, Title: "code owners: who must review each area of the code, by person or team",
+		Example: "src/api: @acme/backend; src/web: @acme/frontend; everything else: @lead", Levels: [3]string{"", "", must},
 	},
 	{
 		Key: "files.codeowners", Kind: KindFile, Title: "code owners who must review their areas",
@@ -370,7 +377,7 @@ func CheckProcess(ctx context.Context, root string, rec Record) (ProcessCheck, e
 	scaffolded := scaffoldDone(rec)
 	for _, it := range Checklist {
 		level := it.Level(rec.Team)
-		if level == "" {
+		if level == "" || (it.Forge && noForge(values)) {
 			continue
 		}
 		v := strings.TrimSpace(values[it.Key])
@@ -397,6 +404,11 @@ func CheckProcess(ctx context.Context, root string, rec Record) (ProcessCheck, e
 		}
 	}
 	return c, nil
+}
+
+// noForge reports whether the recorded repo.host is none.
+func noForge(values map[string]string) bool {
+	return strings.EqualFold(strings.TrimSpace(values["repo.host"]), "none")
 }
 
 // RequireProcess refuses work while rec's process standard misses a
@@ -474,7 +486,7 @@ func ParseProcessValues(args []string) (map[string]string, error) {
 // echoed whole.
 func firstWord(s string) string {
 	if f := strings.Fields(s); len(f) > 0 {
-		return clip(f[0], 40)
+		return clip(redact.Secrets(f[0]), 40)
 	}
 	return ""
 }
@@ -485,7 +497,7 @@ func checkProcessValue(it ProcessItem, v string) error {
 		return nil
 	case len([]rune(v)) > maxProcessValue:
 		return fmt.Errorf("%s is longer than %d characters; record a link to the document that holds it instead", it.Key, maxProcessValue)
-	case redact.Found(v):
+	case hasSecret(v):
 		return fmt.Errorf("%s looks like it holds a secret; the process standard keeps links, keys and rules only, never credentials", it.Key)
 	case it.Key == "jira.key" && !jiraKey.MatchString(v):
 		return fmt.Errorf("jira.key %q: want the project key, 2-10 capital letters, digits or _ starting with a letter, such as ABC", v)
@@ -498,6 +510,32 @@ func checkProcessValue(it ProcessItem, v string) error {
 	return nil
 }
 
+var urlRe = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://\S+`)
+
+// hasSecret reports whether a process value holds a secret. A URL is judged
+// by its parts: a password or token in the userinfo, query or fragment is a
+// secret, but its path is not, so a document link whose id is long is kept
+// and ssh://git@host/... is not read as holding a password.
+func hasSecret(v string) bool {
+	rest := v
+	for _, raw := range urlRe.FindAllString(v, -1) {
+		rest = strings.Replace(rest, raw, " ", 1)
+		u, err := url.Parse(raw)
+		if err != nil {
+			return true
+		}
+		if u.User != nil {
+			if _, has := u.User.Password(); has || redact.Found(u.User.Username()) {
+				return true
+			}
+		}
+		if redact.Found(u.RawQuery) || redact.Found(u.Fragment) {
+			return true
+		}
+	}
+	return redact.Found(rest)
+}
+
 // ProcessKeys lists the checklist keys in order.
 func ProcessKeys() []string {
 	keys := make([]string, len(Checklist))
@@ -508,8 +546,9 @@ func ProcessKeys() []string {
 }
 
 // RenderProcess writes the process standard: the values as front matter,
-// which ParseProcess reads back, then a table of the checklist for team.
-func RenderProcess(values map[string]string, team string) ([]byte, error) {
+// which ParseProcess reads back, then a table of the whole checklist with its
+// level for each team size.
+func RenderProcess(values map[string]string) ([]byte, error) {
 	var b bytes.Buffer
 	b.WriteString("---\n")
 	enc := yaml.NewEncoder(&b)
@@ -523,30 +562,24 @@ func RenderProcess(values map[string]string, team string) ([]byte, error) {
 	b.WriteString("---\n")
 	b.WriteString("<!-- written by herdr-runner-kit; record values with hrk project process set. Links, keys, patterns and short rules only: never a secret. -->\n\n")
 	b.WriteString("# Process standard\n\n")
-	if team == "" {
-		b.WriteString("Team size: not set. Set it with `hrk project team <solo|small|large>`.\n\n")
-	} else {
-		fmt.Fprintf(&b, "Team size: %s. `hrk project check` lists what is missing.\n\n", team)
-	}
-	b.WriteString(ProcessTable(values, team))
+	b.WriteString("The team size is kept in the project record. `hrk project check` lists what is missing for it.\n\n")
+	b.WriteString(ProcessTable(values))
 	return b.Bytes(), nil
 }
 
-// ProcessTable is the checklist of team as a markdown table with each
-// item's recorded value, or a file item's usual paths.
-func ProcessTable(values map[string]string, team string) string {
+// ProcessTable is the checklist as a markdown table with each item's level
+// per team size and recorded value, or a file item's usual paths. It does
+// not depend on the team size, so it never goes stale when that changes.
+func ProcessTable(values map[string]string) string {
 	var b strings.Builder
-	b.WriteString("| Item | What | Level | Value |\n|---|---|---|---|\n")
+	b.WriteString("| Item | What | Solo | Small | Large | Value |\n|---|---|---|---|---|---|\n")
 	for _, it := range Checklist {
-		level := it.Level(team)
-		if team != "" && level == "" {
-			continue
-		}
 		v := values[it.Key]
 		if v == "" && it.Kind == KindFile {
 			v = "default: " + strings.Join(it.Paths, " or ")
 		}
-		fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", it.Key, cell(it.Title), orDash(level), cell(orDash(v)))
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s |\n", it.Key, cell(it.Title),
+			orDash(it.Levels[0]), orDash(it.Levels[1]), orDash(it.Levels[2]), cell(orDash(v)))
 	}
 	return b.String()
 }
@@ -584,15 +617,9 @@ func SetProcess(ctx context.Context, s *state.Store, name string, values map[str
 		return ProcessSet{}, err
 	}
 	full := filepath.Join(p.Path, ProcessPath)
-	current := map[string]string{}
-	switch data, err := os.ReadFile(full); {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return ProcessSet{}, fmt.Errorf("read %s: %w", ProcessPath, err)
-	default:
-		if current, err = ParseProcess(data); err != nil {
-			return ProcessSet{}, fmt.Errorf("%w; fix the file or remove it, then retry", err)
-		}
+	current, err := CommittedProcess(ctx, p.Path)
+	if err != nil {
+		return ProcessSet{}, fmt.Errorf("%w; fix the file or remove it, then retry", err)
 	}
 	for k, v := range values {
 		if v == "" {
@@ -601,7 +628,7 @@ func SetProcess(ctx context.Context, s *state.Store, name string, values map[str
 			current[k] = v
 		}
 	}
-	data, err := RenderProcess(current, rec.Team)
+	data, err := RenderProcess(current)
 	if err != nil {
 		return ProcessSet{}, err
 	}

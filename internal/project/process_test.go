@@ -2,6 +2,8 @@ package project
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +15,7 @@ import (
 // completeProcess renders a process standard that records every value
 // item of team's checklist with its example.
 func completeProcess(team string) string {
-	data, err := RenderProcess(processValues(team, nil), team)
+	data, err := RenderProcess(processValues(team, nil))
 	if err != nil {
 		panic(err)
 	}
@@ -43,7 +45,7 @@ func teamProject(t *testing.T, team string, values map[string]string) (*state.St
 		t.Fatal(err)
 	}
 	writeFile(t, dir, SpecPath, specText(1, "lite"))
-	data, err := RenderProcess(values, team)
+	data, err := RenderProcess(values)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,10 +96,10 @@ func TestProcessChecklistScalesWithTeam(t *testing.T) {
 		},
 		{
 			TeamLarge,
-			[]string{"files.codeowners", "review.process", "release.process", "files.adr", "files.onboarding"},
+			[]string{"files.codeowners", "review.owners", "review.process", "release.process", "files.adr", "files.onboarding"},
 			[]string{"hooks", "files.runbooks"},
 			nil,
-			21, 2,
+			22, 2,
 		},
 	} {
 		req, rec := checklistKeys(c.team, LevelRequired), checklistKeys(c.team, LevelRecommended)
@@ -205,7 +207,7 @@ func TestProcessFilesCountOnceTheScaffoldIsDone(t *testing.T) {
 	values := processValues(TeamLarge, nil)
 	values["files.conventions"] = "docs/code-standards.md"
 	values["files.codeowners"] = "OWNERS"
-	data, err := RenderProcess(values, TeamLarge)
+	data, err := RenderProcess(values)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +257,7 @@ func TestScaffoldStartNeedsTheRequiredProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, err := start(s, p, ScaffoldMilestone)
-	if err == nil || !strings.Contains(err.Error(), "milestone M0: the process standard of demo-app (large team) misses 4 required item(s): jira.board, jira.key, jira.ticket-pattern, jira.statuses;") {
+	if err == nil || !strings.Contains(err.Error(), "milestone M0: the process standard of demo-app (large team) misses 5 required item(s): jira.board, jira.key, jira.ticket-pattern, jira.statuses, review.owners;") {
 		t.Fatalf("start M0 with missing items: %v", err)
 	}
 	if ms := load(t, s).Milestones; len(ms) != 0 {
@@ -291,7 +293,7 @@ func TestSetProcessRecordsAndCommitsOnlyItsFile(t *testing.T) {
 	if err != nil || values["repo.host"] != "github" || values["dod"] != "tests | docs" {
 		t.Fatalf("committed values = %v %v", values, err)
 	}
-	if body := run(t, dir, "show", "HEAD:"+ProcessPath); !strings.Contains(body, "| `dod` | definition of done, or the document that holds it | required | tests \\| docs |") {
+	if body := run(t, dir, "show", "HEAD:"+ProcessPath); !strings.Contains(body, "| `dod` | definition of done, or the document that holds it | required | required | required | tests \\| docs |") {
 		t.Errorf("table:\n%s", body)
 	}
 	if set, err := SetProcess(context.Background(), s, p.Name, map[string]string{"repo.host": "github"}); err != nil || set.Commit != "" {
@@ -316,6 +318,9 @@ func TestParseProcessValuesRefusals(t *testing.T) {
 		{"jira.key=abc", "want the project key"},
 		{"jira.board=https://lan:fake-secret-1234@example.atlassian.net/b", "jira.board looks like it holds a secret"},
 		{"ci.checks=token=hunter2hunter2", "ci.checks looks like it holds a secret"},
+		{"jira.board=https://example.atlassian.net/b?token=hunter2hunter2", "jira.board looks like it holds a secret"},
+		{"jira.board=ssh://git:hunter2hunter2@example.com/a.git", "jira.board looks like it holds a secret"},
+		{"ghp_" + strings.Repeat("a1B2", 9), `want key=value`},
 		{"dod=" + strings.Repeat("x", 301), "longer than 300"},
 		{"files.agents=/etc/AGENTS.md", "want a clean path"},
 		{"files.agents=../AGENTS.md", "want a clean path"},
@@ -323,9 +328,17 @@ func TestParseProcessValuesRefusals(t *testing.T) {
 	} {
 		if _, err := ParseProcessValues([]string{c.arg}); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%.40s: %v, want %q", c.arg, err, c.want)
-		} else if strings.Contains(err.Error(), "fake-secret") || strings.Contains(err.Error(), "hunter2") {
+		} else if strings.Contains(err.Error(), "fake-secret") || strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "a1B2a1B2") {
 			t.Errorf("the error echoes the secret: %v", err)
 		}
+	}
+	links, err := ParseProcessValues([]string{
+		"dod=https://docs.google.com/document/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit",
+		"review.process=https://drive.google.com/drive/folders/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms",
+		"release.process=ssh://git@bitbucket.org/acme/app.git",
+	})
+	if err != nil || len(links) != 3 {
+		t.Errorf("document and ssh links refused: %v %v", links, err)
 	}
 	if _, err := ParseProcessValues([]string{"dod=a", "dod=b"}); err == nil {
 		t.Error("a key given twice was taken")
@@ -337,7 +350,7 @@ func TestParseProcessValuesRefusals(t *testing.T) {
 
 func TestProcessRoundTrip(t *testing.T) {
 	values := map[string]string{"jira.key": "ABC", "future.key": "kept", "ci.checks": "lint: yes, tests"}
-	data, err := RenderProcess(values, TeamSmall)
+	data, err := RenderProcess(values)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,5 +469,39 @@ func TestScaffoldPromptCarriesTheProcessChecklist(t *testing.T) {
 	rec.Team = TeamSolo
 	if got, _ := stage.Render(task.Claude, milestoneStageData(rec)); strings.Contains(got, "files.codeowners") || strings.Contains(got, "jira.key (") {
 		t.Errorf("a solo prompt lists items off its checklist:\n%s", got)
+	}
+}
+
+func TestSetProcessMergesIntoTheCommittedCopy(t *testing.T) {
+	s, p, dir := teamProject(t, TeamSolo, map[string]string{"dod": "kept"})
+	writeFile(t, dir, ProcessPath, "---\nvalues:\n  dod: edited by hand\n---\n")
+	if _, err := SetProcess(context.Background(), s, p.Name, map[string]string{"repo.host": "github"}); err != nil {
+		t.Fatal(err)
+	}
+	values, _ := CommittedProcess(context.Background(), dir)
+	if values["dod"] != "kept" || values["repo.host"] != "github" {
+		t.Errorf("values = %v, want the committed dod kept", values)
+	}
+	if err := os.Remove(filepath.Join(dir, ProcessPath)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetProcess(context.Background(), s, p.Name, map[string]string{"branch.pattern": "feat/<slug>"}); err != nil {
+		t.Fatal(err)
+	}
+	if values, _ := CommittedProcess(context.Background(), dir); values["dod"] != "kept" || values["branch.pattern"] != "feat/<slug>" {
+		t.Errorf("a deleted working copy dropped values: %v", values)
+	}
+}
+
+func TestPRTemplateNeedsAForgeHost(t *testing.T) {
+	s, p, dir := teamProject(t, TeamSolo, map[string]string{"repo.host": "none"})
+	_ = s
+	rec := Record{Name: p.Name, Team: TeamSolo, Milestones: []Milestone{{ID: ScaffoldMilestone, Status: MilestoneDone}}}
+	c, err := CheckProcess(context.Background(), dir, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gapKeys(c.Missing); slices.Contains(got, "files.pr-template") || !slices.Contains(got, "files.agents") {
+		t.Errorf("missing = %v, want the PR template off the list for host none", got)
 	}
 }

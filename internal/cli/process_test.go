@@ -20,7 +20,7 @@ func processFor(team string, skip []string) string {
 			values[it.Key] = it.Example
 		}
 	}
-	data, err := project.RenderProcess(values, team)
+	data, err := project.RenderProcess(values)
 	if err != nil {
 		panic(err)
 	}
@@ -98,11 +98,11 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 	}
 
 	out, err = runCLI("project", "team", "large", "--project", "demo-app")
-	if err != nil || !strings.Contains(out, "demo-app has team size large") || !strings.Contains(out, "large team: 1 required and 1 recommended item(s) missing") {
+	if err != nil || !strings.Contains(out, "demo-app has team size large") || !strings.Contains(out, "large team: 2 required and 1 recommended item(s) missing") {
 		t.Fatalf("team: %q %v", out, err)
 	}
 	out, err = runCLI("project", "status", "demo-app")
-	if err != nil || !strings.Contains(out, "process: large team: 1 required and 1 recommended item(s) missing") ||
+	if err != nil || !strings.Contains(out, "process: large team: 2 required and 1 recommended item(s) missing") ||
 		!strings.Contains(out, "  required    release.process:") {
 		t.Fatalf("status: %q %v", out, err)
 	}
