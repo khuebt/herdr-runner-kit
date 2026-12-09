@@ -64,7 +64,7 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 		t.Fatalf("register with a bad team: %v", err)
 	}
 	out, err := runCLI("project", "register", dir, "--name", "demo-app", "--team", "small")
-	if err != nil || !strings.Contains(out, "process: small team: 13 required and 2 recommended item(s) missing; M0 writes 11 file(s); list it with: hrk project check demo-app\n") {
+	if err != nil || !strings.Contains(out, "process: small team: 13 required and 3 recommended item(s) missing; M0 writes 11 file(s); list it with: hrk project check demo-app\n") {
 		t.Fatalf("register: %q %v", out, err)
 	}
 
@@ -73,7 +73,7 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 		t.Fatalf("check with missing items: %v", err)
 	}
 	for _, want := range []string{
-		"process of demo-app: small team: 13 required and 2 recommended item(s) missing",
+		"process of demo-app: small team: 13 required and 3 recommended item(s) missing",
 		"  required    jira.key: Jira project key, such as \"ABC\"\n",
 		"  recommended hooks:",
 		"  M0 writes   files.pr-template:",
@@ -85,7 +85,7 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 	}
 
 	out, err = runCLI(append([]string{"project", "process", "set", "--project", "demo-app"}, processArgs(project.TeamSmall, "hooks", "release.process")...)...)
-	if err != nil || !strings.Contains(out, "recorded 13 value(s) in "+project.ProcessPath+"; committed in ") ||
+	if err != nil || !strings.Contains(out, "recorded 14 value(s) in "+project.ProcessPath+"; committed in ") ||
 		!strings.Contains(out, "process of demo-app: small team: 0 required and 2 recommended item(s) missing") {
 		t.Fatalf("process set: %q %v", out, err)
 	}

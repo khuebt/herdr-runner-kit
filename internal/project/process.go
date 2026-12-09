@@ -108,6 +108,10 @@ var Checklist = []ProcessItem{
 		Example: "To Do > In Progress > In Review > Done", Levels: [3]string{"", must, must},
 	},
 	{
+		Key: TicketDiscoveryKey, Kind: KindValue, Title: "Jira ticket the discovery commits carry (gates, process, stages); a milestone's epic goes in jira.epic.M<n>",
+		Example: "ABC-12", Levels: [3]string{"", should, should},
+	},
+	{
 		Key: "branch.model", Kind: KindValue, Title: "long-lived branches, where work is cut from and where it merges",
 		Example: "feature branches from main, merged by pull request; release/<date> to main", Levels: [3]string{should, must, must},
 	},
@@ -501,8 +505,11 @@ func ParseProcessValues(args []string) (map[string]string, error) {
 			return nil, fmt.Errorf("%q: want key=value", firstWord(a))
 		}
 		it, known := ProcessItemByKey(key)
+		if epicKey.MatchString(key) {
+			it, known = ProcessItem{Key: key, Kind: KindValue, Example: "ABC-40"}, true
+		}
 		if !known {
-			return nil, fmt.Errorf("unknown process key %q: want one of %s", key, strings.Join(ProcessKeys(), ", "))
+			return nil, fmt.Errorf("unknown process key %q: want one of %s, or jira.epic.M<n>", key, strings.Join(ProcessKeys(), ", "))
 		}
 		if _, twice := out[key]; twice {
 			return nil, fmt.Errorf("%s is given twice", key)
@@ -535,6 +542,8 @@ func checkProcessValue(it ProcessItem, v string) error {
 		return fmt.Errorf("%s looks like it holds a secret; the process standard keeps links, keys and rules only, never credentials", it.Key)
 	case it.Key == "jira.key" && !jiraKey.MatchString(v):
 		return fmt.Errorf("jira.key %q: want the project key, 2-10 capital letters, digits or _ starting with a letter, such as ABC", v)
+	case (it.Key == TicketDiscoveryKey || epicKey.MatchString(it.Key)) && !ticketValue.MatchString(v):
+		return fmt.Errorf("%s %q: want a ticket key, the Jira project key, a dash and a number, such as ABC-12", it.Key, v)
 	case it.Kind == KindFile:
 		clean := path.Clean(v)
 		if path.IsAbs(v) || filepath.IsAbs(v) || clean != v || clean == "." || strings.HasPrefix(clean, "../") || clean == ".." {
@@ -686,8 +695,11 @@ func SetProcess(ctx context.Context, s *state.Store, name string, values map[str
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		msg := "docs(process): record " + strings.Join(keys, ", ")
-		if set.Commit, err = commitPaths(ctx, p.Path, clip(msg, 100), []string{ProcessPath}); err != nil {
+		msg := clip("docs(process): record "+strings.Join(keys, ", "), 100)
+		// The standard being written counts: a key recorded here is the
+		// one this commit carries.
+		msg = WithTicket(current["commit.format"], TicketKey(current, ""), msg)
+		if set.Commit, err = commitPaths(ctx, p.Path, msg, []string{ProcessPath}); err != nil {
 			return ProcessSet{}, err
 		}
 	}

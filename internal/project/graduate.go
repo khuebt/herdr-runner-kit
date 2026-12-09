@@ -205,7 +205,7 @@ func Graduate(ctx context.Context, s *state.Store, p state.Project, o GraduateOp
 	}); err != nil {
 		return g, undoGraduate(ctx, s, p, export, recordWrite{}, err)
 	}
-	sha, err := commitRendered(ctx, s, p, "docs(product): graduate and archive the discovery folder", RenderedPaths, DiscoveryDir)
+	sha, err := commitRendered(ctx, s, p, ticketMessage(ctx, p.Path, "", "docs(product): graduate and archive the discovery folder"), RenderedPaths, DiscoveryDir)
 	if sha == "" {
 		if err == nil {
 			err = errors.New("git committed nothing")

@@ -309,7 +309,7 @@ func FinishMilestone(ctx context.Context, s *state.Store, p state.Project, id st
 	}); err != nil {
 		return Finished{}, err
 	}
-	d.Commit, err = commitRendered(ctx, s, p, fmt.Sprintf("docs(project): %s done", id), RenderedPaths)
+	d.Commit, err = commitRendered(ctx, s, p, ticketMessage(ctx, p.Path, id, fmt.Sprintf("docs(project): %s done", id)), RenderedPaths)
 	if err != nil {
 		return Finished{}, undoDone(ctx, s, p, id, before, wrote, decision, err)
 	}

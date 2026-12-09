@@ -342,6 +342,10 @@ type preambleData struct {
 	// Context lists the open change requests and the dependencies not
 	// ready, fenced as untrusted data, or is empty.
 	Context string
+	// TicketKey is the ticket the runner's commits carry and CommitFormat
+	// the project's commit.format that places it; TicketKey is empty when
+	// none is recorded for this runner.
+	TicketKey, CommitFormat string
 }
 
 // Preamble returns the fixed rules every runner of rec's project gets in
@@ -383,7 +387,23 @@ func Preamble(h task.Harness, rec Record, root, stage string, code bool) (string
 		d.Code = s.Code
 	}
 	d.Context = projectContext(rec)
+	d.setTicket(root, name, d.Milestone)
 	return execute("preamble", string(body), h, d)
+}
+
+// setTicket records the ticket key a runner of template name commits with,
+// from the process standard committed in root: the discovery ticket for a
+// discovery stage, the milestone's epic for its plan and close runners,
+// and none for the scaffold, feature and integrate runners, whose commits
+// follow the team's own rules for their story.
+func (d *preambleData) setTicket(root, name, milestone string) {
+	if milestone != "" && name != templatePlan && name != templateClose {
+		return
+	}
+	// A standard that cannot be read leaves the runner without a key.
+	if values, err := CommittedProcess(context.Background(), root); err == nil {
+		d.TicketKey, d.CommitFormat = TicketKey(values, milestone), values["commit.format"]
+	}
 }
 
 // projectContext lists rec's open change requests and its dependencies not
