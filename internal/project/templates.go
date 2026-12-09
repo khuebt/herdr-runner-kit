@@ -402,7 +402,7 @@ func (d *preambleData) setTicket(root, name, milestone string) {
 	}
 	// A standard that cannot be read leaves the runner without a key.
 	if values, err := CommittedProcess(context.Background(), root); err == nil {
-		d.TicketKey, d.CommitFormat = TicketKey(values, milestone), values["commit.format"]
+		d.TicketKey, d.CommitFormat = TicketKey(values, milestone), CommitFormat(values)
 	}
 }
 

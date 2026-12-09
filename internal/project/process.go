@@ -695,10 +695,12 @@ func SetProcess(ctx context.Context, s *state.Store, name string, values map[str
 			keys = append(keys, k)
 		}
 		slices.Sort(keys)
-		msg := clip("docs(process): record "+strings.Join(keys, ", "), 100)
 		// The standard being written counts: a key recorded here is the
-		// one this commit carries.
-		msg = WithTicket(current["commit.format"], TicketKey(current, ""), msg)
+		// one this commit carries. The subject stays within 100
+		// characters, key included.
+		msg := "docs(process): record " + strings.Join(keys, ", ")
+		overhead := len([]rune(messageWith(current, "", msg))) - len([]rune(msg))
+		msg = messageWith(current, "", clip(msg, 100-overhead))
 		if set.Commit, err = commitPaths(ctx, p.Path, msg, []string{ProcessPath}); err != nil {
 			return ProcessSet{}, err
 		}

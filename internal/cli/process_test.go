@@ -97,6 +97,21 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 		t.Fatalf("a secret was taken or echoed: %v", err)
 	}
 
+	// A milestone's epic key is taken as a ticket key, and anything else is refused.
+	out, err = runCLI("project", "process", "set", "--project", "demo-app", "jira.epic.M0=ABC-40", "jira.epic.M12=ABC-52")
+	if err != nil || !strings.Contains(out, "recorded 2 value(s) in "+project.ProcessPath+"; committed in ") {
+		t.Fatalf("set epic keys: %q %v", out, err)
+	}
+	if got, err := exec.Command("git", "-C", dir, "show", "HEAD:"+project.ProcessPath).Output(); err != nil ||
+		!strings.Contains(string(got), "jira.epic.M0: ABC-40") || !strings.Contains(string(got), "jira.epic.M12: ABC-52") {
+		t.Fatalf("committed standard lacks the epic keys: %v\n%s", err, got)
+	}
+	for _, arg := range []string{"jira.epic.M0=ABC", "jira.epic.M0=todo", "jira.epic.X=ABC-1", "jira.ticket.discovery=ABC-12 (draft)"} {
+		if _, err := runCLI("project", "process", "set", "--project", "demo-app", arg); err == nil {
+			t.Errorf("process set took %q", arg)
+		}
+	}
+
 	out, err = runCLI("project", "team", "large", "--project", "demo-app")
 	if err != nil || !strings.Contains(out, "demo-app has team size large") || !strings.Contains(out, "large team: 2 required and 1 recommended item(s) missing") {
 		t.Fatalf("team: %q %v", out, err)
