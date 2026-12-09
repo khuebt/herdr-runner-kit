@@ -450,7 +450,7 @@ func ApplyHandbook(ctx context.Context, s *state.Store, name string, dryRun bool
 		if out, err := gitLocked(ctx, p.Path, append([]string{"add", "--"}, paths...)...); err != nil {
 			return a, unstage(ctx, p.Path, paths, fmt.Errorf("git add: %s", firstLine(out, err)))
 		}
-		msg := fmt.Sprintf("docs(handbook): standard layout, %d file(s)", len(paths))
+		msg := messageWith(values, "", fmt.Sprintf("docs(handbook): standard layout, %d file(s)", len(paths)))
 		if a.Commit, err = commitPaths(ctx, p.Path, msg, paths); err != nil {
 			var ce *commitError
 			if errors.As(err, &ce) {

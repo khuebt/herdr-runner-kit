@@ -55,6 +55,15 @@ func teamProject(t *testing.T, team string, values map[string]string) (*state.St
 	return s, p, dir
 }
 
+func mustItem(t *testing.T, key string) ProcessItem {
+	t.Helper()
+	it, ok := ProcessItemByKey(key)
+	if !ok {
+		t.Fatalf("no checklist item %s", key)
+	}
+	return it
+}
+
 func gapKeys(gaps []ProcessGap) []string {
 	keys := make([]string, len(gaps))
 	for i, g := range gaps {
@@ -84,22 +93,22 @@ func TestProcessChecklistScalesWithTeam(t *testing.T) {
 			TeamSolo,
 			[]string{"repo.host", "branch.pattern", "commit.format", "ci.checks", "dod", "files.agents", "files.architecture", "files.conventions", "files.test-strategy", "files.pr-template"},
 			[]string{"branch.model", "branch.protection", "pr.title", "review.process", "release.process", "files.workflow", "files.adr"},
-			[]string{"jira.board", "jira.key", "jira.ticket-pattern", "jira.statuses", "hooks", "files.codeowners", "files.onboarding", "files.review", "files.release", "files.runbooks"},
+			[]string{"jira.board", "jira.key", "jira.ticket-pattern", "jira.statuses", "jira.ticket.discovery", "hooks", "files.codeowners", "files.onboarding", "files.review", "files.release", "files.runbooks"},
 			10, 7,
 		},
 		{
 			TeamSmall,
 			[]string{"jira.board", "jira.key", "jira.ticket-pattern", "jira.statuses", "branch.model", "branch.protection", "pr.title", "review.process", "files.workflow"},
-			[]string{"release.process", "hooks", "files.adr", "files.onboarding", "files.review", "files.release", "files.runbooks"},
+			[]string{"jira.ticket.discovery", "release.process", "hooks", "files.adr", "files.onboarding", "files.review", "files.release", "files.runbooks"},
 			[]string{"files.codeowners"},
-			19, 7,
+			19, 8,
 		},
 		{
 			TeamLarge,
 			[]string{"files.codeowners", "review.owners", "review.process", "release.process", "files.adr", "files.onboarding", "files.review", "files.release"},
-			[]string{"hooks", "files.runbooks"},
+			[]string{"jira.ticket.discovery", "hooks", "files.runbooks"},
 			nil,
-			26, 2,
+			26, 3,
 		},
 	} {
 		req, rec := checklistKeys(c.team, LevelRequired), checklistKeys(c.team, LevelRecommended)
@@ -415,8 +424,8 @@ func TestStatusListsTheProcessAndAsksForItFirst(t *testing.T) {
 	rec := NewRecord("demo-app")
 	rec.Team = TeamSmall
 	missing := ProcessCheck{Project: "demo-app", Team: TeamSmall, Missing: []ProcessGap{
-		{Item: Checklist[2], Level: LevelRequired},
-		{Item: Checklist[14], Level: LevelRecommended},
+		{Item: mustItem(t, "jira.key"), Level: LevelRequired},
+		{Item: mustItem(t, "hooks"), Level: LevelRecommended},
 	}}
 	specDone := []*task.Task{{ID: "t9", Project: "demo-app", Stage: "spec", Status: task.Done}}
 	r := Status(&rec, reg, specDone, startedAt)

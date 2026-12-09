@@ -506,7 +506,7 @@ func Decide(ctx context.Context, s *state.Store, name string, o DecideOptions) (
 	}); err != nil {
 		return Decided{}, err
 	}
-	sha, err := Commit(ctx, s, name, fmt.Sprintf("docs(project): %s %s %s", commitVerb[status], o.Gate, d.Version))
+	sha, err := Commit(ctx, s, name, ticketMessage(ctx, p.Path, "", fmt.Sprintf("docs(project): %s %s %s", commitVerb[status], o.Gate, d.Version)))
 	if err != nil {
 		return d, fmt.Errorf("%s %s is %s in the kit's record, but its records are not committed: %w", o.Gate, d.Version, status, err)
 	}

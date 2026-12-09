@@ -64,7 +64,7 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 		t.Fatalf("register with a bad team: %v", err)
 	}
 	out, err := runCLI("project", "register", dir, "--name", "demo-app", "--team", "small")
-	if err != nil || !strings.Contains(out, "process: small team: 13 required and 2 recommended item(s) missing; M0 writes 11 file(s); list it with: hrk project check demo-app\n") {
+	if err != nil || !strings.Contains(out, "process: small team: 13 required and 3 recommended item(s) missing; M0 writes 11 file(s); list it with: hrk project check demo-app\n") {
 		t.Fatalf("register: %q %v", out, err)
 	}
 
@@ -73,7 +73,7 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 		t.Fatalf("check with missing items: %v", err)
 	}
 	for _, want := range []string{
-		"process of demo-app: small team: 13 required and 2 recommended item(s) missing",
+		"process of demo-app: small team: 13 required and 3 recommended item(s) missing",
 		"  required    jira.key: Jira project key, such as \"ABC\"\n",
 		"  recommended hooks:",
 		"  M0 writes   files.pr-template:",
@@ -85,7 +85,7 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 	}
 
 	out, err = runCLI(append([]string{"project", "process", "set", "--project", "demo-app"}, processArgs(project.TeamSmall, "hooks", "release.process")...)...)
-	if err != nil || !strings.Contains(out, "recorded 13 value(s) in "+project.ProcessPath+"; committed in ") ||
+	if err != nil || !strings.Contains(out, "recorded 14 value(s) in "+project.ProcessPath+"; committed in ") ||
 		!strings.Contains(out, "process of demo-app: small team: 0 required and 2 recommended item(s) missing") {
 		t.Fatalf("process set: %q %v", out, err)
 	}
@@ -95,6 +95,21 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 	if _, err := runCLI("project", "process", "set", "--project", "demo-app", "jira.board=https://lan:fake-secret-1234@example.atlassian.net/b"); err == nil ||
 		strings.Contains(err.Error(), "fake-secret") {
 		t.Fatalf("a secret was taken or echoed: %v", err)
+	}
+
+	// A milestone's epic key is taken as a ticket key, and anything else is refused.
+	out, err = runCLI("project", "process", "set", "--project", "demo-app", "jira.epic.M0=ABC-40", "jira.epic.M12=ABC-52")
+	if err != nil || !strings.Contains(out, "recorded 2 value(s) in "+project.ProcessPath+"; committed in ") {
+		t.Fatalf("set epic keys: %q %v", out, err)
+	}
+	if got, err := exec.Command("git", "-C", dir, "show", "HEAD:"+project.ProcessPath).Output(); err != nil ||
+		!strings.Contains(string(got), "jira.epic.M0: ABC-40") || !strings.Contains(string(got), "jira.epic.M12: ABC-52") {
+		t.Fatalf("committed standard lacks the epic keys: %v\n%s", err, got)
+	}
+	for _, arg := range []string{"jira.epic.M0=ABC", "jira.epic.M0=todo", "jira.epic.X=ABC-1", "jira.ticket.discovery=ABC-12 (draft)"} {
+		if _, err := runCLI("project", "process", "set", "--project", "demo-app", arg); err == nil {
+			t.Errorf("process set took %q", arg)
+		}
 	}
 
 	out, err = runCLI("project", "team", "large", "--project", "demo-app")
