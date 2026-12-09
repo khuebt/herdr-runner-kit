@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.18.0...v0.19.0) (2026-12-09)
+
+
+### Features
+
+* carry the Jira ticket key in the kit's own commits ([#125](https://github.com/khuebt/herdr-runner-kit/issues/125)) ([cc97c8b](https://github.com/khuebt/herdr-runner-kit/commit/cc97c8b97f5503e8bc9172c4b535c04e1906c082))
+
 ## [0.18.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.17.0...v0.18.0) (2026-12-08)
 
 
