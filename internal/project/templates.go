@@ -288,10 +288,13 @@ func (s Stage) RenderOutputs(d StageData) ([]string, error) {
 }
 
 // CheckRequires refuses a stage while a gate it requires has not passed,
-// and a stage that works on the discovery folder once the project
-// graduated. Gates are read from the artifacts committed in root, not from
-// the record alone.
+// a stage that works on the discovery folder once the project graduated,
+// and on a live project every stage project run starts. Gates are read
+// from the artifacts committed in root, not from the record alone.
 func CheckRequires(ctx context.Context, root string, rec Record, s Stage) error {
+	if err := liveStageError(rec, s); err != nil {
+		return err
+	}
 	if g := rec.Graduated; g != nil && s.needsDiscovery() {
 		return fmt.Errorf("stage %s works on %s/, which left the tree when %s graduated; it is archived at tag %s",
 			s.Name, DiscoveryDir, rec.Name, orDash(g.Tag))

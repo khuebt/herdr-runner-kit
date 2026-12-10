@@ -445,7 +445,8 @@ func CheckProcess(ctx context.Context, root string, rec Record) (ProcessCheck, e
 	if err != nil {
 		return c, err
 	}
-	scaffolded := scaffoldDone(rec)
+	// A live project has no scaffold milestone to write its files.
+	scaffolded := scaffoldDone(rec) || rec.Live()
 	for _, it := range Checklist {
 		level := it.Level(rec.Team)
 		if level == "" || (it.Forge && noForge(values)) {
@@ -753,6 +754,9 @@ func SetProcess(ctx context.Context, s *state.Store, name string, values map[str
 	}
 	rec, err := Load(s, name)
 	if err != nil {
+		return ProcessSet{}, err
+	}
+	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
 		return ProcessSet{}, err
 	}
 	full := filepath.Join(p.Path, ProcessPath)

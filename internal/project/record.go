@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -24,8 +25,9 @@ import (
 // version up to it. Version 2 added the gate's content id and the change
 // request's file, which a version 1 reader refuses as unknown fields, so
 // that reader is told to upgrade instead. Version 3 added the team size,
-// version 4 the handbook layout the project adopted.
-const ManifestVersion = 4
+// version 4 the handbook layout the project adopted, version 5 the live
+// mode and the adoption of an already-live repository.
+const ManifestVersion = 5
 
 // Record defaults.
 const (
@@ -56,7 +58,14 @@ type Record struct {
 	// Handbook is the version of the standard handbook layout the project
 	// adopted, 0 when it has not: a record older than version 4 reads as
 	// not adopted, so a running project adopts it only by opting in.
-	Handbook        int           `json:"handbook,omitempty" yaml:"handbook,omitempty"`
+	Handbook int `json:"handbook,omitempty" yaml:"handbook,omitempty"`
+	// Mode is ModeLive once an already-live repository was adopted, ""
+	// for a project the kit discovers from a brief. A live project has no
+	// spec or pack to approve: its repository's docs stand in for them.
+	Mode string `json:"mode,omitempty" yaml:"mode,omitempty"`
+	// Adoption records how an already-live repository was adopted; nil
+	// until its adoption starts.
+	Adoption        *Adoption     `json:"adoption,omitempty" yaml:"adoption,omitempty"`
 	ReferenceRepo   string        `json:"referenceRepo,omitempty" yaml:"referenceRepo,omitempty"`
 	TagFormat       string        `json:"tagFormat" yaml:"tagFormat"`
 	ParallelWarning int           `json:"parallelWarning" yaml:"parallelWarning"`
@@ -186,6 +195,51 @@ type Graduated struct {
 	Export string    `json:"export,omitempty" yaml:"export,omitempty"`
 }
 
+// ModeLive marks a project adopted from an already-live repository.
+const ModeLive = "live"
+
+// Choices for an adoption gap.
+const (
+	GapKeep        = "keep"
+	GapStandardize = "standardize"
+	GapSkip        = "skip"
+)
+
+// GapChoices lists the choices an adoption gap takes.
+var GapChoices = []string{GapKeep, GapStandardize, GapSkip}
+
+// Adoption is the adoption of an already-live repository.
+type Adoption struct {
+	// Commit is HEAD of the main checkout when the adoption finished, and
+	// At when; both are empty until it finishes.
+	Commit string    `json:"commit,omitempty" yaml:"commit,omitempty"`
+	At     time.Time `json:"at,omitzero" yaml:"at,omitempty"`
+	// Gaps are the differences between the repository's documented and
+	// actual process that the adoption found, with their decisions.
+	Gaps []AdoptionGap `json:"gaps,omitempty" yaml:"gaps,omitempty"`
+}
+
+// AdoptionGap is one difference between what a live repository documents
+// and what it does, and what was decided about it.
+type AdoptionGap struct {
+	ID    string `json:"id" yaml:"id"`
+	Area  string `json:"area,omitempty" yaml:"area,omitempty"`
+	Title string `json:"title,omitempty" yaml:"title,omitempty"`
+	// Human is set when a person must decide the gap, so the recommended
+	// choice is not taken for them.
+	Human       bool   `json:"human,omitempty" yaml:"human,omitempty"`
+	Recommended string `json:"recommended,omitempty" yaml:"recommended,omitempty"`
+	// Choice is one of GapChoices once decided, "" before; Value is what
+	// the choice records, such as a process value.
+	Choice string    `json:"choice,omitempty" yaml:"choice,omitempty"`
+	Value  string    `json:"value,omitempty" yaml:"value,omitempty"`
+	At     time.Time `json:"at,omitzero" yaml:"at,omitempty"`
+}
+
+// Live reports whether the project was adopted from an already-live
+// repository.
+func (r Record) Live() bool { return r.Mode == ModeLive }
+
 // NewRecord returns a fresh record for a project of unknown type on the
 // standard track.
 func NewRecord(name string) Record {
@@ -218,6 +272,9 @@ func (r *Record) Validate() error {
 	if r.ParallelWarning < 0 {
 		return fmt.Errorf("parallelWarning %d is negative", r.ParallelWarning)
 	}
+	if err := r.checkAdoption(); err != nil {
+		return err
+	}
 	for name, g := range map[string]Gate{GateSpec: r.Gates.Spec, GatePack: r.Gates.Pack} {
 		if g.Status != "" && !slices.Contains([]string{GateApproved, GateChangesRequested, GateRejected}, g.Status) {
 			return fmt.Errorf("%s gate status %q: want %s, %s or %s", name, g.Status, GateApproved, GateChangesRequested, GateRejected)
@@ -227,6 +284,37 @@ func (r *Record) Validate() error {
 		return errors.New("the spec gate cannot be waived")
 	}
 	return checkMilestoneList(r.Milestones)
+}
+
+// checkAdoption checks the mode and the adoption: a live project records
+// the commit and time it was adopted at, and each gap has a unique id and
+// a known choice.
+func (r *Record) checkAdoption() error {
+	switch r.Mode {
+	case "":
+	case ModeLive:
+		if a := r.Adoption; a == nil || a.Commit == "" || a.At.IsZero() {
+			return errors.New("a live project records the commit and time of its adoption")
+		}
+	default:
+		return fmt.Errorf("project mode %q: want %q or none", r.Mode, ModeLive)
+	}
+	if r.Adoption == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, g := range r.Adoption.Gaps {
+		if g.ID == "" || seen[g.ID] {
+			return fmt.Errorf("adoption gap id %q is empty or repeated", g.ID)
+		}
+		seen[g.ID] = true
+		for _, c := range []string{g.Choice, g.Recommended} {
+			if c != "" && !slices.Contains(GapChoices, c) {
+				return fmt.Errorf("adoption gap %s: choice %q: want one of %s", g.ID, c, strings.Join(GapChoices, ", "))
+			}
+		}
+	}
+	return nil
 }
 
 // checkMilestoneList checks the milestone rules a record must keep: each

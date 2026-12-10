@@ -29,7 +29,8 @@ type Report struct {
 	// Reserved is set while new has not finished setting the project up,
 	// or was interrupted.
 	Reserved bool
-	// Stage is the stage of the project's latest staged task, else intake.
+	// Stage is the stage of the project's latest staged task, else intake;
+	// live for a live project.
 	Stage string
 	// Runners are the project's tasks at work or about to start; Waiting
 	// are those waiting on the user.
@@ -94,6 +95,9 @@ func Status(rec *Record, reg state.Project, tasks []*task.Task, now time.Time) R
 		case task.Queued, task.Starting, task.Running:
 			r.Runners = append(r.Runners, t)
 		}
+	}
+	if rec != nil && rec.Live() {
+		r.Stage = ModeLive // a live project runs no discovery stage
 	}
 	if rec != nil {
 		done := map[string]bool{}
@@ -170,8 +174,12 @@ func (r Report) Text() string {
 	if rec.ReferenceRepo != "" {
 		fmt.Fprintf(&b, "reference: %s\n", RedactURL(rec.ReferenceRepo))
 	}
-	fmt.Fprintf(&b, "stage: %s\n", r.Stage)
-	fmt.Fprintf(&b, "gates: spec %s · pack %s\n", gateLine(rec.Gates.Spec), gateLine(rec.Gates.Pack))
+	if rec.Live() {
+		fmt.Fprintf(&b, "mode: live, adopted at %s on %s\n", shortSHA(rec.Adoption.Commit), day(rec.Adoption.At))
+	} else {
+		fmt.Fprintf(&b, "stage: %s\n", r.Stage)
+		fmt.Fprintf(&b, "gates: spec %s · pack %s\n", gateLine(rec.Gates.Spec), gateLine(rec.Gates.Pack))
+	}
 	for _, d := range r.Drift {
 		b.WriteString("warning: " + d + "\n")
 	}
@@ -181,7 +189,9 @@ func (r Report) Text() string {
 	if rec.Reapproval.Needed {
 		fmt.Fprintf(&b, "re-approval needed before the next milestone: %s\n", orDash(oneLine(rec.Reapproval.Reason)))
 	}
-	b.WriteString("milestone: " + r.Milestone() + "\n")
+	if !rec.Live() || len(rec.Milestones) > 0 {
+		b.WriteString("milestone: " + r.Milestone() + "\n")
+	}
 	if r.Running != nil && len(r.Nodes) > 0 {
 		parts := make([]string, 0, len(r.Nodes))
 		for _, t := range r.Nodes {
@@ -385,6 +395,8 @@ func (r Report) Next() string {
 			r.Decide.ID, orDash(r.Decide.Path), r.command("cr decide "+strings.TrimPrefix(r.Decide.ID, "CR-")+" <now|next|backlog|reject>", ""))
 	case len(r.Runners) > 0:
 		return fmt.Sprintf("wait for the %d runner(s) at work: hrk wait", len(r.Runners))
+	case rec.Live():
+		return r.liveNext()
 	case rec.Gates.Spec.Status != GateApproved:
 		return r.specNext()
 	case rec.Gates.Pack.Status != GateApproved && !rec.Gates.Pack.Waived:
@@ -394,6 +406,16 @@ func (r Report) Next() string {
 		return next
 	}
 	return fmt.Sprintf("spawn a runner for the next piece of work: hrk spawn --project %s --stdin", r.Name)
+}
+
+// liveNext is the next step of a live project with no runner at work and
+// nothing waiting on the user: fill the process standard while it misses
+// a required item, else take the next request.
+func (r Report) liveNext() string {
+	if next := r.processNext(); next != "" {
+		return next
+	}
+	return fmt.Sprintf("no request is open; take the next one as its own runner, naming its ticket and branch: hrk spawn --project %s --stdin (hrk project request arrives in a later release)", r.Name)
 }
 
 // milestoneNext is the next step once the pack is approved or waived, or

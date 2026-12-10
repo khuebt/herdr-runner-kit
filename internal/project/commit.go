@@ -39,8 +39,9 @@ var CommitHook func() error
 // RenderedPaths; none means all of them. It returns the new commit, or ""
 // when the files were already up to date.
 //
-// It runs only at commit points: gate outcomes, a milestone done, new and
-// graduation. Other staged changes stay staged and out of the commit. A
+// It runs only at commit points: gate outcomes, a milestone done, new,
+// graduation and the adoption of a live project. On a live project it
+// refuses while the main checkout is on the base branch. Other staged changes stay staged and out of the commit. A
 // failing hook leaves the rendered files written, and the error holds the
 // hook's first line and the command to commit them by hand.
 func Commit(ctx context.Context, s *state.Store, name, message string, paths ...string) (string, error) {
@@ -78,6 +79,9 @@ func commitRendered(ctx context.Context, s *state.Store, p state.Project, messag
 	}
 	rec, err := Load(s, name)
 	if err != nil {
+		return "", err
+	}
+	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
 		return "", err
 	}
 	if CommitHook != nil {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -16,10 +17,15 @@ import (
 func newProjectAdoptCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "adopt",
-		Short: "Take over a running repository that already has its own way of working",
-		Args:  cobra.NoArgs,
+		Short: "Take over a running repository that already has its own way of working, as a live project",
+		Long: "A live project is a repository that already runs in production. It has no spec or " +
+			"pack to approve: its own docs stand in for them, so its gates pass, and discovery " +
+			"stages, change requests, gate outcomes, milestones and graduation do not apply. Survey " +
+			"the repository with facts, register it, record its process standard, then make it " +
+			"live with finish.",
+		Args: cobra.NoArgs,
 	}
-	cmd.AddCommand(newProjectAdoptFactsCommand())
+	cmd.AddCommand(newProjectAdoptFactsCommand(), newProjectAdoptFinishCommand())
 	return cmd
 }
 
@@ -111,4 +117,43 @@ func printFacts(out io.Writer, f project.Facts, asJSON bool) error {
 	}
 	_, err := io.WriteString(out, f.Text())
 	return err
+}
+
+func newProjectAdoptFinishCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "finish [name]",
+		Short: "Turn a registered project into a live project",
+		Long: "finish records that the project is live, with the commit at HEAD of its main checkout " +
+			"and the time, then commits the kit's rendered records (handbook/product/project.md and " +
+			"the files beside it) alone, like a gate outcome. It refuses while the process standard " +
+			"misses a required item, counting the files a new project's scaffold milestone would " +
+			"write; while a milestone is in progress or a discovery runner has not ended; and while " +
+			"the main checkout is on the base branch (branch.base in the process standard, else " +
+			"origin's HEAD), where a live project takes merged work only.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+				return err
+			}
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			store, p, err := openProject(name)
+			if err != nil {
+				return err
+			}
+			d, err := project.AdoptFinish(cmd.Context(), store, p.Name, time.Now())
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "%s is live, adopted at %s\n", p.Name, shortCommit(d.Commit))
+			if d.Snapshot != "" {
+				fmt.Fprintf(out, "records: committed in %s\n", shortCommit(d.Snapshot))
+			}
+			_, err = fmt.Fprintf(out, "next: hrk project status %s\n", p.Name)
+			return err
+		},
+	}
 }

@@ -1,0 +1,104 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/khuebt/herdr-runner-kit/internal/config"
+	"github.com/khuebt/herdr-runner-kit/internal/project"
+	"github.com/khuebt/herdr-runner-kit/internal/runner"
+)
+
+func TestProjectAdoptFinish(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	t.Setenv("HRK_STATE_DIR", stateDir)
+	t.Setenv("HRK_TASK", "")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
+		t.Setenv(k, "t")
+	}
+	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(k, "t@t")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "init", "-q", "-b", "main")
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "init")
+	gitIn(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+	gitIn(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	if _, err := runCLI("project", "register", dir, "--name", "demo-app", "--team", "solo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI(append([]string{"project", "process", "set", "--project", "demo-app"}, processArgs(project.TeamSolo)...)...); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before the adoption the checklist files are the scaffold's to write;
+	// finish counts them as missing, as the live project will.
+	if out, err := runCLI("project", "check", "demo-app"); err != nil || !strings.Contains(out, "M0 writes   files.agents") {
+		t.Fatalf("check before the adoption: %q %v", out, err)
+	}
+	if _, err := runCLI("project", "adopt", "finish", "demo-app"); err == nil || !strings.Contains(err.Error(), "files.agents") {
+		t.Fatalf("finish with checklist files missing: %v", err)
+	}
+	files := map[string]string{}
+	for _, it := range project.Checklist {
+		if it.Kind == project.KindFile && it.Level(project.TeamSolo) != "" {
+			rel := it.Paths[0]
+			if !strings.HasSuffix(rel, ".md") {
+				rel += "/README.md"
+			}
+			files[rel] = "# " + it.Title + "\n"
+		}
+	}
+	commitFiles(t, dir, files)
+
+	if _, err := runCLI("project", "adopt", "finish", "demo-app"); err == nil || !strings.Contains(err.Error(), "on the base branch main") ||
+		!strings.Contains(err.Error(), "switch -c <branch>") {
+		t.Fatalf("finish on the base branch: %v", err)
+	}
+	gitIn(t, dir, "switch", "-q", "-c", "chore/adopt")
+	head := gitIn(t, dir, "rev-parse", "HEAD")
+	out, err := runCLI("project", "adopt", "finish", "demo-app")
+	if err != nil || !strings.Contains(out, "demo-app is live, adopted at "+head[:12]+"\n") || !strings.Contains(out, "records: committed in ") {
+		t.Fatalf("finish: %q %v", out, err)
+	}
+	if got := gitIn(t, dir, "show", "HEAD:"+project.SnapshotPath); !strings.Contains(got, "mode: live\n") || !strings.Contains(got, "commit: "+head) {
+		t.Errorf("committed snapshot:\n%s", got)
+	}
+	if _, err := runCLI("project", "adopt", "finish", "demo-app"); err == nil || !strings.Contains(err.Error(), "already a live project") {
+		t.Fatalf("finish twice: %v", err)
+	}
+
+	out, err = runCLI("project", "status", "demo-app")
+	if err != nil || !strings.Contains(out, "mode: live, adopted at "+head[:12]) || !strings.Contains(out, "next: no request is open") ||
+		strings.Contains(out, "run intake") || strings.Contains(out, "milestone") {
+		t.Fatalf("status of the live project: %q %v", out, err)
+	}
+	gitIn(t, dir, "rm", "-q", "AGENTS.md")
+	gitIn(t, dir, "commit", "-q", "-m", "drop the agent rules")
+	if out, err := runCLI("project", "check", "demo-app"); err == nil || !strings.Contains(out, "required    files.agents") || strings.Contains(out, "M0") {
+		t.Fatalf("check of the live project: %q %v", out, err)
+	}
+
+	// Discovery stages and change requests are refused.
+	store, err := openStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runner.New(store, config.Default(), "/usr/local/bin/hrk")
+	for _, stage := range []string{"intake", "spec", "pack", "change"} {
+		_, err := runStage(t.Context(), r, stageRun{Project: "demo-app", Stage: stage, Notes: "add a filter", Cwd: t.TempDir()})
+		if err == nil || !strings.Contains(err.Error(), "live project") || !strings.Contains(err.Error(), "hrk project request") {
+			t.Errorf("run %s on a live project: %v", stage, err)
+		}
+	}
+	if rec, err := project.Load(store, "demo-app"); err != nil || len(rec.Changes) != 0 {
+		t.Errorf("a refused change request was recorded: %+v %v", rec.Changes, err)
+	}
+}

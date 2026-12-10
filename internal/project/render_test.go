@@ -44,7 +44,7 @@ See [roadmap](roadmap.md), [decisions](decisions.md) and [backlog](backlog.md).
 	if body != want {
 		t.Errorf("body:\n%s\nwant:\n%s", body, want)
 	}
-	if !strings.HasPrefix(got, "---\nmanifestVersion: 4\nname: demo-app\n") {
+	if !strings.HasPrefix(got, "---\nmanifestVersion: 5\nname: demo-app\n") {
 		t.Errorf("front matter:\n%s", got)
 	}
 }

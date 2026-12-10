@@ -140,6 +140,7 @@ var rules = []struct {
 	{"feature-in-one-milestone", featureInOneMilestone},
 	{"done-milestone-has-release", doneMilestoneHasRelease},
 	{"done-milestone-has-no-live-runner", doneMilestoneHasNoLiveRunner},
+	{"live-has-no-discovery-runner", liveHasNoDiscoveryRunner},
 	{"cleanup-spares-live-work", cleanupSparesLiveWork},
 	{"live-task-has-checkout", liveTaskHasCheckout},
 }
@@ -656,6 +657,21 @@ func doneMilestoneHasNoLiveRunner(c *check) []Violation {
 		m, _, _ := strings.Cut(t.Stage, "/")
 		if slices.ContainsFunc(rec.Milestones, func(ms project.Milestone) bool { return ms.ID == m && ms.Status == project.MilestoneDone }) {
 			out = append(out, taskViolation(t, "%s, but milestone %s is done", t.Status, m))
+		}
+	}
+	return out
+}
+
+// liveHasNoDiscoveryRunner: no task at a discovery stage of a live project
+// has not ended.
+func liveHasNoDiscoveryRunner(c *check) []Violation {
+	var out []Violation
+	for _, t := range c.Tasks {
+		if t.Status.Terminal() || !project.IsDiscoveryStage(t.Stage) {
+			continue
+		}
+		if rec, ok := c.Projects[t.Project]; ok && rec.Live() {
+			out = append(out, taskViolation(t, "%s at discovery stage %s, but the project is live", t.Status, t.Stage))
 		}
 	}
 	return out

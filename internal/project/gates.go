@@ -292,8 +292,13 @@ func GateDrift(ctx context.Context, root string, rec Record) []string {
 	return lines
 }
 
-// RequireGate refuses work behind gate name until it has passed.
+// RequireGate refuses work behind gate name until it has passed. A live
+// project passes both gates: it was adopted with no spec or pack to
+// approve, and its repository's docs stand in for them.
 func RequireGate(ctx context.Context, root string, rec Record, name string) error {
+	if rec.Live() && (name == GateSpec || name == GatePack) {
+		return nil
+	}
 	g, err := ReadGate(ctx, root, rec, name)
 	if err != nil {
 		return err
@@ -450,6 +455,9 @@ func Decide(ctx context.Context, s *state.Store, name string, o DecideOptions) (
 	// Refuse early while the checkout is busy, so the outcome is not left
 	// recorded but uncommitted; the commit checks again under its lock.
 	if err := checkCheckout(ctx, s, p); err != nil {
+		return Decided{}, err
+	}
+	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
 		return Decided{}, err
 	}
 	if _, err := Update(s, name, func(rec *Record) error {

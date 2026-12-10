@@ -58,8 +58,9 @@ Use `hrk main --agent pi --exec --resume` or `hrk main --agent omp --exec --resu
 | `project team <solo\|small\|large> [--project NAME]` | Change the team size the checklist scales with. |
 | `project handbook apply [name] [--dry-run]` | Opt a running project into the standard handbook layout: add the missing files and sections only, then record the opt-in. Run `--dry-run` first and show the user. |
 | `project adopt facts [name\|path] [--json] [--commits N]` | Read-only facts of a running repository for an audit: default branch, branches by prefix, tags, ticket key share, merge style, docs at their usual paths, CI files, `package.json` scripts, migrations, whether `plans/` and `docs/` are ignored, and the names of tracked secret-looking files, never their contents. Works on an unregistered repository path too; spawns and writes nothing. |
+| `project adopt finish [name]` | Make a registered, already-live repository a live project: its gates pass, discovery stages and `run change` are refused, status suggests a plain `spawn --project` per request. Refused while the process standard misses a required item (checklist files count), a milestone is in progress, a discovery runner is live, or the checkout is on the base branch (`branch.base`, else `origin/HEAD`). Commits the records on the current branch. |
 | `project forget <name> [--yes]` | Drop a project from the registry; the repository is left alone. |
-| `project run <stage> [--stdin] [--after t1] [--gate auto\|human]` | Start a discovery stage runner from the kit's template. Refuses a stage whose gate is not approved yet. A `pack` given `--after` is held for `release` unless `--gate auto`. |
+| `project run <stage> [--stdin] [--after t1] [--gate auto\|human]` | Start a discovery stage runner from the kit's template. Refuses a stage whose gate is not approved yet, and every stage on a live project. A `pack` given `--after` is held for `release` unless `--gate auto`. |
 | `project approve <spec\|pack> --by NAME [--note TEXT] [--waive-pack]` | Record the user's approval of the committed version and commit the project's records. |
 | `project changes <spec\|pack> --by NAME --stdin` | Record that changes were requested and send the feedback to the stage's runner. |
 | `project reject <spec\|pack> --by NAME --note WHY` | Record a rejection. |
@@ -92,7 +93,7 @@ A project's runners report to the owner `project:<name>`, and its news reaches a
 
 4. Relay the output, including any `not added`, `not created` or `not registered` line. Tell the user the original brief stays on disk, untracked, and is never committed.
 
-`new` refuses a folder that already holds files: ask the user before adding `--allow-non-empty`. For an existing git repository, run `hrk project register <path> --team <size>` instead, then `hrk project check <name>` and fill the process standard as below.
+`new` refuses a folder that already holds files: ask the user before adding `--allow-non-empty`. For an existing git repository, run `hrk project register <path> --team <size>` instead, then `hrk project check <name>` and fill the process standard as below. When the repository already runs in production, ask the user whether to adopt it as a live project; once `project check` lists no missing required item and no required file that M0 writes (no M0 runs on a live project), run `hrk project adopt finish <name>` on a branch other than the base branch. A live project never commits on its base branch: when a kit command refuses there, ask the user for the branch name and create it with the command the refusal prints.
 
 ### Process standard
 

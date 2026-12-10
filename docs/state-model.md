@@ -17,15 +17,16 @@ This page is for contributors. It lists every piece of lifecycle state the kit p
 | Cleanup mark | `<S>/<hash>-cleanup` mtime under `cursor-<hash>-cleanup.lock` | time of the last check | |
 | Plan run | no file of its own: the task fields `plan`, `phase`, `phaseStart`, `phaseCheck`, `review` and `fixupOf`; the `status:` line of `plan.md` and of each phase file; the marker `<S>/plans/plan-<hash>.done` | a phase is done when its newest task is done (`PhaseDone`) | `planrun.Read` |
 | Project registry | `<S>/projects.json` under `projects.lock` | reserved, committed | `CheckProjectName` |
-| Project record | `<S>/projects/<name>/record.json` under `<S>/project-locks/<name>/record.lock` | gates, milestones, changes, backlog, dependencies, `team` (`solo`, `small`, `large` or unset), `handbook` (the handbook layout version the project adopted, 0 or unset when it has not), `pending` | `project.Load`, `Record.Validate` (which does not check milestone, change or backlog statuses) |
+| Project record | `<S>/projects/<name>/record.json` under `<S>/project-locks/<name>/record.lock` | gates, milestones, changes, backlog, dependencies, `team` (`solo`, `small`, `large` or unset), `handbook` (the handbook layout version the project adopted, 0 or unset when it has not), `mode` (`live`, or unset for a project discovered from a brief), `adoption`, `pending` | `project.Load`, `Record.Validate` (which does not check milestone, change or backlog statuses) |
+| Adoption | `record.adoption` | `commit` and `at`, set together when the project goes live; `gaps[]`, each `id` unique with `choice` and `recommended` one of `keep`, `standardize`, `skip` or unset | `Record.Validate`: a live record has both `commit` and `at` |
 | Milestone | `record.milestones[]` | `planned`, `in-progress`, `done`; `tag`, `closed`, `branch`, `features`, `released`, `roadmapUpdate` | `findMilestone` |
 | Roadmap block | `discovery/roadmap-proposal.md` and `milestones/<M>/roadmap-update.md` in the project repository, read at HEAD | a yaml block | `ParseBlock`, `checkMilestones` |
 | Milestone plan | `milestones/<M>/plan.md` in the project repository, read again at HEAD by every `chain` | nodes with `dependsOn`, `branch` and `paths` | `ReadPlan`, `chainNodes`, `checkGraph` |
 | Chain mapping | not stored: the newest task of stage `<M>/<node>` is that node's runner | | `PlanChain` |
 | Change request, backlog item, dependency | `record.changes[]`, `backlog[]`, `dependencies[]` | change `open`, `now`, `next`, `backlog`, `rejected`; backlog `open`, `planned` | `DecideChange` |
 | Merged tip | `worktree.mergedTip` and `olderMergedTips` on the task, and the refs `refs/hrk/merged/<id>[-<sha>]` | | `Worktree.AddMergedTip` |
-| Process standard | `handbook/foundation/process.md` in the project repository, written and committed alone by `process set` under the project's `checkout` lock, read at HEAD | `values` in its front matter | `ParseProcess`, `CheckProcess`, `RequireProcess` (spec approval, M0 start) |
-| Rendered snapshot | `handbook/product/{project.md,decisions.md,backlog.md,roadmap.md}`, committed only at commit points | | only `project.md` is read back, by `Register` |
+| Process standard | `handbook/foundation/process.md` in the project repository, written and committed alone by `process set` under the project's `checkout` lock, read at HEAD | `values` in its front matter | `ParseProcess`, `CheckProcess`, `RequireProcess` (spec approval, M0 start, `adopt finish`) |
+| Rendered snapshot | `handbook/product/{project.md,decisions.md,backlog.md,roadmap.md}`, committed only at commit points, and on a live project never while the main checkout is on its base branch (`checkLiveBase`) | | only `project.md` is read back, by `Register` |
 
 ## Task transitions
 
@@ -102,6 +103,7 @@ A launcher that waits on a startup dialog the user must answer looks at the task
 | Milestone | done → in-progress | `ReopenMilestone` | `checkReopen`, tag not on origin | `milestone reopen` |
 | Milestone | done → in-progress | `undoDone`, which restores each milestone still as `done` wrote it and keeps one another command changed since | none | `milestone done` when the records commit fails |
 | Done milestone features | duplicates dropped | `healMoved` on every `Load` | none | any command |
+| Project mode | none → live | `AdoptFinish` | registered, not live or graduated, process standard misses no required item as a live project reads it, no milestone in progress, no discovery runner live, checkout not busy and not on the base branch | `adopt finish` |
 | Gate | open → approved, changes-requested, rejected | `Decide` | `checkNew`, `checkOrder` | `approve`, `changes`, `reject` |
 | Change request | open → now, next, backlog, rejected | `DecideChange` | once only | `cr decide` |
 | Backlog item | open → planned | `ApplyBacklogMoves` | | `milestone chain` |
@@ -207,6 +209,12 @@ No task of a done milestone's steps is live.
 #### chain-matches-plan
 
 *Needs git.* Every live chain task's stage names a node of the milestone plan at HEAD, or the kit's close or final integrate step.
+
+### Project rules
+
+#### live-has-no-discovery-runner
+
+No task at a discovery stage (`intake`, `spec`, `ux`, `design`, `architecture`, `roadmap`, `pack`) of a live project is live or waiting. `adopt finish` refuses while one is, and `project run` refuses every stage on a live project, so none starts after.
 
 ### Cleanup rules
 
