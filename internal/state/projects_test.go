@@ -270,3 +270,34 @@ func TestForgetProjectKeepsTheLockFiles(t *testing.T) {
 		t.Fatalf("the waiter and the next caller lock different files: %v", err)
 	}
 }
+
+// TestReadProjects reads the registry without the store: a missing state
+// folder stays missing, and the projects match what the store reads.
+func TestReadProjects(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "state")
+	if list, err := ReadProjects(missing); err != nil || list != nil {
+		t.Fatalf("missing folder: %v %v", list, err)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("ReadProjects created the folder: %v", err)
+	}
+
+	s := openTestStore(t)
+	app := t.TempDir()
+	if _, err := s.ReserveProject("demo-app", app); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CommitProject("demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := ReadProjects(s.Dir())
+	if err != nil || len(list) != 1 || list[0].Name != "demo-app" {
+		t.Fatalf("registry: %v %v", list, err)
+	}
+	if p, ok, err := ProjectIn(list, filepath.Join(app, "sub")); err != nil || !ok || p.Name != "demo-app" {
+		t.Fatalf("project holding a subfolder: %v %v %v", p, ok, err)
+	}
+	if _, ok, err := ProjectIn(list, t.TempDir()); err != nil || ok {
+		t.Fatalf("project holding another folder: %v %v", ok, err)
+	}
+}

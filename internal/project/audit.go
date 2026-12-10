@@ -101,8 +101,10 @@ type MergeFacts struct {
 	// Squash commits have one parent and a pull request number in the
 	// subject, such as "(#12)" or "(pull request #12)".
 	Squash int `json:"squash"`
-	// Rebased commits have one parent and a committer or commit time that
-	// differs from the author's.
+	// Rebased commits have one parent and a committer name or email that
+	// differs from the author's, as a forge's rebase merge leaves. An
+	// amended or locally rebased commit keeps its committer, so it counts
+	// as direct.
 	Rebased int `json:"rebased"`
 	// Direct commits are the rest.
 	Direct int `json:"direct"`
@@ -234,8 +236,17 @@ func trackedFiles(ctx context.Context, root string) ([]string, error) {
 // the branches grouped by prefix.
 func (f *Facts) readBranches(ctx context.Context) error {
 	if head, err := git(ctx, f.Root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"); err == nil {
-		f.OriginHead = head
-		f.DefaultBranch = strings.TrimPrefix(head, "origin/")
+		// origin/HEAD may point at a branch that was never fetched or was
+		// deleted: such a branch is no default branch.
+		if _, err := git(ctx, f.Root, "rev-parse", "--verify", "-q", "refs/remotes/origin/HEAD^{commit}"); err == nil {
+			f.OriginHead = head
+			f.DefaultBranch = strings.TrimPrefix(head, "origin/")
+		} else {
+			f.Warnings = append(f.Warnings, fmt.Sprintf("origin/HEAD points at %s, which does not exist; fix it with git remote set-head origin -a", head))
+		}
+	}
+	if shallow, err := git(ctx, f.Root, "rev-parse", "--is-shallow-repository"); err == nil && shallow == "true" {
+		f.Warnings = append(f.Warnings, "shallow clone: the key share, merge style and tags read only the fetched history")
 	}
 	out, err := git(ctx, f.Root, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes")
 	if err != nil {
@@ -265,7 +276,6 @@ func (f *Facts) readBranches(ctx context.Context) error {
 			}
 		}
 	}
-	// origin/HEAD may point at a branch that was never fetched.
 	for _, ref := range []string{f.OriginHead, f.DefaultBranch, "HEAD"} {
 		if ref == "" {
 			continue
@@ -390,23 +400,23 @@ func (f *Facts) readMerges(ctx context.Context, commits int) error {
 		return nil
 	}
 	out, err := git(ctx, f.Root, "log", "--first-parent", "-n", strconv.Itoa(commits),
-		"--format=%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%s%x1e", f.History, "--")
+		"--format=%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%s%x1e", f.History, "--")
 	if err != nil {
 		return err
 	}
 	m := &f.Merges
 	for rec := range strings.SplitSeq(out, "\x1e") {
 		fields := strings.Split(strings.TrimLeft(rec, "\n"), "\x1f")
-		if len(fields) != 8 {
+		if len(fields) != 6 {
 			continue
 		}
 		m.Commits++
 		switch {
 		case len(strings.Fields(fields[0])) > 1:
 			m.Merge++
-		case squashRe.MatchString(fields[7]):
+		case squashRe.MatchString(fields[5]):
 			m.Squash++
-		case fields[1] != fields[4] || fields[2] != fields[5] || fields[3] != fields[6]:
+		case fields[1] != fields[3] || fields[2] != fields[4]:
 			m.Rebased++
 		default:
 			m.Direct++
@@ -536,7 +546,7 @@ func matchTracked(tracked, patterns []string) []string {
 // folder of each tracked path named like migrations, outside vendored
 // code, with its entries and the newest one by name.
 func migrationDirs(tracked []string) []MigrationDir {
-	entries := map[string][]string{}
+	entries := map[string]map[string]struct{}{}
 	for _, p := range tracked {
 		segs := strings.Split(p, "/")
 		for i, s := range segs[:len(segs)-1] {
@@ -545,9 +555,10 @@ func migrationDirs(tracked []string) []MigrationDir {
 			}
 			if slices.Contains(migrationFolders, s) {
 				dir := strings.Join(segs[:i+1], "/")
-				if !slices.Contains(entries[dir], segs[i+1]) {
-					entries[dir] = append(entries[dir], segs[i+1])
+				if entries[dir] == nil {
+					entries[dir] = map[string]struct{}{}
 				}
+				entries[dir][segs[i+1]] = struct{}{}
 				break
 			}
 		}
@@ -555,7 +566,7 @@ func migrationDirs(tracked []string) []MigrationDir {
 	out := []MigrationDir{}
 	for dir, list := range entries {
 		m := MigrationDir{Path: dir, Entries: len(list)}
-		for _, e := range list {
+		for e := range list {
 			if e[0] >= '0' && e[0] <= '9' && e > m.Newest {
 				m.Newest = e
 			}

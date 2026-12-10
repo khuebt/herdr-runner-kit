@@ -37,7 +37,7 @@ func liveRepo(t *testing.T) string {
 		"docs/architecture.md":       "# Architecture\n",
 		"bitbucket-pipelines.yml":    "pipelines: {}\n",
 		".github/workflows/ci.yml":   "on: push\n",
-		"package.json":               `{"scripts": {"test": "vitest run", "check": "pnpm lint && pnpm test"}}`,
+		"package.json":               `{"scripts": {"test": "vitest run", "check": "pnpm lint && pnpm test", "deploy": "deploy --token abc123def --api-key abcdef123456", "db": "run --password hunter2"}}`,
 		"config/.env.production":     "TOKEN=" + secretMarker + "\n",
 		".env.example":               "TOKEN=\n",
 		"certs/server.pem":           secretMarker + "\n",
@@ -138,7 +138,12 @@ func TestReadFacts(t *testing.T) {
 	if !slices.Equal(f.CI, []string{".github/workflows/ci.yml", "bitbucket-pipelines.yml"}) {
 		t.Fatalf("ci: %v", f.CI)
 	}
-	if !slices.Equal(f.Scripts, []Script{{Name: "check", Command: "pnpm lint && pnpm test"}, {Name: "test", Command: "vitest run"}}) {
+	if !slices.Equal(f.Scripts, []Script{
+		{Name: "check", Command: "pnpm lint && pnpm test"},
+		{Name: "db", Command: "run --password <redacted>"},
+		{Name: "deploy", Command: "deploy --token <redacted> --api-key <redacted>"},
+		{Name: "test", Command: "vitest run"},
+	}) {
 		t.Fatalf("scripts: %+v", f.Scripts)
 	}
 	wantMigrations := []MigrationDir{
@@ -186,6 +191,11 @@ func TestReadFacts(t *testing.T) {
 	}
 	if strings.Contains(text, secretMarker) || strings.Contains(string(data), secretMarker) {
 		t.Fatal("facts printed the content of a secret-looking file")
+	}
+	for _, secret := range []string{"abc123def", "abcdef123456", "hunter2"} {
+		if strings.Contains(text, secret) || strings.Contains(string(data), secret) {
+			t.Fatalf("facts printed the script secret %q", secret)
+		}
 	}
 }
 
@@ -236,16 +246,6 @@ func TestReadFactsBareHistory(t *testing.T) {
 		t.Fatalf("text:\n%s", text)
 	}
 
-	// origin/HEAD at a branch never fetched: the history falls back to HEAD.
-	run(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone")
-	f, err = ReadFacts(context.Background(), dir, DefaultFactsCommits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.OriginHead != "origin/gone" || f.History != "HEAD" || f.Keys.Commits != 1 {
-		t.Fatalf("dangling origin/HEAD: %+v", f)
-	}
-
 	empty := filepath.Join(t.TempDir(), "empty")
 	run(t, t.TempDir(), "init", "-q", "-b", "main", empty)
 	f, err = ReadFacts(context.Background(), empty, DefaultFactsCommits)
@@ -262,6 +262,74 @@ func TestReadFactsBareHistory(t *testing.T) {
 	if _, err := ReadFacts(context.Background(), t.TempDir(), DefaultFactsCommits); err == nil ||
 		!strings.Contains(err.Error(), "not inside a git working tree") {
 		t.Fatalf("outside git: %v", err)
+	}
+}
+
+// TestReadFactsOddHistory reads a dangling origin/HEAD, a detached HEAD
+// and a shallow clone.
+func TestReadFactsOddHistory(t *testing.T) {
+	dir := newRepo(t)
+	commitAll(t, dir, "ABC-1 feat: one", nil)
+	commitAll(t, dir, "ABC-2 feat: two", nil)
+
+	// origin/HEAD at a branch never fetched is no default branch: the
+	// local main is, with a warning.
+	run(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone")
+	f, err := ReadFacts(context.Background(), dir, DefaultFactsCommits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.OriginHead != "" || f.DefaultBranch != "main" || f.History != "main" || f.Keys.Commits != 3 ||
+		len(f.Warnings) != 1 || !strings.Contains(f.Warnings[0], "origin/HEAD points at origin/gone, which does not exist") {
+		t.Fatalf("dangling origin/HEAD: %+v", f)
+	}
+	if text := f.Text(); !strings.Contains(text, "default branch: main (no origin/HEAD; the local branch)\n") ||
+		strings.Contains(text, "default branch: gone") {
+		t.Fatalf("text:\n%s", text)
+	}
+	run(t, dir, "update-ref", "-d", "--no-deref", "refs/remotes/origin/HEAD")
+
+	// A detached HEAD on an older commit: the history is still main's.
+	run(t, dir, "checkout", "-q", "--detach", "HEAD~2")
+	f, err = ReadFacts(context.Background(), dir, DefaultFactsCommits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.DefaultBranch != "main" || f.History != "main" || f.Keys.Commits != 3 || f.Keys.WithKey != 2 {
+		t.Fatalf("detached HEAD: %+v", f)
+	}
+	run(t, dir, "checkout", "-q", "main")
+
+	// A shallow clone reads what it fetched, with a warning.
+	shallow := filepath.Join(t.TempDir(), "shallow")
+	run(t, dir, "clone", "-q", "--depth", "2", "file://"+dir, shallow)
+	f, err = ReadFacts(context.Background(), shallow, DefaultFactsCommits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.OriginHead != "origin/main" || f.Keys.Commits != 2 ||
+		!slices.ContainsFunc(f.Warnings, func(w string) bool { return strings.HasPrefix(w, "shallow clone:") }) {
+		t.Fatalf("shallow clone: %+v", f)
+	}
+}
+
+// TestReadFactsAmendedIsDirect counts an amended commit, whose commit time
+// differs from its author time, as direct: only another committer means a
+// rebase merge.
+func TestReadFactsAmendedIsDirect(t *testing.T) {
+	dir := newRepo(t)
+	commitAll(t, dir, "feat: one", nil)
+	run(t, dir, "commit", "-q", "--amend", "--allow-empty", "--no-edit", "--date", "2020-01-02T03:04:05")
+	if author, committer := run(t, dir, "log", "-1", "--format=%at"), run(t, dir, "log", "-1", "--format=%ct"); author == committer {
+		t.Fatal("amend kept the commit time")
+	}
+	run(t, dir, "commit", "-q", "--allow-empty", "--author", "GitHub <noreply@github.com>", "-m", "feat: rebase merged")
+	f, err := ReadFacts(context.Background(), dir, DefaultFactsCommits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (MergeFacts{Commits: 3, Rebased: 1, Direct: 2, Style: "direct"}); f.Merges != want {
+		t.Fatalf("merges: %+v", f.Merges)
 	}
 }
 

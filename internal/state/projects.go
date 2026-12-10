@@ -218,12 +218,38 @@ func (s *Store) ProjectFor(dir string) (Project, bool, error) {
 	if err != nil {
 		return Project{}, false, err
 	}
+	p, ok := projectHolding(list, dir)
+	return p, ok, nil
+}
+
+// ProjectIn returns the committed project in list whose folder holds dir.
+func ProjectIn(list []Project, dir string) (Project, bool, error) {
+	dir, err := CanonicalPath(dir)
+	if err != nil {
+		return Project{}, false, err
+	}
+	p, ok := projectHolding(list, dir)
+	return p, ok, nil
+}
+
+// projectHolding returns the committed project in list whose folder holds
+// dir, a canonical path.
+func projectHolding(list []Project, dir string) (Project, bool) {
 	for _, p := range list {
 		if !p.Reserved && (p.Path == dir || Within(p.Path, dir)) {
-			return p, true, nil
+			return p, true
 		}
 	}
-	return Project{}, false, nil
+	return Project{}, false
+}
+
+// ReadProjects reads the registry in the state folder dir and nothing
+// else: unlike Open it creates no folder, changes no mode, takes no lock
+// and migrates nothing, so a read-only command leaves the state as it
+// found it. A missing registry reads as none; one with a newer schema is
+// refused.
+func ReadProjects(dir string) ([]Project, error) {
+	return (&Store{dir: filepath.Clean(dir)}).readProjects()
 }
 
 // Within reports whether path lies strictly inside dir. Both are clean

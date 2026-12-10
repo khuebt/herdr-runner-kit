@@ -2,10 +2,10 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -37,14 +37,15 @@ func newProjectAdoptFactsCommand() *cobra.Command {
 			"the docs found at their usual paths; the CI files; the scripts of the root package.json; the " +
 			"migration folders and their newest entry; whether plans/ and docs/ are git-ignored; and the " +
 			"names of tracked files that look like secrets, never their contents. It spawns nothing and " +
-			"writes nothing: no file, record or registry entry.",
+			"writes nothing: no file, record or registry entry. It reads the registry file alone and never " +
+			"creates, locks or migrates the kit's state folder; a registry it cannot read only warns.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			arg := ""
 			if len(args) == 1 {
 				arg = args[0]
 			}
-			dir, name, err := factsTarget(arg)
+			dir, name, warnings, err := factsTarget(arg)
 			if err != nil {
 				return err
 			}
@@ -52,7 +53,7 @@ func newProjectAdoptFactsCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			f.Project = name
+			f.Project, f.Warnings = name, append(warnings, f.Warnings...)
 			return printFacts(cmd.OutOrStdout(), f, asJSON)
 		},
 	}
@@ -61,56 +62,45 @@ func newProjectAdoptFactsCommand() *cobra.Command {
 	return cmd
 }
 
-// factsTarget returns the folder facts reads and the registered project's
-// name, "" for an unregistered repository. arg is a registered project's
-// name, else a path; "" is the current folder. It reads the registry only
-// when the state folder already exists, so facts never creates it.
-func factsTarget(arg string) (dir, name string, err error) {
-	store, err := existingStore()
-	if err != nil {
-		return "", "", err
+// factsTarget returns the folder facts reads, the registered project's
+// name ("" for an unregistered repository) and warnings. arg is a
+// registered project's name, else a path; "" is the current folder. It
+// reads the registry file alone, never through the store, so it creates,
+// locks and migrates nothing; a registry it cannot read counts as no
+// registration, with a warning.
+func factsTarget(arg string) (dir, name string, warnings []string, err error) {
+	var list []state.Project
+	if stateFolder, err := stateDir(); err != nil {
+		warnings = append(warnings, fmt.Sprintf("registry not read: %v", err))
+	} else if list, err = state.ReadProjects(stateFolder); err != nil {
+		warnings = append(warnings, fmt.Sprintf("registry not read, so no project is named: %v", err))
 	}
-	if arg != "" && store != nil {
-		p, err := store.ProjectByName(arg)
-		switch {
-		case err == nil && p.Reserved:
-			return "", "", fmt.Errorf("project %s is still being set up", p.Name)
-		case err == nil:
-			return p.Path, p.Name, nil
-		case !errors.Is(err, state.ErrUnknownProject):
-			return "", "", err
+	if arg != "" {
+		if i := slices.IndexFunc(list, func(p state.Project) bool { return p.Name == arg }); i >= 0 {
+			p := list[i]
+			if p.Reserved {
+				return "", "", warnings, fmt.Errorf("project %s is still being set up", p.Name)
+			}
+			return p.Path, p.Name, warnings, nil
 		}
 	}
 	dir = arg
 	if dir == "" {
 		if dir, err = os.Getwd(); err != nil {
-			return "", "", fmt.Errorf("find the current folder: %w", err)
+			return "", "", warnings, fmt.Errorf("find the current folder: %w", err)
 		}
 	}
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return "", "", fmt.Errorf("%q is neither a registered project nor a folder", arg)
+		return "", "", warnings, fmt.Errorf("%q is neither a registered project nor a folder", arg)
 	}
-	if store != nil {
-		if p, ok, err := store.ProjectFor(dir); err != nil {
-			return "", "", err
-		} else if ok {
-			name = p.Name
-		}
-	}
-	return dir, name, nil
-}
-
-// existingStore opens the state folder when it exists, nil when it does
-// not.
-func existingStore() (*state.Store, error) {
-	dir, err := stateDir()
+	p, ok, err := state.ProjectIn(list, dir)
 	if err != nil {
-		return nil, err
+		return "", "", warnings, err
 	}
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+	if ok {
+		name = p.Name
 	}
-	return openStore()
+	return dir, name, warnings, nil
 }
 
 func printFacts(out io.Writer, f project.Facts, asJSON bool) error {
