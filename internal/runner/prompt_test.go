@@ -38,6 +38,15 @@ func TestPreambleOnlyForProjectTasks(t *testing.T) {
 			}
 		}
 	}
+	// A task's own ticket reaches its rules; a free task without one gets none.
+	free := &task.Task{ID: "t4", Project: "demo-app", RepoRoot: "/work/demo-app", Cwd: "/work/demo-app"}
+	if got, err := r.contract(free, "/out", task.Claude); err != nil || strings.Contains(got, "carries the ticket") {
+		t.Errorf("free task without a ticket: %v\n%s", err, got)
+	}
+	free.Ticket = "GCD-25"
+	if got, err := r.contract(free, "/out", task.Claude); err != nil || !strings.Contains(got, "carries the ticket GCD-25") {
+		t.Errorf("free task with a ticket: %v\n%s", err, got)
+	}
 	// A project without a record still gets the rules, with sharing off.
 	orphan := &task.Task{ID: "t3", Project: "gone-app", Cwd: "/work/gone-app"}
 	got, err = r.contract(orphan, "/out", task.Claude)

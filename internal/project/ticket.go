@@ -52,6 +52,28 @@ func TicketKey(values map[string]string, milestone string) string {
 	return ""
 }
 
+// IsTicketKey reports whether s is a ticket key, such as ABC-123.
+func IsTicketKey(s string) bool { return ticketValue.MatchString(s) }
+
+// SuggestBranch fills the branch.pattern of a process standard, such as
+// feat/ABC-<n>-<slug>, with ticket where the pattern places its ticket key
+// and with slug for <slug>. A part it has nothing for stays as the
+// pattern has it, for the user to fill; needsTicket reports a ticket key
+// left so, since a sample key such as ABC-123 reads like a real one.
+func SuggestBranch(pattern, ticket, slug string) (branch string, needsTicket bool) {
+	if loc := ticketToken.FindStringIndex(pattern); loc != nil {
+		if ticket == "" {
+			needsTicket = true
+		} else {
+			pattern = pattern[:loc[0]] + ticket + pattern[loc[1]:]
+		}
+	}
+	if slug != "" {
+		pattern = strings.ReplaceAll(pattern, "<slug>", slug)
+	}
+	return pattern, needsTicket
+}
+
 // CommitFormat returns the recorded commit.format when it is safe to put
 // into a runner's rules, else "".
 func CommitFormat(values map[string]string) string {

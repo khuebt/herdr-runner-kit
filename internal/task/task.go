@@ -195,6 +195,10 @@ type Task struct {
 	// project stage it runs, if any.
 	Project string `json:"project,omitempty"`
 	Stage   string `json:"stage,omitempty"`
+	// Ticket is the ticket key, such as ABC-123, the runner's commits
+	// carry, given with spawn --ticket. It overrides the key the project's
+	// process standard records for the task's stage.
+	Ticket string `json:"ticket,omitempty"`
 	// Node is the milestone plan node a chain runner was spawned for, as
 	// the plan held it then, so a later chain sees a node the plan changed.
 	Node *Node `json:"node,omitempty"`

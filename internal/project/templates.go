@@ -353,8 +353,9 @@ type preambleData struct {
 // stage without a template, in which case code decides whether the runner
 // may change code or only the handbook files its task names; a stage with a
 // template sets that itself. A milestone task's stage, such as
-// "M2/F1", follows the template of its step.
-func Preamble(h task.Harness, rec Record, root, stage string, code bool) (string, error) {
+// "M2/F1", follows the template of its step. ticket is the task's own
+// ticket key, or "" for the key the process standard records for stage.
+func Preamble(h task.Harness, rec Record, root, stage, ticket string, code bool) (string, error) {
 	data, err := skill.Files.ReadFile(preamblePath)
 	if err != nil {
 		return "", fmt.Errorf("read preamble: %w", err)
@@ -387,22 +388,33 @@ func Preamble(h task.Harness, rec Record, root, stage string, code bool) (string
 		d.Code = s.Code
 	}
 	d.Context = projectContext(rec)
-	d.setTicket(root, name, d.Milestone)
+	d.setTicket(root, name, d.Milestone, ticket)
 	return execute("preamble", string(body), h, d)
 }
 
-// setTicket records the ticket key a runner of template name commits with,
-// from the process standard committed in root: the discovery ticket for a
-// discovery stage, the milestone's epic for its plan and close runners,
-// and none for the scaffold, feature and integrate runners, whose commits
-// follow the team's own rules for their story.
-func (d *preambleData) setTicket(root, name, milestone string) {
-	if milestone != "" && name != templatePlan && name != templateClose {
+// setTicket records the ticket key a runner of template name commits with:
+// the task's own ticket when it has one, else from the process standard
+// committed in root the discovery ticket for a discovery stage and the
+// milestone's epic for its plan and close runners. A task without a stage
+// gets none, since it is not discovery work, and so do the scaffold,
+// feature and integrate runners, whose commits follow the team's own rules
+// for their story.
+func (d *preambleData) setTicket(root, name, milestone, ticket string) {
+	// A task file edited by hand never puts free text into the rules.
+	if !IsTicketKey(ticket) {
+		ticket = ""
+	}
+	if ticket == "" && (name == "" || milestone != "" && name != templatePlan && name != templateClose) {
 		return
 	}
-	// A standard that cannot be read leaves the runner without a key.
-	if values, err := CommittedProcess(context.Background(), root); err == nil {
+	// A standard that cannot be read leaves the runner without a key, or
+	// with its own key and no format.
+	values, err := CommittedProcess(context.Background(), root)
+	if err == nil {
 		d.TicketKey, d.CommitFormat = TicketKey(values, milestone), CommitFormat(values)
+	}
+	if ticket != "" {
+		d.TicketKey = ticket
 	}
 }
 

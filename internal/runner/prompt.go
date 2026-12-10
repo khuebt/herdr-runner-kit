@@ -74,7 +74,7 @@ func (r *Runner) contract(t *task.Task, outDir string, h task.Harness) (string, 
 	if root == "" {
 		root = t.Cwd
 	}
-	preamble, err := project.Preamble(h, rec, root, t.Stage, r.WritesCode(t))
+	preamble, err := project.Preamble(h, rec, root, t.Stage, t.Ticket, r.WritesCode(t))
 	if err != nil {
 		return "", err
 	}

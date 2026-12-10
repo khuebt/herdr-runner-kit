@@ -19,6 +19,7 @@ import (
 	"github.com/khuebt/herdr-runner-kit/internal/config"
 	"github.com/khuebt/herdr-runner-kit/internal/harness"
 	"github.com/khuebt/herdr-runner-kit/internal/herdr"
+	"github.com/khuebt/herdr-runner-kit/internal/project"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 	"github.com/khuebt/herdr-runner-kit/internal/telegram"
@@ -132,6 +133,10 @@ type SpawnOptions struct {
 	Project string
 	// Stage is the project stage the task runs; it needs a project.
 	Stage string
+	// Ticket is the ticket key, such as ABC-123, the runner's commits
+	// carry; it needs a project. Empty means the key the project's process
+	// standard records for Stage, and none for a task without a stage.
+	Ticket string
 	// Keep holds the runner's tab open after the task finishes, so gc
 	// leaves it.
 	Keep bool
@@ -397,6 +402,10 @@ func (r *Runner) newTask(ctx context.Context, o SpawnOptions) (*task.Task, strin
 	if stage != "" && project.Name == "" {
 		return nil, "", errors.New("--stage needs a project task")
 	}
+	ticket, err := ticketOption(o.Ticket, project.Name)
+	if err != nil {
+		return nil, "", err
+	}
 	useWorktree := kind.Worktree && root != ""
 	if o.Worktree != nil {
 		useWorktree = *o.Worktree
@@ -473,7 +482,7 @@ func (r *Runner) newTask(ctx context.Context, o SpawnOptions) (*task.Task, strin
 		Kind: kindName, Agent: spec.String(), Prompt: o.Prompt, Skill: o.Skill, Title: title,
 		Cwd: cwd, Owner: owner, RepoRoot: root, UseWorktree: useWorktree, After: after, Gate: gate, HoldReason: reason,
 		MainWorkspace: workspace, ClaudeConfigDir: configDir, Language: language,
-		Project: project.Name, Stage: stage, Keep: o.Keep,
+		Project: project.Name, Stage: stage, Ticket: ticket, Keep: o.Keep,
 		Plan: o.Plan, Phase: o.Phase, CheckoutOf: o.CheckoutOf, Review: o.Review, FixupOf: o.FixupOf,
 		InputLocked: r.Config.RunnerInput == config.InputLocked, MCP: o.MCP || kind.MCP,
 		// Queued until spawn decides: a task with no pending parents moves on
@@ -639,4 +648,19 @@ func CallerOwner(ctx context.Context, dir string) string {
 		return top
 	}
 	return dir
+}
+
+// ticketOption checks spawn's --ticket for a task of project name: a
+// ticket key such as ABC-123, which only a project task's rules carry.
+func ticketOption(ticket, name string) (string, error) {
+	ticket = strings.TrimSpace(ticket)
+	switch {
+	case ticket == "":
+		return "", nil
+	case !project.IsTicketKey(ticket):
+		return "", fmt.Errorf("--ticket %q is not a ticket key such as ABC-123", ticket)
+	case name == "":
+		return "", errors.New("--ticket needs a project task: pass --project")
+	}
+	return ticket, nil
 }
