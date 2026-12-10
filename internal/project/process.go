@@ -584,7 +584,9 @@ func checkProcessValue(it ProcessItem, v string) error {
 	case (it.Key == TicketDiscoveryKey || epicKey.MatchString(it.Key)) && !ticketValue.MatchString(v):
 		return fmt.Errorf("%s %q: want a ticket key, the Jira project key, a dash and a number, such as ABC-12", it.Key, v)
 	case it.Key == "branch.base":
-		return checkBranchName(it, v)
+		if err := CheckBranchName(v); err != nil {
+			return fmt.Errorf("%s %w", it.Key, err)
+		}
 	case it.Key == "review.paths":
 		return checkGlobList(it, v)
 	case it.KitWrites && v != it.Paths[0]:
@@ -598,9 +600,10 @@ func checkProcessValue(it ProcessItem, v string) error {
 	return nil
 }
 
-// checkBranchName refuses a base branch that is not one local branch name,
-// as git check-ref-format --branch would, or that names a remote or ref.
-func checkBranchName(it ProcessItem, v string) error {
+// CheckBranchName refuses a name that is not one local branch name, as
+// git check-ref-format --branch would, or that names a remote or ref, such
+// as origin/main or refs/heads/main. It is the rule for branch.base.
+func CheckBranchName(v string) error {
 	bad := strings.ContainsFunc(v, func(r rune) bool { return r <= ' ' || r == 0x7f || strings.ContainsRune("~^:?*[\\", r) }) ||
 		v == "@" || v == "HEAD" || strings.HasPrefix(v, "-") || strings.HasSuffix(v, ".") ||
 		strings.Contains(v, "..") || strings.Contains(v, "@{")
@@ -609,9 +612,9 @@ func checkBranchName(it ProcessItem, v string) error {
 	}
 	switch {
 	case bad:
-		return fmt.Errorf("%s %q: want one branch name, such as %s", it.Key, v, it.Example)
+		return fmt.Errorf("%q: want one branch name, such as main", v)
 	case strings.HasPrefix(v, "refs/") || strings.HasPrefix(v, "origin/") || strings.HasPrefix(v, "remotes/"):
-		return fmt.Errorf("%s %q: want the branch name without a remote or refs/ prefix, such as %s", it.Key, v, it.Example)
+		return fmt.Errorf("%q: want the branch name without a remote or refs/ prefix, such as main", v)
 	}
 	return nil
 }

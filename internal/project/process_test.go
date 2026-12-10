@@ -647,6 +647,27 @@ func TestParseLiveProcessValues(t *testing.T) {
 	}
 }
 
+func TestCheckBranchName(t *testing.T) {
+	for _, name := range []string{"main", "develop", "release/main-line", "feat/ABC-12-x"} {
+		if err := CheckBranchName(name); err != nil {
+			t.Errorf("%s is refused: %v", name, err)
+		}
+	}
+	for name, want := range map[string]string{
+		"": "want one branch name", "main develop": "want one branch name", "a..b": "want one branch name",
+		"-main": "want one branch name", "main/": "want one branch name", "a//b": "want one branch name",
+		".hidden": "want one branch name", "main.lock": "want one branch name", "main.": "want one branch name",
+		"a@{1}": "want one branch name", "@": "want one branch name", "HEAD": "want one branch name",
+		"ma~in": "want one branch name", "ma:in": "want one branch name", "ma\\in": "want one branch name",
+		"origin/main": "without a remote or refs/ prefix", "remotes/origin/main": "without a remote or refs/ prefix",
+		"refs/heads/main": "without a remote or refs/ prefix",
+	} {
+		if err := CheckBranchName(name); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", name, err, want)
+		}
+	}
+}
+
 // olderProcess is a process standard as an earlier version of the kit
 // wrote it for a small team, before the live project items existed.
 const olderProcess = `---
