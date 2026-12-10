@@ -212,7 +212,7 @@ This adds no approval step: it is the same brief and the same "Start?". Leave a 
 | `--mcp` | Keep the user's MCP servers in a Claude runner, which starts without them. Only when the task needs an MCP tool. |
 | `--cwd DIR` | Folder the task works in; by default the current folder, or the project's folder with `--project`. |
 | `--project NAME` | Registered project the task works for. It opens in the project's workspace and reports to `project:NAME`. Default: the project holding the task's folder, if any. |
-| `--ticket KEY` | Ticket key the runner's commits carry, such as `GCD-25`, placed as the project's `commit.format` says; it wins over the key the process standard records. Needs a project task. Without it a task with no stage carries no key. When `--branch` is not given and the project records `branch.pattern`, `spawn` prints a suggested `--branch` built from the pattern, the ticket and the title; pass it on the next spawn if the user wants it. |
+| `--ticket KEY` | Ticket key the runner's commits carry, such as `GCD-25`, placed as the project's `commit.format` says. Needs a project task. Without it a task with no stage carries no key. When `--branch` is not given and the project records `branch.pattern`, `spawn` prints a suggested `--branch` built from the pattern, the ticket and the title; pass it on the next spawn if the user wants it. |
 
 Picking an agent: the brief names each runner's harness, model and effort with one reason. Go below the kind's default for simple work, such as `--agent claude:claude-sonnet-5-5:low` for a doc edit, a rename or a one-line fix. Use a strong model and high effort only for multi-file design, root-cause hunts or live experiments, such as `--agent claude:claude-opus-5-5:high` for a cross-module refactor.
 

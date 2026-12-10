@@ -123,15 +123,18 @@ func spawnTask(ctx context.Context, r *runner.Runner, o runner.SpawnOptions, rev
 
 // patternNote suggests a --branch built from the branch.pattern that the
 // process standard of t's project records, t's ticket and title, or
-// returns "" when there is no project or pattern. It only suggests: the
-// task keeps the branch it got.
+// returns "" when there is no project or pattern, or the pattern holds
+// text that is no branch pattern. It only suggests: the task keeps the
+// branch it got.
 func patternNote(ctx context.Context, t *task.Task, title string) string {
 	if t.Project == "" {
 		return ""
 	}
 	values, err := project.CommittedProcess(ctx, t.RepoRoot)
-	pattern := strings.TrimSpace(values["branch.pattern"])
-	if err != nil || pattern == "" || strings.ContainsAny(pattern, "\r\n") {
+	// The committed file is data: free text in it never reaches the main
+	// session's terminal.
+	pattern := project.BranchPattern(values)
+	if err != nil || pattern == "" {
 		return ""
 	}
 	branch, needsTicket := project.SuggestBranch(pattern, t.Ticket, runner.Slug(title, 32))

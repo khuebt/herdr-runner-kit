@@ -34,6 +34,10 @@ var (
 	// safeFormat is what a commit.format may hold to be put into a
 	// runner's rules: one short line of plain characters.
 	safeFormat = regexp.MustCompile(`^[A-Za-z0-9 <>()\[\]{}:,.;/#@!+'"_-]{1,200}$`)
+	// safeBranchPattern is what a branch.pattern may hold to be printed:
+	// one short word of the characters a branch name and its placeholders
+	// use, so no sentence, quote or control character.
+	safeBranchPattern = regexp.MustCompile(`^[A-Za-z0-9<>/._+-]{1,120}$`)
 )
 
 // TicketKey returns the ticket key recorded for milestone, or for the
@@ -72,6 +76,15 @@ func SuggestBranch(pattern, ticket, slug string) (branch string, needsTicket boo
 		pattern = strings.ReplaceAll(pattern, "<slug>", slug)
 	}
 	return pattern, needsTicket
+}
+
+// BranchPattern returns the recorded branch.pattern when it is safe to
+// print, else "".
+func BranchPattern(values map[string]string) string {
+	if p := strings.TrimSpace(values["branch.pattern"]); safeBranchPattern.MatchString(p) {
+		return p
+	}
+	return ""
 }
 
 // CommitFormat returns the recorded commit.format when it is safe to put
