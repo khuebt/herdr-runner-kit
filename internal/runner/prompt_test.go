@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -37,6 +39,33 @@ func TestPreambleOnlyForProjectTasks(t *testing.T) {
 				t.Errorf("%s contract lacks %q:\n%s", tt.h, want, got)
 			}
 		}
+	}
+	// A task's own ticket reaches its rules; a free task without one gets
+	// none, not the discovery key its project's standard records.
+	repo := gitRepo(t)
+	data, err := project.RenderProcess(map[string]string{"commit.format": "ABC-<n> type(scope): subject", project.TicketDiscoveryKey: "ABC-12"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, filepath.Dir(project.ProcessPath)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, project.ProcessPath), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", project.ProcessPath)
+	git(t, repo, "commit", "-q", "-m", "docs(process): record")
+	spec := &task.Task{ID: "t4", Project: "demo-app", Stage: "spec", RepoRoot: repo, Cwd: repo}
+	if got, err := r.contract(spec, "/out", task.Claude); err != nil || !strings.Contains(got, "carries the ticket ABC-12") {
+		t.Fatalf("the committed standard gave a stage task no key: %v\n%s", err, got)
+	}
+	free := &task.Task{ID: "t5", Project: "demo-app", RepoRoot: repo, Cwd: repo}
+	if got, err := r.contract(free, "/out", task.Claude); err != nil || strings.Contains(got, "carries the ticket") {
+		t.Errorf("free task without a ticket: %v\n%s", err, got)
+	}
+	free.Ticket = "GCD-25"
+	if got, err := r.contract(free, "/out", task.Claude); err != nil || !strings.Contains(got, "carries the ticket GCD-25") {
+		t.Errorf("free task with a ticket: %v\n%s", err, got)
 	}
 	// A project without a record still gets the rules, with sharing off.
 	orphan := &task.Task{ID: "t3", Project: "gone-app", Cwd: "/work/gone-app"}

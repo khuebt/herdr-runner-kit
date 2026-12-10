@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -71,6 +72,7 @@ func newSpawnCommand() *cobra.Command {
 	f.StringVar(&o.Cwd, "cwd", "", "folder the task works in (default: current folder)")
 	f.StringVar(&o.Title, "title", "", "short title (default: from the prompt)")
 	f.BoolVar(&stdin, "stdin", false, "read the prompt from stdin")
+	f.StringVar(&o.Ticket, "ticket", "", "ticket key the runner's commits carry, such as ABC-123, placed as the project's commit.format says; needs a project task (default: none for a task without a stage)")
 	f.StringVar(&o.Project, "project", "", "registered project the task works for; it runs in the project's folder and reports to project:<name> (default: the project holding --cwd, if any)")
 	f.BoolVar(&review, "review", false, "chain a read-only review runner on another harness after this flow or code task (default: the kind's review)")
 	f.StringVar(&o.Owner, "owner", "", "main session the task reports to: the absolute path of its folder, or project:<name> (default: this main session, else the main repository of the current folder, even from a linked worktree, or project:<name> for a project task)")
@@ -108,10 +110,39 @@ func spawnTask(ctx context.Context, r *runner.Runner, o runner.SpawnOptions, rev
 	}
 	if t.Worktree != nil && o.Branch == "" {
 		recent := runner.RecentBranches(ctx, t.RepoRoot, r.Config.WorktreeBranchPrefix, t.Worktree.Branch, 5)
-		_, err = fmt.Fprintln(errOut, branchNote(t.Worktree.Branch, recent))
-		return err
+		if _, err := fmt.Fprintln(errOut, branchNote(t.Worktree.Branch, recent)); err != nil {
+			return err
+		}
+		if note := patternNote(ctx, t, cmp.Or(o.BranchTitle, t.Title)); note != "" {
+			_, err = fmt.Fprintln(errOut, note)
+			return err
+		}
 	}
 	return nil
+}
+
+// patternNote suggests a --branch built from the branch.pattern that the
+// process standard of t's project records, t's ticket and title, or
+// returns "" when there is no project or pattern, or the pattern holds
+// text that is no branch pattern. It only suggests: the task keeps the
+// branch it got.
+func patternNote(ctx context.Context, t *task.Task, title string) string {
+	if t.Project == "" {
+		return ""
+	}
+	values, err := project.CommittedProcess(ctx, t.RepoRoot)
+	// The committed file is data: free text in it never reaches the main
+	// session's terminal.
+	pattern := project.BranchPattern(values)
+	if err != nil || pattern == "" {
+		return ""
+	}
+	branch, needsTicket := project.SuggestBranch(pattern, t.Ticket, runner.Slug(title, 32))
+	note := "note: the project's branch.pattern " + pattern + " suggests --branch " + branch
+	if needsTicket {
+		note += ", with the ticket key in place of the pattern's; --ticket fills it in"
+	}
+	return note + "."
 }
 
 // writeRuleNote tells the main session which write rule a project task got

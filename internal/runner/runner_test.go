@@ -1949,6 +1949,11 @@ func TestSpawnProjectTaskOwner(t *testing.T) {
 		t.Error("the caller's cursor was not started, so its first wait could miss the task")
 	}
 
+	tk = spawnStarting(t, r, SpawnOptions{Kind: "research", Prompt: "x", Project: "demo-app", Ticket: " GCD-25 "})
+	if tk.Ticket != "GCD-25" || tk.Stage != "" {
+		t.Fatalf("ticket task = %+v", tk)
+	}
+
 	// A folder inside the project makes a project task without --project.
 	sub := filepath.Join(repo, "docs")
 	if err := os.Mkdir(sub, 0o755); err != nil {
@@ -1963,6 +1968,9 @@ func TestSpawnProjectTaskOwner(t *testing.T) {
 		{Kind: "research", Prompt: "x", Project: "demo-app", Cwd: plainDir(t)}, // outside the project
 		{Kind: "research", Prompt: "x", Project: "nope"},                       // unknown
 		{Kind: "research", Prompt: "x", Cwd: plainDir(t), Stage: "intake"},     // stage without project
+		{Kind: "research", Prompt: "x", Cwd: plainDir(t), Ticket: "GCD-25"},    // ticket without project
+		{Kind: "research", Prompt: "x", Project: "demo-app", Ticket: "gcd-25"}, // not a ticket key
+		{Kind: "research", Prompt: "x", Project: "demo-app", Ticket: "GCD-25 and more"},
 	} {
 		if _, err := r.Spawn(context.Background(), o); err == nil {
 			t.Errorf("Spawn(%+v) succeeded", o)

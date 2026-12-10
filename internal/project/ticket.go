@@ -34,6 +34,10 @@ var (
 	// safeFormat is what a commit.format may hold to be put into a
 	// runner's rules: one short line of plain characters.
 	safeFormat = regexp.MustCompile(`^[A-Za-z0-9 <>()\[\]{}:,.;/#@!+'"_-]{1,200}$`)
+	// safeBranchPattern is what a branch.pattern may hold to be printed:
+	// one short word of the characters a branch name and its placeholders
+	// use, so no sentence, quote or control character.
+	safeBranchPattern = regexp.MustCompile(`^[A-Za-z0-9<>/._+-]{1,120}$`)
 )
 
 // TicketKey returns the ticket key recorded for milestone, or for the
@@ -48,6 +52,37 @@ func TicketKey(values map[string]string, milestone string) string {
 	}
 	if v = strings.TrimSpace(v); ticketValue.MatchString(v) {
 		return v
+	}
+	return ""
+}
+
+// IsTicketKey reports whether s is a ticket key, such as ABC-123.
+func IsTicketKey(s string) bool { return ticketValue.MatchString(s) }
+
+// SuggestBranch fills the branch.pattern of a process standard, such as
+// feat/ABC-<n>-<slug>, with ticket where the pattern places its ticket key
+// and with slug for <slug>. A part it has nothing for stays as the
+// pattern has it, for the user to fill; needsTicket reports a ticket key
+// left so, since a sample key such as ABC-123 reads like a real one.
+func SuggestBranch(pattern, ticket, slug string) (branch string, needsTicket bool) {
+	if loc := ticketToken.FindStringIndex(pattern); loc != nil {
+		if ticket == "" {
+			needsTicket = true
+		} else {
+			pattern = pattern[:loc[0]] + ticket + pattern[loc[1]:]
+		}
+	}
+	if slug != "" {
+		pattern = strings.ReplaceAll(pattern, "<slug>", slug)
+	}
+	return pattern, needsTicket
+}
+
+// BranchPattern returns the recorded branch.pattern when it is safe to
+// print, else "".
+func BranchPattern(values map[string]string) string {
+	if p := strings.TrimSpace(values["branch.pattern"]); safeBranchPattern.MatchString(p) {
+		return p
 	}
 	return ""
 }
