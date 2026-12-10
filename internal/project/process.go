@@ -67,6 +67,12 @@ type ProcessItem struct {
 	// Forge scopes the item to a repository host with pull requests: it is
 	// off the checklist when repo.host is none.
 	Forge bool
+	// KitWrites marks a file item the kit's own flows write, such as the
+	// backlog with the project records or a request's ticket with that
+	// request, always at its first path: the check never lists it missing
+	// or pending, neither the scaffold nor the handbook layout writes it,
+	// and process set refuses any other path until the kit reads one.
+	KitWrites bool
 }
 
 // Level returns the item's level for team, "" when it is not on that
@@ -86,6 +92,8 @@ const (
 // Checklist is the process standard a project must have, scaled by team
 // size. Jira items apply to teams; file items are written by the scaffold
 // milestone from the values, so they count as missing only once it is done.
+// Items added after projects started using the checklist are recommended,
+// never required, so a process standard that was complete stays complete.
 var Checklist = []ProcessItem{
 	{
 		Key: "repo.host", Kind: KindValue, Title: "where the repository and its pull requests live: github, gitlab, bitbucket or none",
@@ -116,6 +124,10 @@ var Checklist = []ProcessItem{
 		Example: "feature branches from main, merged by pull request; release/<date> to main", Levels: [3]string{should, must, must},
 	},
 	{
+		Key: "branch.base", Kind: KindValue, Title: "the branch work is cut from and merges back into; the kit never commits on it",
+		Example: "main", Levels: [3]string{should, should, should},
+	},
+	{
 		Key: "branch.pattern", Kind: KindValue, Title: "branch name pattern, holding the ticket key when there is Jira",
 		Example: "feat/ABC-<n>-<slug>", Levels: [3]string{must, must, must},
 	},
@@ -144,8 +156,20 @@ var Checklist = []ProcessItem{
 		Example: "one approval from someone other than the author", Levels: [3]string{should, must, must},
 	},
 	{
+		Key: "review.paths", Kind: KindValue, Title: "risk areas that always get an independent review, as comma-separated globs",
+		Example: "migrations/**, src/auth/**, src/config/permissions.ts", Levels: [3]string{should, should, should},
+	},
+	{
+		Key: "migration.approval", Kind: KindValue, Title: "who must approve a database migration before it merges",
+		Example: "the lead approves every migration; the product owner also approves one that changes customer data", Levels: [3]string{"", should, should},
+	},
+	{
 		Key: "release.process", Kind: KindValue, Title: "how a release is cut, versioned, tagged, deployed and noted in the changelog",
 		Example: "release/<date> branch, tag vX.Y.Z, changelog entry", Levels: [3]string{should, should, must},
+	},
+	{
+		Key: "release.branch-pattern", Kind: KindValue, Title: "release branch name pattern, or none when releases ship from the base branch",
+		Example: "release/<date>", Levels: [3]string{"", should, should},
 	},
 	{
 		Key: "hooks", Kind: KindValue, Title: "local git hooks and what they check",
@@ -216,6 +240,18 @@ var Checklist = []ProcessItem{
 	{
 		Key: "files.runbooks", Kind: KindFile, Title: "runbooks: deployment, rollback and incident response",
 		Paths: []string{"handbook/runbooks", "handbook/operations", "docs/runbooks"}, Levels: [3]string{"", should, should},
+	},
+	{
+		Key: "files.changelog", Kind: KindFile, Title: "changelog: what each release changed, written for its users",
+		Paths: []string{"CHANGELOG.md", "CHANGES.md", "docs/CHANGELOG.md"}, Levels: [3]string{"", should, should},
+	},
+	{
+		Key: "files.backlog", Kind: KindFile, Title: "backlog of requests and ideas, which the kit writes with the project records",
+		Paths: []string{BacklogPath}, Levels: [3]string{should, should, should}, KitWrites: true,
+	},
+	{
+		Key: "files.requests", Kind: KindFile, Title: "folder of request tickets, one file per ticket key, written as each request is taken in",
+		Paths: []string{"handbook/product/requests"}, Levels: [3]string{"", should, should}, KitWrites: true,
 	},
 }
 
@@ -425,6 +461,9 @@ func CheckProcess(ctx context.Context, root string, rec Record) (ProcessCheck, e
 			}
 			continue
 		}
+		if it.KitWrites {
+			continue
+		}
 		paths := it.Paths
 		if v != "" {
 			paths = []string{v}
@@ -544,11 +583,68 @@ func checkProcessValue(it ProcessItem, v string) error {
 		return fmt.Errorf("jira.key %q: want the project key, 2-10 capital letters, digits or _ starting with a letter, such as ABC", v)
 	case (it.Key == TicketDiscoveryKey || epicKey.MatchString(it.Key)) && !ticketValue.MatchString(v):
 		return fmt.Errorf("%s %q: want a ticket key, the Jira project key, a dash and a number, such as ABC-12", it.Key, v)
+	case it.Key == "branch.base":
+		if err := CheckBranchName(v); err != nil {
+			return fmt.Errorf("%s %w", it.Key, err)
+		}
+	case it.Key == "review.paths":
+		return checkGlobList(it, v)
+	case it.KitWrites && v != it.Paths[0]:
+		return fmt.Errorf("%s: the kit writes it at %s and reads no other path yet, so another path cannot be recorded; leave it unset", it.Key, it.Paths[0])
 	case it.Kind == KindFile:
 		clean := path.Clean(v)
 		if path.IsAbs(v) || filepath.IsAbs(v) || clean != v || clean == "." || strings.HasPrefix(clean, "../") || clean == ".." {
 			return fmt.Errorf("%s %q: want a clean path relative to the repository root, such as %s", it.Key, v, it.Paths[0])
 		}
+	}
+	return nil
+}
+
+// CheckBranchName refuses a name that is not one local branch name, as
+// git check-ref-format --branch would, or that names a remote or ref, such
+// as origin/main or refs/heads/main. It is the rule for branch.base.
+func CheckBranchName(v string) error {
+	bad := strings.ContainsFunc(v, func(r rune) bool { return r <= ' ' || r == 0x7f || strings.ContainsRune("~^:?*[\\", r) }) ||
+		v == "@" || v == "HEAD" || strings.HasPrefix(v, "-") || strings.HasSuffix(v, ".") ||
+		strings.Contains(v, "..") || strings.Contains(v, "@{")
+	for _, part := range strings.Split(v, "/") {
+		bad = bad || part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock")
+	}
+	switch {
+	case bad:
+		return fmt.Errorf("%q: want one branch name, such as main", v)
+	case strings.HasPrefix(v, "refs/") || strings.HasPrefix(v, "origin/") || strings.HasPrefix(v, "remotes/"):
+		return fmt.Errorf("%q: want the branch name without a remote or refs/ prefix, such as main", v)
+	}
+	return nil
+}
+
+// checkGlobList refuses a value that is not a comma-separated list of
+// clean globs relative to the repository root, each given once. Braces
+// are refused: glob matching has no {a,b} syntax, and the comma inside
+// would split one glob into two wrong ones.
+func checkGlobList(it ProcessItem, v string) error {
+	if strings.ContainsAny(v, "{}") {
+		return fmt.Errorf("%s holds a brace; globs have no {a,b} syntax, so list each path as its own glob, such as %s", it.Key, it.Example)
+	}
+	seen := map[string]bool{}
+	for _, g := range strings.Split(v, ",") {
+		g = strings.TrimSpace(g)
+		clean := path.Clean(g)
+		switch {
+		case g == "":
+			return fmt.Errorf("%s holds an empty glob; separate globs with one comma, such as %s", it.Key, it.Example)
+		case strings.ContainsFunc(g, func(r rune) bool { return r <= ' ' || r == 0x7f }):
+			return fmt.Errorf("%s glob %q holds a space; separate globs with commas, such as %s", it.Key, g, it.Example)
+		case path.IsAbs(g) || filepath.IsAbs(g) || clean != g || clean == "." || clean == ".." || strings.HasPrefix(clean, "../"):
+			return fmt.Errorf("%s glob %q: want a clean path relative to the repository root, such as %s", it.Key, g, it.Example)
+		case seen[g]:
+			return fmt.Errorf("%s glob %q is given twice", it.Key, g)
+		}
+		if _, err := path.Match(g, ""); err != nil {
+			return fmt.Errorf("%s glob %q is not a valid glob: %w", it.Key, g, err)
+		}
+		seen[g] = true
 	}
 	return nil
 }
@@ -734,12 +830,13 @@ func SetTeam(s *state.Store, name, team string) (Record, error) {
 
 // ProcessItemsText lists the checklist of team for a runner, one item per
 // line: its key, level and kind, what it is, and a file item's usual
-// paths. It is "" when team is not set.
+// paths. It leaves out the files the kit's own flows write, which the
+// scaffold must not. It is "" when team is not set.
 func ProcessItemsText(team string) string {
 	var lines []string
 	for _, it := range Checklist {
 		level := it.Level(team)
-		if level == "" {
+		if level == "" || it.KitWrites {
 			continue
 		}
 		line := fmt.Sprintf("- %s (%s %s): %s", it.Key, level, it.Kind, it.Title)

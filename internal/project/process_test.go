@@ -2,8 +2,10 @@ package project
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -92,23 +94,23 @@ func TestProcessChecklistScalesWithTeam(t *testing.T) {
 		{
 			TeamSolo,
 			[]string{"repo.host", "branch.pattern", "commit.format", "ci.checks", "dod", "files.agents", "files.architecture", "files.conventions", "files.test-strategy", "files.pr-template"},
-			[]string{"branch.model", "branch.protection", "pr.title", "review.process", "release.process", "files.workflow", "files.adr"},
-			[]string{"jira.board", "jira.key", "jira.ticket-pattern", "jira.statuses", "jira.ticket.discovery", "hooks", "files.codeowners", "files.onboarding", "files.review", "files.release", "files.runbooks"},
-			10, 7,
+			[]string{"branch.model", "branch.base", "branch.protection", "pr.title", "review.process", "review.paths", "release.process", "files.workflow", "files.adr", "files.backlog"},
+			[]string{"jira.board", "jira.key", "jira.ticket-pattern", "jira.statuses", "jira.ticket.discovery", "hooks", "files.codeowners", "files.onboarding", "files.review", "files.release", "files.runbooks", "release.branch-pattern", "migration.approval", "files.changelog", "files.requests"},
+			10, 10,
 		},
 		{
 			TeamSmall,
 			[]string{"jira.board", "jira.key", "jira.ticket-pattern", "jira.statuses", "branch.model", "branch.protection", "pr.title", "review.process", "files.workflow"},
-			[]string{"jira.ticket.discovery", "release.process", "hooks", "files.adr", "files.onboarding", "files.review", "files.release", "files.runbooks"},
+			[]string{"jira.ticket.discovery", "branch.base", "review.paths", "migration.approval", "release.process", "release.branch-pattern", "hooks", "files.adr", "files.onboarding", "files.review", "files.release", "files.runbooks", "files.changelog", "files.backlog", "files.requests"},
 			[]string{"files.codeowners"},
-			19, 8,
+			19, 15,
 		},
 		{
 			TeamLarge,
 			[]string{"files.codeowners", "review.owners", "review.process", "release.process", "files.adr", "files.onboarding", "files.review", "files.release"},
-			[]string{"jira.ticket.discovery", "hooks", "files.runbooks"},
+			[]string{"jira.ticket.discovery", "branch.base", "review.paths", "migration.approval", "release.branch-pattern", "hooks", "files.runbooks", "files.changelog", "files.backlog", "files.requests"},
 			nil,
-			26, 3,
+			26, 10,
 		},
 	} {
 		req, rec := checklistKeys(c.team, LevelRequired), checklistKeys(c.team, LevelRecommended)
@@ -165,7 +167,7 @@ func TestProcessCheckListsMissingItems(t *testing.T) {
 	if w := c.Warning(); !strings.Contains(w, "release.process, hooks") {
 		t.Errorf("warning = %q", w)
 	}
-	if got := c.Summary(); got != "small team: 2 required and 2 recommended item(s) missing; M0 writes 11 file(s)" {
+	if got := c.Summary(); got != "small team: 2 required and 2 recommended item(s) missing; M0 writes 12 file(s)" {
 		t.Errorf("summary = %q", got)
 	}
 	lines := strings.Join(c.Lines(), "\n")
@@ -200,7 +202,7 @@ func TestProcessFilesCountOnceTheScaffoldIsDone(t *testing.T) {
 		}
 		return c
 	}
-	if c := check(); c.Err() != nil || len(c.Missing) != 0 || len(c.Pending) != 12 {
+	if c := check(); c.Err() != nil || len(c.Missing) != 0 || len(c.Pending) != 13 {
 		t.Fatalf("before M0: missing %v pending %v", gapKeys(c.Missing), gapKeys(c.Pending))
 	}
 	rec.Milestones = []Milestone{{ID: ScaffoldMilestone, Title: scaffoldTitle, Status: MilestoneDone}}
@@ -208,7 +210,7 @@ func TestProcessFilesCountOnceTheScaffoldIsDone(t *testing.T) {
 	// file only warns; the other files keep their level.
 	hint := "the handbook layout is not adopted, so missing handbook files only warn; see what adopting it adds with: hrk project handbook apply demo-app --dry-run"
 	c := check()
-	if got := gapKeys(c.Required()); !slices.Equal(got, []string{"files.agents", "files.pr-template", "files.codeowners"}) || len(c.Recommended()) != 9 {
+	if got := gapKeys(c.Required()); !slices.Equal(got, []string{"files.agents", "files.pr-template", "files.codeowners"}) || len(c.Recommended()) != 10 {
 		t.Fatalf("after M0, not adopted: required %v recommended %v", got, gapKeys(c.Recommended()))
 	}
 	if !strings.Contains(strings.Join(c.Lines(), "\n"), hint) || !strings.Contains(c.Warning(), "files.architecture") {
@@ -216,7 +218,7 @@ func TestProcessFilesCountOnceTheScaffoldIsDone(t *testing.T) {
 	}
 	rec.Handbook = HandbookVersion
 	c = check()
-	if len(c.Required()) != 11 || !slices.Equal(gapKeys(c.Recommended()), []string{"files.runbooks"}) || len(c.Pending) != 0 {
+	if len(c.Required()) != 11 || !slices.Equal(gapKeys(c.Recommended()), []string{"files.runbooks", "files.changelog"}) || len(c.Pending) != 0 {
 		t.Fatalf("after M0, adopted: required %v recommended %v", gapKeys(c.Required()), gapKeys(c.Recommended()))
 	}
 	if strings.Contains(strings.Join(c.Lines(), "\n"), hint) || !strings.Contains(c.Err().Error(), "files.architecture") {
@@ -238,7 +240,7 @@ func TestProcessFilesCountOnceTheScaffoldIsDone(t *testing.T) {
 	writeFile(t, dir, ProcessPath, string(data))
 	run(t, dir, "commit", "-q", "-am", "docs(process): paths")
 	got := gapKeys(check().Missing)
-	if want := []string{"files.architecture", "files.test-strategy", "files.workflow", "files.codeowners", "files.onboarding", "files.review", "files.release", "files.runbooks"}; !slices.Equal(got, want) {
+	if want := []string{"files.architecture", "files.test-strategy", "files.workflow", "files.codeowners", "files.onboarding", "files.review", "files.release", "files.runbooks", "files.changelog"}; !slices.Equal(got, want) {
 		t.Errorf("missing = %v, want %v", got, want)
 	}
 	if c := check(); !strings.Contains(strings.Join(c.Lines(), "\n"), "files.codeowners: code owners who must review their areas (at OWNERS)") {
@@ -527,5 +529,314 @@ func TestPRTemplateNeedsAForgeHost(t *testing.T) {
 	}
 	if got := gapKeys(c.Missing); slices.Contains(got, "files.pr-template") || !slices.Contains(got, "files.agents") {
 		t.Errorf("missing = %v, want the PR template off the list for host none", got)
+	}
+}
+
+// liveKeys are the checklist items a live project reads: where work is cut
+// from and released, which areas need an independent review, who approves
+// a migration, and where the changelog, backlog and request tickets live.
+var liveKeys = []string{
+	"branch.base", "release.branch-pattern", "review.paths", "migration.approval",
+	"files.changelog", "files.backlog", "files.requests",
+}
+
+func TestLiveProcessKeysAreOnlyRecommended(t *testing.T) {
+	want := map[string][3]string{
+		"branch.base":            {should, should, should},
+		"review.paths":           {should, should, should},
+		"release.branch-pattern": {"", should, should},
+		"migration.approval":     {"", should, should},
+		"files.changelog":        {"", should, should},
+		"files.backlog":          {should, should, should},
+		"files.requests":         {"", should, should},
+	}
+	for _, key := range liveKeys {
+		it := mustItem(t, key)
+		if it.Levels != want[key] {
+			t.Errorf("%s levels = %q, want %q", key, it.Levels, want[key])
+		}
+		for _, team := range Teams {
+			if it.Level(team) == LevelRequired {
+				t.Errorf("%s is required for a %s team; a new item must never block a project", key, team)
+			}
+		}
+	}
+	for key, paths := range map[string][]string{
+		"files.changelog": {"CHANGELOG.md"},
+		"files.backlog":   {"handbook/product/backlog.md"},
+		"files.requests":  {"handbook/product/requests"},
+	} {
+		if it := mustItem(t, key); it.Kind != KindFile || it.Paths[0] != paths[0] || it.KitWrites == (key == "files.changelog") {
+			t.Errorf("%s = %+v, want a file item first at %s", key, it, paths[0])
+		}
+	}
+}
+
+func TestParseLiveProcessValues(t *testing.T) {
+	good, err := ParseProcessValues([]string{
+		"branch.base=develop",
+		"release.branch-pattern=release/YYYYMMDD[-N]",
+		"review.paths= drizzle/**, src/config/permissions.ts ,scripts/ci/*.sh, bitbucket-pipelines.yml",
+		"migration.approval=the product owner approves a migration that changes customer data",
+		"files.changelog=docs/CHANGELOG.md",
+		"files.backlog=handbook/product/backlog.md",
+		"files.requests=handbook/product/requests",
+		"branch.base=" + "x",
+	})
+	if err == nil || !strings.Contains(err.Error(), "branch.base is given twice") {
+		t.Fatalf("a key given twice: %v %v", good, err)
+	}
+	good, err = ParseProcessValues([]string{
+		"branch.base=release/main-line",
+		"review.paths= drizzle/**, src/config/permissions.ts ,scripts/ci/*.sh, bitbucket-pipelines.yml",
+		"files.requests=handbook/product/requests",
+		"release.branch-pattern=none",
+	})
+	if err != nil || good["review.paths"] != "drizzle/**, src/config/permissions.ts ,scripts/ci/*.sh, bitbucket-pipelines.yml" || good["branch.base"] != "release/main-line" {
+		t.Fatalf("good values = %v %v", good, err)
+	}
+	for _, c := range []struct{ arg, want string }{
+		{"branch.base=main develop", "want one branch name"},
+		{"branch.base=feat..x", "want one branch name"},
+		{"branch.base=-main", "want one branch name"},
+		{"branch.base=main/", "want one branch name"},
+		{"branch.base=.hidden", "want one branch name"},
+		{"branch.base=main.lock", "want one branch name"},
+		{"branch.base=ma~in", "want one branch name"},
+		{"branch.base=HEAD", "want one branch name"},
+		{"branch.base=origin/main", "without a remote or refs/ prefix"},
+		{"branch.base=refs/heads/main", "without a remote or refs/ prefix"},
+		{"review.paths=src/auth/**,,migrations/**", "holds an empty glob"},
+		{"review.paths=src/auth/**,", "holds an empty glob"},
+		{"review.paths=src/auth/** migrations/**", "holds a space"},
+		{"review.paths=/etc/passwd", "want a clean path"},
+		{"review.paths=../secrets/**", "want a clean path"},
+		{"review.paths=drizzle/", "want a clean path"},
+		{"review.paths=./src/**", "want a clean path"},
+		{"review.paths=src//auth", "want a clean path"},
+		{"review.paths=.", "want a clean path"},
+		{"review.paths=src/[a-", "is not a valid glob"},
+		{"review.paths=src/auth/**, src/auth/**", "is given twice"},
+		{"review.paths=src/{auth,billing}/**", "holds a brace; globs have no {a,b} syntax"},
+		{"review.paths=src/auth/**, lib/{a}", "holds a brace"},
+		{"review.paths=src/}", "holds a brace"},
+		{"files.backlog=notes/backlog.md", "files.backlog: the kit writes it at handbook/product/backlog.md and reads no other path yet"},
+		{"files.requests=handbook/requests", "files.requests: the kit writes it at handbook/product/requests and reads no other path yet"},
+		{"files.requests=handbook/product/requests/", "reads no other path yet"},
+		{"files.changelog=../CHANGELOG.md", "want a clean path"},
+		{"migration.approval=ask the lead, token=hunter2hunter2", "migration.approval looks like it holds a secret"},
+		{"review.paths=src/**, ghp_" + strings.Repeat("a1B2", 9), "review.paths looks like it holds a secret"},
+		{"release.branch-pattern=https://ci:hunter2hunter2@example.com/release", "release.branch-pattern looks like it holds a secret"},
+		{"branch.base=ghp_" + strings.Repeat("a1B2", 9), "branch.base looks like it holds a secret"},
+	} {
+		if _, err := ParseProcessValues([]string{c.arg}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%.50s: %v, want %q", c.arg, err, c.want)
+		} else if strings.Contains(err.Error(), "hunter2") || strings.Contains(err.Error(), "a1B2a1B2") {
+			t.Errorf("the error echoes the secret: %v", err)
+		}
+	}
+	for _, key := range liveKeys {
+		it := mustItem(t, key)
+		arg := key + "=" + it.Example
+		if it.Kind == KindFile {
+			arg = key + "=" + it.Paths[0]
+		}
+		if _, err := ParseProcessValues([]string{arg}); err != nil {
+			t.Errorf("the example of %s is refused: %v", key, err)
+		}
+	}
+}
+
+func TestCheckBranchName(t *testing.T) {
+	for _, name := range []string{"main", "develop", "release/main-line", "feat/ABC-12-x"} {
+		if err := CheckBranchName(name); err != nil {
+			t.Errorf("%s is refused: %v", name, err)
+		}
+	}
+	for name, want := range map[string]string{
+		"": "want one branch name", "main develop": "want one branch name", "a..b": "want one branch name",
+		"-main": "want one branch name", "main/": "want one branch name", "a//b": "want one branch name",
+		".hidden": "want one branch name", "main.lock": "want one branch name", "main.": "want one branch name",
+		"a@{1}": "want one branch name", "@": "want one branch name", "HEAD": "want one branch name",
+		"ma~in": "want one branch name", "ma:in": "want one branch name", "ma\\in": "want one branch name",
+		"origin/main": "without a remote or refs/ prefix", "remotes/origin/main": "without a remote or refs/ prefix",
+		"refs/heads/main": "without a remote or refs/ prefix",
+	} {
+		if err := CheckBranchName(name); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", name, err, want)
+		}
+	}
+}
+
+// olderProcess is a process standard as an earlier version of the kit
+// wrote it for a small team, before the live project items existed.
+const olderProcess = `---
+values:
+  repo.host: bitbucket
+  jira.board: https://example.atlassian.net/jira/software/projects/ABC/boards/1
+  jira.key: ABC
+  jira.ticket-pattern: ABC-<n>
+  jira.statuses: To Do > In Progress > In Review > Done
+  jira.ticket.discovery: ABC-12
+  branch.model: feature branches from main, merged by pull request; release/<date> to main
+  branch.pattern: feat/ABC-<n>-<slug>
+  branch.protection: main and develop take pull requests only
+  commit.format: 'ABC-<n> type(scope): subject (Conventional Commits)'
+  pr.title: ABC-<n> <summary>
+  ci.checks: lint, typecheck, tests, build and a secret scan in CI on every pull request
+  dod: tests pass, docs updated, reviewed, deployed to staging
+  review.process: one approval from someone other than the author
+  release.process: release/<date> branch, tag vX.Y.Z, changelog entry
+  hooks: commit-msg checks the commit format and ticket key
+---
+<!-- written by herdr-runner-kit; record values with hrk project process set. Links, keys, patterns and short rules only: never a secret. -->
+
+# Process standard
+
+The team size is kept in the project record. ` + "`hrk project check`" + ` lists what is missing for it.
+
+| Item | What | Solo | Small | Large | Value |
+|---|---|---|---|---|---|
+| ` + "`repo.host`" + ` | where the repository and its pull requests live: github, gitlab, bitbucket or none | required | required | required | bitbucket |
+| ` + "`files.runbooks`" + ` | runbooks: deployment, rollback and incident response | - | recommended | recommended | default: handbook/runbooks or handbook/operations or docs/runbooks |
+`
+
+func TestOlderProcessFileChecksTheSame(t *testing.T) {
+	dir := newRepo(t)
+	writeFile(t, dir, ProcessPath, olderProcess)
+	for _, f := range []string{
+		"AGENTS.md", "handbook/foundation/architecture.md", "handbook/foundation/conventions.md",
+		"handbook/foundation/test-strategy.md", "handbook/foundation/workflow.md", ".bitbucket/pull_request_template.md",
+		"handbook/adr/README.md", "handbook/process/onboarding.md", "handbook/process/review.md", "handbook/process/release.md",
+		"handbook/runbooks/deployment.md",
+	} {
+		writeFile(t, dir, f, "# doc\n")
+	}
+	run(t, dir, "add", "-A")
+	run(t, dir, "commit", "-q", "-m", "docs: standard of an older kit")
+	rec := NewRecord("demo-app")
+	rec.Team, rec.Handbook = TeamSmall, HandbookVersion
+	rec.Milestones = []Milestone{{ID: ScaffoldMilestone, Status: MilestoneDone}}
+	c, err := CheckProcess(context.Background(), dir, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Err() != nil || len(c.Required()) != 0 || len(c.Pending) != 0 {
+		t.Fatalf("an older complete standard is no longer complete: %v required %v", c.Err(), gapKeys(c.Required()))
+	}
+	want := []string{"branch.base", "review.paths", "migration.approval", "release.branch-pattern", "files.changelog"}
+	if got := gapKeys(c.Recommended()); !slices.Equal(got, want) {
+		t.Errorf("recommended missing = %v, want only the new items %v", got, want)
+	}
+	if w := c.Warning(); !strings.Contains(w, "lacks 5 recommended item(s): branch.base, review.paths, migration.approval, release.branch-pattern, files.changelog") {
+		t.Errorf("warning = %q", w)
+	}
+
+	// Rendering it again keeps every value and lists the new items.
+	values, err := ParseProcess([]byte(olderProcess))
+	if err != nil || len(values) != 16 {
+		t.Fatalf("older values = %v %v", values, err)
+	}
+	data, err := RenderProcess(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := ParseProcess(data)
+	if err != nil || !maps.Equal(again, values) {
+		t.Errorf("values after a new render = %v %v", again, err)
+	}
+	for _, key := range liveKeys {
+		if !strings.Contains(string(data), "| `"+key+"` |") {
+			t.Errorf("the new table lacks %s:\n%s", key, data)
+		}
+	}
+}
+
+func TestKitWrittenFilesAreNeverMissingNorScaffolded(t *testing.T) {
+	// A path hand-edited into an older standard, which process set now
+	// refuses, is still read without error and changes nothing.
+	values := processValues(TeamLarge, nil)
+	values["files.backlog"] = "notes/backlog.md"
+	_, _, dir := teamProject(t, TeamLarge, values)
+	rec := NewRecord("demo-app")
+	rec.Team = TeamLarge
+	for _, done := range []bool{false, true} {
+		if done {
+			rec.Milestones = []Milestone{{ID: ScaffoldMilestone, Status: MilestoneDone}}
+			rec.Handbook = HandbookVersion
+		}
+		c, err := CheckProcess(context.Background(), dir, rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := append(gapKeys(c.Missing), gapKeys(c.Pending)...)
+		if slices.Contains(all, "files.backlog") || slices.Contains(all, "files.requests") || !slices.Contains(all, "files.changelog") {
+			t.Errorf("scaffold done %v: missing %v pending %v", done, gapKeys(c.Missing), gapKeys(c.Pending))
+		}
+	}
+	text := ProcessItemsText(TeamLarge)
+	if strings.Contains(text, "files.backlog") || strings.Contains(text, "files.requests") ||
+		!strings.Contains(text, "- files.changelog (recommended file): changelog: what each release changed, written for its users; usually at CHANGELOG.md or") ||
+		!strings.Contains(text, "- review.paths (recommended value)") {
+		t.Errorf("the scaffold's checklist:\n%s", text)
+	}
+}
+
+// TestProcessDocsMatchTheChecklist holds the process table of
+// docs/commands.md against the checklist: every item once, with its level
+// for each team size. The skill's reference names every live item.
+func TestProcessDocsMatchTheChecklist(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "commands.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, ok := strings.Cut(string(data), "| Item | solo | small | large |\n|---|---|---|---|\n")
+	if !ok {
+		t.Fatal("docs/commands.md has no process table")
+	}
+	table, _, _ = strings.Cut(table, "\n\n")
+	cellLevel := map[string]string{"required": must, "recommended": should, "-": ""}
+	keyRe := regexp.MustCompile("`([a-z][a-z.-]+)`")
+	seen := map[string]bool{}
+	for _, row := range strings.Split(table, "\n") {
+		cells := strings.Split(strings.Trim(row, "|"), " | ")
+		if len(cells) != 4 {
+			t.Fatalf("row %q: want 4 cells", row)
+		}
+		var levels [3]string
+		for i, cell := range cells[1:] {
+			l, ok := cellLevel[strings.TrimSpace(cell)]
+			if !ok {
+				t.Fatalf("row %q: level %q", row, cell)
+			}
+			levels[i] = l
+		}
+		for _, m := range keyRe.FindAllStringSubmatch(cells[0], -1) {
+			it, ok := ProcessItemByKey(m[1])
+			if !ok {
+				continue
+			}
+			if seen[it.Key] {
+				t.Errorf("%s is in the table twice", it.Key)
+			}
+			seen[it.Key] = true
+			if it.Levels != levels {
+				t.Errorf("%s: docs say %q, the checklist %q", it.Key, levels, it.Levels)
+			}
+		}
+	}
+	for _, it := range Checklist {
+		if !seen[it.Key] {
+			t.Errorf("docs/commands.md lacks %s", it.Key)
+		}
+	}
+	ref, err := os.ReadFile(filepath.Join("..", "..", "skill", "references", "commands.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range liveKeys {
+		if !strings.Contains(string(ref), "`"+key+"`") {
+			t.Errorf("skill/references/commands.md does not name %s", key)
+		}
 	}
 }

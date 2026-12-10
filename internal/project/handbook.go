@@ -145,9 +145,10 @@ func HandbookDocsText(stage, team string) string {
 }
 
 // handbookItem reports whether a checklist item is a file of the handbook,
-// which only warns while the project has not adopted the layout.
+// which only warns while the project has not adopted the layout. A file
+// the kit's own flows write is not one.
 func handbookItem(it ProcessItem) bool {
-	return it.Kind == KindFile && strings.HasPrefix(it.Paths[0], "handbook/")
+	return it.Kind == KindFile && !it.KitWrites && strings.HasPrefix(it.Paths[0], "handbook/")
 }
 
 // Actions of a handbook apply step.
