@@ -38,7 +38,8 @@ func newProjectCommand() *cobra.Command {
 		newProjectGateCommand("approve"), newProjectGateCommand("changes"), newProjectGateCommand("reject"),
 		newProjectDecideCommand(), newProjectCRCommand(), newProjectBacklogCommand(), newProjectDepCommand(),
 		newProjectMilestoneCommand(), newProjectGraduateCommand(),
-		newProjectCheckCommand(), newProjectProcessCommand(), newProjectTeamCommand(), newProjectHandbookCommand())
+		newProjectCheckCommand(), newProjectProcessCommand(), newProjectTeamCommand(), newProjectHandbookCommand(),
+		newProjectAdoptCommand())
 	return cmd
 }
 

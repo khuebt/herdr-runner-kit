@@ -17,6 +17,12 @@ var (
 	// secretKeyValue matches key=value or key: value where the key names a
 	// secret, such as API_KEY=..., password: ... or "token": "...".
 	secretKeyValue = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credentials?|authorization)[A-Za-z0-9_.-]*)("?\s*[:=]\s*"?)([^\s"',;]+)`)
+	// secretFlag matches a command-line flag that names a secret followed
+	// by its value after a space, such as --token abc or --api-key "x y".
+	// The name must end with the secret word, so --token-file and
+	// --max-tokens keep their values, and a value starting with - is the
+	// next flag. The = form is secretKeyValue's.
+	secretFlag = regexp.MustCompile(`(?i)(^|\s)(--?(?:[a-z0-9]+[-_])*(?:password|passwd|secret|token|api[-_]?key|apikey|access[-_]?key|private[-_]?key|credentials?|auth))(\s+)("[^"]*"|'[^']*'|[^\s"'\-][^\s"',;]*)`)
 	// secretBearer matches an HTTP authorization value.
 	secretBearer = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
 	// secretToken matches the shapes of issued tokens: known prefixes,
@@ -40,8 +46,8 @@ var (
 )
 
 // Secrets replaces values that look like secrets with Mark:
-// token-like strings, the value of key=value pairs whose key names a
-// secret, and the userinfo of URLs. It errs towards hiding: text the kit
+// token-like strings, the value of key=value pairs and of command-line
+// flags whose name names a secret, and the userinfo of URLs. It errs towards hiding: text the kit
 // relays to the main session or Telegram must never carry a secret.
 func Secrets(s string) string {
 	s = secretURLUserinfo.ReplaceAllString(s, "${1}"+Mark+"@")
@@ -52,6 +58,13 @@ func Secrets(s string) string {
 			return m
 		}
 		return sub[1] + sub[2] + Mark
+	})
+	s = secretFlag.ReplaceAllStringFunc(s, func(m string) string {
+		sub := secretFlag.FindStringSubmatch(m)
+		if sub[4] == Mark || strings.HasPrefix(strings.ToLower(sub[2]), "--no-") {
+			return m
+		}
+		return sub[1] + sub[2] + sub[3] + Mark
 	})
 	s = secretToken.ReplaceAllString(s, Mark)
 	return secretLong.ReplaceAllStringFunc(s, func(m string) string {

@@ -17,6 +17,14 @@ func TestRedactSecrets(t *testing.T) {
 		{"Authorization: Bearer abcdefgh12345678", "abcdefgh12345678"},
 		{"random 9f8e7d6c5b4a39281706f5e4d3c2b1a0ffee1234", "9f8e7d6c5b4a39281706f5e4d3c2b1a0ffee1234"},
 		{"bot 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ", "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ"},
+		{"deploy --token abc123def", "abc123def"},
+		{"run --password hunter2 --verbose", "hunter2"},
+		{"x --api-key abcdef123456", "abcdef123456"},
+		{"x --API_KEY  abcdef123456", "abcdef123456"},
+		{"login --client-secret 's3 cret'", "s3 cret"},
+		{"psql --db-password=pw1", "pw1"},
+		{"curl --auth user:pw https://example.com", "user:pw"},
+		{"-token abc123def", "abc123def"},
 	} {
 		got := Secrets(c.in)
 		if strings.Contains(got, c.secret) || !strings.Contains(got, Mark) {
@@ -30,6 +38,12 @@ func TestRedactSecrets(t *testing.T) {
 		"see https://example.com/docs/setup",
 		"internationalization-considerations-everywhere",
 		"1Password: payments sandbox",
+		"vitest run --reporter verbose",
+		"gen --tokenizer bpe --max-tokens 100",
+		"deploy --token-file ./deploy.token --secret-name prod-db",
+		"docker login --password-stdin --username ci",
+		"run --no-password --force",
+		"pnpm --filter web build",
 	} {
 		if got := Secrets(plain); got != plain {
 			t.Errorf("Secrets(%q) = %q", plain, got)
