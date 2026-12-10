@@ -126,11 +126,16 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 		Short: "Turn a registered project into a live project",
 		Long: "finish records that the project is live, with the commit at HEAD of its main checkout " +
 			"and the time, then commits the kit's rendered records (handbook/product/project.md and " +
-			"the files beside it) alone, like a gate outcome. It refuses while the process standard " +
-			"misses a required item, counting the files a new project's scaffold milestone would " +
-			"write; while a milestone is in progress or a discovery runner has not ended; and while " +
-			"the main checkout is on the base branch (branch.base in the process standard, else " +
-			"origin's HEAD), where a live project takes merged work only.",
+			"the files beside it) alone. It refuses while the process standard misses a required " +
+			"item, counting the files a new project's scaffold milestone would write as missing; " +
+			"while a milestone is in progress or a runner of a discovery stage, a change request or " +
+			"graduation has not ended; while the project's folder is gone or is not a git " +
+			"repository; and while the main checkout is busy, on a detached HEAD, or on the base " +
+			"branch (branch.base in the process standard, else origin's HEAD, else a local main or " +
+			"master), which takes merged work only. It also refuses while it cannot tell the base " +
+			"branch. A live project has no gate outcome or milestone, so run finish again to commit " +
+			"its later record changes (decisions, backlog, team, dependencies, change requests, " +
+			"handbook adoption), or the records a failed commit left out.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
@@ -149,9 +154,12 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			if d.Retried {
+			switch {
+			case d.Updated:
+				fmt.Fprintf(out, "%s is live, adopted at %s; committed %d pending record change(s)\n", p.Name, shortCommit(d.Commit), d.Pending)
+			case d.Retried:
 				fmt.Fprintf(out, "%s was live already, adopted at %s; committed the records an earlier finish left out\n", p.Name, shortCommit(d.Commit))
-			} else {
+			default:
 				fmt.Fprintf(out, "%s is live, adopted at %s\n", p.Name, shortCommit(d.Commit))
 			}
 			if len(d.Planned) > 0 {

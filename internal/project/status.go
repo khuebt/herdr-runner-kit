@@ -68,7 +68,10 @@ type Report struct {
 	// be read.
 	Process    *ProcessCheck
 	ProcessErr string
-	Now        time.Time
+	// BaseWarning is BaseWarning for a live project: why the kit does not
+	// know its base branch, "" when it does.
+	BaseWarning string
+	Now         time.Time
 }
 
 // Status builds the report of a registered project from its record (nil
@@ -177,6 +180,9 @@ func (r Report) Text() string {
 	if rec.Live() {
 		// A live project has no gates or milestones to speak of.
 		fmt.Fprintf(&b, "mode: live, adopted at %s on %s\n", shortSHA(rec.Adoption.Commit), day(rec.Adoption.At))
+		if r.BaseWarning != "" {
+			b.WriteString("warning: " + r.BaseWarning + "\n")
+		}
 	} else {
 		r.writeLifecycle(&b)
 	}
@@ -191,6 +197,10 @@ func (r Report) Text() string {
 		fmt.Fprintf(&b, "active runners: %d\n", r.Active)
 	}
 	fmt.Fprintf(&b, "records not yet committed: %d\n", rec.Pending)
+	if rec.Live() && rec.Pending > 0 {
+		// A live project has no gate outcome or milestone to commit them.
+		fmt.Fprintf(&b, "warning: a live project's record changes are %s\n", liveCommitRoute(r.Name))
+	}
 	if rec.clipped > 0 {
 		fmt.Fprintf(&b, "note: %d old decision entries will be shortened at the next commit\n", rec.clipped)
 	}

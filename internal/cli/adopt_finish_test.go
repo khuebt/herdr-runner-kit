@@ -112,4 +112,27 @@ func TestProjectAdoptFinish(t *testing.T) {
 	if rec, err := project.Load(store, "demo-app"); err != nil || len(rec.Changes) != 0 {
 		t.Errorf("a refused change request was recorded: %+v %v", rec.Changes, err)
 	}
+
+	// A record change names finish as its commit route, status warns while
+	// it is pending, and running finish again commits it.
+	route := "committed when you run hrk project adopt finish demo-app on a branch other than the base"
+	out, err = runIn("use SQLite\n", "project", "decide", "--project", "demo-app", "--stdin")
+	if err != nil || out != "recorded the decision for demo-app; "+route+"\n" {
+		t.Fatalf("decide on a live project: %q %v", out, err)
+	}
+	out, err = runIn("CSV export\n", "project", "backlog", "add", "--project", "demo-app", "--stdin")
+	if err != nil || out != "B1 added to the backlog of demo-app; "+route+"\n" {
+		t.Fatalf("backlog add on a live project: %q %v", out, err)
+	}
+	out, err = runCLI("project", "status", "demo-app")
+	if err != nil || !strings.Contains(out, "records not yet committed: 2\nwarning: a live project's record changes are "+route+"\n") {
+		t.Fatalf("status with pending changes: %q %v", out, err)
+	}
+	out, err = runCLI("project", "adopt", "finish", "demo-app")
+	if err != nil || !strings.Contains(out, "demo-app is live, adopted at "+head[:12]+"; committed 2 pending record change(s)\n") {
+		t.Fatalf("finish with a pending change: %q %v", out, err)
+	}
+	if msg := gitIn(t, dir, "log", "-1", "--format=%s"); msg != "docs(project): update records" {
+		t.Errorf("records update message %q", msg)
+	}
 }

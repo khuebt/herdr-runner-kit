@@ -179,7 +179,7 @@ func TestAdoptFinishRetriesTheRecordsCommit(t *testing.T) {
 		t.Fatalf("after the failed commit: %+v", rec)
 	}
 	d, err := adoptFinish(s)
-	if err != nil || !d.Retried || d.Snapshot == "" || d.Commit != head {
+	if err != nil || !d.Retried || d.Updated || d.Snapshot == "" || d.Commit != head {
 		t.Fatalf("retry: %+v %v", d, err)
 	}
 	if snap, err := ParseSnapshot([]byte(run(t, dir, "show", "HEAD:"+SnapshotPath))); err != nil || !snap.Live() {
@@ -275,7 +275,7 @@ func TestLiveProjectCommitPointsRefuseTheBaseBranch(t *testing.T) {
 	if _, err := Commit(ctx, s, "demo-app", "docs(project): records"); err != nil {
 		t.Fatal(err)
 	}
-	if base, err := LiveBase(ctx, dir); err != nil || base != "develop" {
+	if base, err := committedBase(ctx, dir, "demo-app"); err != nil || base != "develop" {
 		t.Fatalf("base = %q %v", base, err)
 	}
 	run(t, dir, "switch", "-q", "develop")
@@ -295,15 +295,19 @@ func TestLiveBaseRefusesABranchBaseItCannotUse(t *testing.T) {
 	run(t, dir, "switch", "-q", "-c", "work")
 	long := "release/2026-q4-customer-facing-hotfix-branch"
 	run(t, dir, "branch", long)
+	run(t, dir, "update-ref", "refs/remotes/origin/develop", "HEAD")
 	for _, c := range []struct{ value, want string }{
-		{"refs/heads/main", "not a local branch name"},
-		{"origin/main", "not a local branch name"},
-		{"remotes/origin/main", "not a local branch name"},
-		{"`main`", "not a local branch name"},
-		{"main develop", "not a local branch name"},
-		{"main..x", "not a local branch name"},
+		{"refs/heads/main", "without a remote or refs/ prefix"},
+		{"origin/main", "without a remote or refs/ prefix"},
+		{"remotes/origin/main", "without a remote or refs/ prefix"},
+		{"main develop", "want one branch name"},
+		{"main..x", "want one branch name"},
+		{"main.lock", "want one branch name"},
+		{"`main`", "names `main`, which is not a local branch"},
 		{"upstream/main", "names upstream/main, which is not a local branch"},
-		{"develop", "names develop, which is not a local branch"},
+		{"nosuch", "names nosuch, which is not a local branch"},
+		// A branch on origin alone gets the command that makes it local.
+		{"develop", "on origin but not a local branch of " + dir + "; create it: git -C " + dir + " branch develop origin/develop, then retry"},
 	} {
 		values := processValues(TeamSolo, nil)
 		values[baseBranchKey] = c.value
@@ -315,8 +319,14 @@ func TestLiveBaseRefusesABranchBaseItCannotUse(t *testing.T) {
 			t.Errorf("process set recorded branch.base %q", c.value)
 		}
 	}
-	// A long name of a branch that exists is the base, read in full.
+	// Any name git accepts for a branch that exists is the base, read in
+	// full, by the same rule process set checks.
+	run(t, dir, "branch", "hotfix+1")
 	values := processValues(TeamSolo, nil)
+	values[baseBranchKey] = "hotfix+1"
+	if err := checkLiveBaseWith(ctx, dir, load(t, s), values); err != nil {
+		t.Errorf("branch.base hotfix+1, off the base branch: %v", err)
+	}
 	values[baseBranchKey] = "  " + long + " "
 	run(t, dir, "switch", "-q", long)
 	if err := checkLiveBaseWith(ctx, dir, load(t, s), values); err == nil || !strings.Contains(err.Error(), "on the base branch "+long+",") {
@@ -324,21 +334,56 @@ func TestLiveBaseRefusesABranchBaseItCannotUse(t *testing.T) {
 	}
 }
 
-func TestLiveProjectWithoutBaseCommits(t *testing.T) {
+func TestLiveProjectWithoutBaseFallsBackOrRefuses(t *testing.T) {
 	s, dir := liveProject(t)
 	ctx := context.Background()
 	run(t, dir, "switch", "-q", "-c", "chore/no-base")
 	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{baseBranchKey: ""}); err != nil {
 		t.Fatal(err)
 	}
+	// With no branch.base and no origin/HEAD, as after git init, remote
+	// add and push, the base is the local main, as DefaultBranch finds it.
 	run(t, dir, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
-	if base, err := LiveBase(ctx, dir); err != nil || base != "" {
+	if base, err := committedBase(ctx, dir, "demo-app"); err != nil || base != "main" {
 		t.Fatalf("base = %q %v", base, err)
+	}
+	if w := BaseWarning(ctx, dir, load(t, s)); w != "" {
+		t.Errorf("warning with a base found: %q", w)
 	}
 	run(t, dir, "switch", "-q", "main")
 	run(t, dir, "merge", "-q", "--ff-only", "chore/no-base")
-	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{"hooks": "none"}); err != nil {
-		t.Errorf("a repository with no known base branch: %v", err)
+	_, err := SetProcess(ctx, s, "demo-app", map[string]string{"hooks": "none"})
+	if err == nil || !strings.Contains(err.Error(), "on the base branch main") {
+		t.Errorf("process set on main found by the fallback: %v", err)
+	}
+
+	// With neither main nor master the base is unknown: every commit point
+	// refuses, status warns, and recording branch.base puts it right.
+	run(t, dir, "branch", "-m", "main", "trunk")
+	run(t, dir, "switch", "-q", "-c", "chore/base")
+	want := "no branch.base is recorded, origin's HEAD names no branch and " + dir + " has no local main or master; record the right one on a branch other than the base: hrk project process set --project demo-app branch.base=<branch>"
+	before := run(t, dir, "rev-parse", "HEAD")
+	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{"hooks": "none"}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("process set with no known base: %v", err)
+	}
+	addDecision(t, s, "use SQLite")
+	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("records commit with no known base: %v", err)
+	}
+	if after := run(t, dir, "rev-parse", "HEAD"); after != before {
+		t.Fatalf("a commit landed with no known base: %s", run(t, dir, "log", "-3", "--oneline"))
+	}
+	if w := BaseWarning(ctx, dir, load(t, s)); !strings.Contains(w, "every commit point refuses: "+want) {
+		t.Errorf("warning: %q", w)
+	}
+	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{baseBranchKey: "trunk"}); err != nil {
+		t.Fatalf("record branch.base: %v", err)
+	}
+	if d, err := adoptFinish(s); err != nil || !d.Updated || d.Pending != 1 || d.Snapshot == "" {
+		t.Fatalf("records commit once branch.base is recorded: %+v %v", d, err)
+	}
+	if msg := run(t, dir, "log", "-1", "--format=%s"); msg != "docs(project): update records" {
+		t.Errorf("records update message %q", msg)
 	}
 }
 

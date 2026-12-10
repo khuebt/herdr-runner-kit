@@ -317,4 +317,19 @@ func TestStatusOfALiveProject(t *testing.T) {
 		"wait for the 1 runner(s) at work")
 	check("waiting", Status(&rec, reg, []*task.Task{{ID: "t3", Project: "demo-app", Status: task.NeedsHuman, Question: "Ship it?"}}, time.Now()),
 		`answer t3: hrk answer t3 "<answer>"`)
+
+	// Pending record changes and an unknown base branch each get a warning
+	// that names the way out.
+	rec.Pending = 2
+	r = Status(&rec, reg, nil, time.Now())
+	r.BaseWarning = "the kit does not know the base branch of demo-app, so every commit point refuses: no branch.base is recorded"
+	text := r.Text()
+	for _, want := range []string{
+		"records not yet committed: 2\nwarning: a live project's record changes are committed when you run hrk project adopt finish demo-app on a branch other than the base\n",
+		"mode: live, adopted at c920f4b0d2a0 on 2026-12-11\nwarning: the kit does not know the base branch of demo-app, so every commit point refuses: no branch.base is recorded\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("status lacks %q:\n%s", want, text)
+		}
+	}
 }

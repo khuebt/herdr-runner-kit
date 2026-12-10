@@ -285,6 +285,7 @@ func projectReport(ctx context.Context, s *state.Store, p state.Project) (projec
 			r.Drift = project.GateDrift(ctx, p.Path, *rec)
 		}
 		if _, err := os.Stat(p.Path); err == nil {
+			r.BaseWarning = project.BaseWarning(ctx, p.Path, *rec)
 			c, err := project.CheckProcess(ctx, p.Path, *rec)
 			if err != nil {
 				r.ProcessErr = err.Error()
@@ -729,7 +730,7 @@ func newProjectShareCommand() *cobra.Command {
 		Long: "share records your choice in the project's record and decision log. Runners " +
 			"never share outside the machine unless you switched that share on here: " +
 			"environment variables, notes and files cannot switch it on. The record is " +
-			"committed with the next gate outcome.",
+			"committed with the next gate outcome; on a live project, when hrk project adopt finish runs again.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
@@ -996,7 +997,8 @@ func newProjectDecideCommand() *cobra.Command {
 		Use:   "decide --stdin",
 		Short: "Keep a decision of yours in the project's decision log",
 		Long: "decide reads one decision from stdin and keeps it in the kit's record of the " +
-			"project. It reaches decisions.md with the next gate outcome or milestone commit.",
+			"project. It reaches decisions.md with the next gate outcome or milestone commit; on a " +
+			"live project, when hrk project adopt finish runs again.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
@@ -1024,7 +1026,7 @@ func newProjectDecideCommand() *cobra.Command {
 			if err := project.AddDecision(store, p.Name, text, time.Now()); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "recorded the decision for %s; it is committed with the next gate outcome\n", p.Name)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "recorded the decision for %s; %s\n", p.Name, project.RecordsCommitRoute(store, p.Name))
 			return err
 		},
 	}
@@ -1081,7 +1083,8 @@ func newProjectCRDecideCommand() *cobra.Command {
 			"needs --blocking while a milestone is in progress. A scope change decided now or next " +
 			"after the pack was approved needs a new pack approval before the next milestone " +
 			"starts; the running milestone and graduation go on. Nothing is committed: the record " +
-			"reaches the repository with the next gate outcome or milestone.",
+			"reaches the repository with the next gate outcome or milestone; on a live project, " +
+			"when hrk project adopt finish runs again.",
 		Example: `  hrk project cr decide 3 next
   hrk project cr decide CR-4 now --blocking --note "the launch needs it"`,
 		Args:      cobra.ExactArgs(2),
@@ -1112,7 +1115,7 @@ func newProjectCRDecideCommand() *cobra.Command {
 			if c.Milestone != "" {
 				fmt.Fprintf(out, " for %s", c.Milestone)
 			}
-			fmt.Fprintln(out, "; committed with the next gate outcome or milestone")
+			fmt.Fprintln(out, "; "+project.RecordsCommitRoute(store, p.Name))
 			if d.Backlog != "" {
 				fmt.Fprintf(out, "backlog: kept as %s\n", d.Backlog)
 			}
@@ -1149,7 +1152,8 @@ func newProjectBacklogCommand() *cobra.Command {
 		Use:   "add --stdin",
 		Short: "Add an idea to the project's backlog",
 		Long: "backlog add keeps the idea read from stdin as the next backlog item. No runner " +
-			"starts and nothing is committed: backlog.md is written with the next gate outcome or milestone.",
+			"starts and nothing is committed: backlog.md is written with the next gate outcome or milestone; " +
+			"on a live project, when hrk project adopt finish runs again.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
@@ -1170,7 +1174,7 @@ func newProjectBacklogCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s added to the backlog of %s; committed with the next gate outcome or milestone\n", it.ID, p.Name)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s added to the backlog of %s; %s\n", it.ID, p.Name, project.RecordsCommitRoute(store, p.Name))
 			return err
 		},
 	}
@@ -1201,7 +1205,8 @@ func newProjectDepAddCommand() *cobra.Command {
 		Short: "Record a dependency",
 		Long: "dep add records the dependency as needed. --secret-location names where a secret " +
 			"is kept, such as \"1Password: payments sandbox\"; a value that looks like a secret is " +
-			"refused. Nothing is committed until the next gate outcome or milestone.",
+			"refused. Nothing is committed until the next gate outcome or milestone; on a live " +
+			"project, until hrk project adopt finish runs again.",
 		Example: `  hrk project dep add "Payment sandbox keys" --owner vendor --milestone M2 --secret-location "1Password: payments sandbox"`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1256,7 +1261,7 @@ func newProjectDepSetCommand() *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "%s %s of %s is %s; committed with the next gate outcome or milestone\n", d.ID, d.Name, p.Name, d.Status)
+			fmt.Fprintf(out, "%s %s of %s is %s; %s\n", d.ID, d.Name, p.Name, d.Status, project.RecordsCommitRoute(store, p.Name))
 			if d.Status != project.DependencyReady {
 				return nil
 			}

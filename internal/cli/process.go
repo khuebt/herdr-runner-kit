@@ -121,7 +121,8 @@ func newProjectTeamCommand() *cobra.Command {
 		Use:   "team <solo|small|large>",
 		Short: "Set the team size the process checklist scales with",
 		Long: "team records the " + project.TeamHelp + ". The process checklist hrk project check " +
-			"shows follows it. Nothing is committed until the next gate outcome or milestone.",
+			"shows follows it. Nothing is committed until the next gate outcome or milestone; on a " +
+			"live project, until hrk project adopt finish runs again.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
@@ -135,7 +136,7 @@ func newProjectTeamCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s has team size %s; committed with the next gate outcome or milestone\n", p.Name, rec.Team)
+			fmt.Fprintf(cmd.OutOrStdout(), "%s has team size %s; %s\n", p.Name, rec.Team, project.RecordsCommitRoute(store, p.Name))
 			c, err := project.CheckProcess(cmd.Context(), p.Path, rec)
 			if err != nil {
 				return fmt.Errorf("read the process standard: %w", err)
@@ -242,7 +243,7 @@ func newProjectHandbookApplyCommand() *cobra.Command {
 					fmt.Fprintln(out, "no file to change")
 				}
 				if a.Adopt {
-					fmt.Fprintf(out, "%s adopted the handbook layout; committed with the next gate outcome or milestone\n", p.Name)
+					fmt.Fprintf(out, "%s adopted the handbook layout; %s\n", p.Name, project.RecordsCommitRoute(store, p.Name))
 				}
 				printProcess(out, a.Check)
 			}

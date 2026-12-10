@@ -39,12 +39,13 @@ func spawnHint(name string) string {
 // refuseLive refuses what, a step of the lifecycle of a project discovered
 // from a brief, on a live project. A live project runs no gate outcome,
 // milestone or graduation in this version: large work goes to initiatives
-// in a later release.
+// in a later release. Planned milestones of a project adopted while they
+// were planned stay in the record, unrun.
 func refuseLive(rec Record, what string) error {
 	if !rec.Live() {
 		return nil
 	}
-	return fmt.Errorf("%s is a live project: %s does not apply to it, since a live project has no spec, pack, milestones or graduation; large work on live projects arrives in a later release; until then spawn the work directly, naming its ticket: %s",
+	return fmt.Errorf("%s is a live project: %s does not apply to it, since a live project has no spec or pack, runs no milestone (planned ones stay in the record, unrun) and does not graduate; large work on live projects arrives in a later release; until then spawn the work directly, naming its ticket: %s",
 		rec.Name, what, spawnHint(rec.Name))
 }
 
@@ -63,67 +64,68 @@ func liveStageError(rec Record, s Stage) error {
 		rec.Name, s.Name, spawnHint(rec.Name))
 }
 
-// validBaseBranch reports whether v is a local branch name git accepts,
-// without a remote or refs/ prefix, made of letters, digits and . _ / -.
-func validBaseBranch(v string) bool {
-	if v == "" || v == "@" || v == "HEAD" || strings.HasPrefix(v, "-") || strings.HasSuffix(v, ".") ||
-		strings.Contains(v, "..") || strings.Contains(v, "@{") ||
-		strings.HasPrefix(v, "refs/") || strings.HasPrefix(v, "origin/") || strings.HasPrefix(v, "remotes/") {
-		return false
-	}
-	if strings.ContainsFunc(v, func(r rune) bool {
-		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("._/-", r)
-	}) {
-		return false
-	}
-	for part := range strings.SplitSeq(v, "/") {
-		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
-			return false
-		}
-	}
-	return true
-}
-
-// LiveBase returns the branch a live project's merged work lands on: the
-// process value branch.base of the standard committed at HEAD of root
-// when it records one, else the branch origin's HEAD names, else "" when
-// neither says.
-func LiveBase(ctx context.Context, root string) (string, error) {
-	values, err := CommittedProcess(ctx, root)
-	if err != nil {
-		return "", fmt.Errorf("read %s for %s: %w", ProcessPath, baseBranchKey, err)
-	}
-	return liveBase(ctx, root, values)
-}
-
-// liveBase is LiveBase from the process values given. A branch.base that
-// is not a local branch name, or names no local branch, is an error: the
-// base is then unknown, and the caller refuses rather than commit
-// unprotected.
-func liveBase(ctx context.Context, root string, values map[string]string) (string, error) {
+// liveBase returns the branch a live project's merged work lands on: the
+// process value branch.base when it records one, else the branch origin's
+// HEAD names, else a local main or master, as DefaultBranch finds it. A
+// base it cannot tell, or a branch.base that is not a branch name or names
+// no local branch, is an error that says how to put it right: the caller
+// refuses rather than commit unprotected.
+func liveBase(ctx context.Context, root, name string, values map[string]string) (string, error) {
+	record := fmt.Sprintf("record the right one on a branch other than the base: hrk project process set --project %s %s=<branch>", name, baseBranchKey)
 	if b := strings.TrimSpace(values[baseBranchKey]); b != "" {
-		if !validBaseBranch(b) {
-			return "", fmt.Errorf("%s is not a local branch name, such as main (no origin/, remotes/ or refs/ prefix, no spaces or quotes)", baseBranchKey)
+		if err := CheckBranchName(b); err != nil {
+			return "", fmt.Errorf("%s %w; %s", baseBranchKey, err, record)
 		}
-		if _, err := git(ctx, root, "rev-parse", "--verify", "--quiet", "refs/heads/"+b); err != nil {
-			return "", fmt.Errorf("%s names %s, which is not a local branch of %s", baseBranchKey, b, root)
+		if localBranch(ctx, root, b) {
+			return b, nil
 		}
-		return b, nil
+		if _, err := git(ctx, root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+b); err == nil {
+			return "", fmt.Errorf("%s names %s, which is on origin but not a local branch of %s; create it: git -C %s branch %s %s, then retry, or %s",
+				baseBranchKey, b, root, shellCommand([]string{root}), shellCommand([]string{b}), shellCommand([]string{"origin/" + b}), record)
+		}
+		return "", fmt.Errorf("%s names %s, which is not a local branch of %s; %s", baseBranchKey, b, root, record)
 	}
 	if ref, err := git(ctx, root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
 		if b, ok := strings.CutPrefix(ref, "origin/"); ok && b != "" {
 			return b, nil
 		}
 	}
-	return "", nil
+	for _, b := range []string{"main", "master"} {
+		if localBranch(ctx, root, b) {
+			return b, nil
+		}
+	}
+	return "", fmt.Errorf("no %s is recorded, origin's HEAD names no branch and %s has no local main or master; %s", baseBranchKey, root, record)
+}
+
+// committedBase is liveBase from the process standard committed at HEAD
+// of root.
+func committedBase(ctx context.Context, root, name string) (string, error) {
+	values, err := CommittedProcess(ctx, root)
+	if err != nil {
+		return "", fmt.Errorf("the kit cannot read %s for %s: %w", ProcessPath, baseBranchKey, err)
+	}
+	return liveBase(ctx, root, name, values)
+}
+
+// BaseWarning says why the kit does not know the base branch of live
+// project rec in root, so every commit point refuses; "" when it knows it
+// or the project is not live.
+func BaseWarning(ctx context.Context, root string, rec Record) string {
+	if !rec.Live() {
+		return ""
+	}
+	if _, err := committedBase(ctx, root, rec.Name); err != nil {
+		return fmt.Sprintf("the kit does not know the base branch of %s, so every commit point refuses: %v", rec.Name, err)
+	}
+	return ""
 }
 
 // checkLiveBase refuses a commit into the main checkout of a live project
 // while it is on the base branch, which takes merged work only, or on a
 // detached HEAD, where the commit would land on no branch, and says how to
-// create a branch for the commit. It also refuses while the base branch
-// cannot be told from branch.base. A project that is not live, and a
-// repository with neither branch.base nor origin/HEAD, pass.
+// create a branch for the commit. It also refuses while the kit cannot
+// tell the base branch. A project that is not live passes.
 func checkLiveBase(ctx context.Context, root string, rec Record) error {
 	if !rec.Live() {
 		return nil
@@ -151,16 +153,29 @@ func checkLiveBaseWith(ctx context.Context, root string, rec Record, values map[
 		return fmt.Errorf("%s is a live project and its main checkout %s is on a detached HEAD, where a commit lands on no branch; create a branch for this commit first: %s, then retry",
 			rec.Name, root, branchCmd)
 	}
-	base, err := liveBase(ctx, root, values)
+	base, err := liveBase(ctx, root, rec.Name, values)
 	if err != nil {
-		return fmt.Errorf("%s is a live project and the kit does not know the base branch it must not commit to: %w; record the right one on a branch other than the base: hrk project process set --project %s %s=<branch>",
-			rec.Name, err, rec.Name, baseBranchKey)
+		return fmt.Errorf("%s is a live project and the kit does not know the base branch it must not commit to: %w", rec.Name, err)
 	}
-	if base == "" || head != base {
+	if head != base {
 		return nil
 	}
 	return fmt.Errorf("%s is a live project and its main checkout %s is on the base branch %s, which takes merged work only; create a branch for this commit first: %s, then retry",
 		rec.Name, root, base, branchCmd)
+}
+
+// RecordsCommitRoute says when a change to the record of project name
+// reaches its repository: with the next gate outcome or milestone, or, for
+// a live project, which has neither, when adopt finish runs again.
+func RecordsCommitRoute(s *state.Store, name string) string {
+	if rec, err := Load(s, name); err == nil && rec.Live() {
+		return liveCommitRoute(name)
+	}
+	return "committed with the next gate outcome or milestone"
+}
+
+func liveCommitRoute(name string) string {
+	return fmt.Sprintf("committed when you run hrk project adopt finish %s on a branch other than the base", name)
 }
 
 // AdoptFinished is what AdoptFinish recorded.
@@ -171,8 +186,11 @@ type AdoptFinished struct {
 	Commit, Snapshot string
 	At               time.Time
 	// Retried is set when the project was live already and finish only
-	// committed the records an earlier finish left uncommitted.
-	Retried bool
+	// committed its records. Updated is also set when the snapshot at HEAD
+	// was live already, so that commit took in later record changes, the
+	// Pending ones, rather than an adoption a failed commit left out.
+	Retried, Updated bool
+	Pending          int
 	// Planned lists the milestones still planned: they stay in the record
 	// and are not run.
 	Planned []string
@@ -188,7 +206,8 @@ type AdoptFinished struct {
 // milestones stay in the record and are not run.
 //
 // When the project is live already but its records are not committed,
-// such as after a failed commit, finish runs only the records commit.
+// after a failed commit or a later record change, finish runs only the
+// records commit.
 func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time) (AdoptFinished, error) {
 	p, err := s.ProjectByName(name)
 	if err != nil {
@@ -266,9 +285,11 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	return done, nil
 }
 
-// recommitAdoption commits the records of live project rec again when the
-// last commit left them out: changes are pending, or the snapshot at HEAD
-// is not live. Else the adoption is done and finish refuses.
+// recommitAdoption commits the records of live project rec when the last
+// commit left them out: the snapshot at HEAD is not live, such as after a
+// failed adoption commit, or record changes made since are pending. This
+// run is a live project's records commit point, since it has no gate
+// outcome or milestone. With nothing to commit finish refuses.
 func recommitAdoption(ctx context.Context, s *state.Store, p state.Project, rec Record) (AdoptFinished, error) {
 	snap, ok, err := committedSnapshot(ctx, p.Path)
 	if err != nil {
@@ -277,14 +298,21 @@ func recommitAdoption(ctx context.Context, s *state.Store, p state.Project, rec 
 	if rec.Pending == 0 && ok && snap.Live() {
 		return AdoptFinished{}, fmt.Errorf("%s is already a live project, adopted at %s on %s", p.Name, shortSHA(rec.Adoption.Commit), day(rec.Adoption.At))
 	}
-	done := AdoptFinished{Commit: rec.Adoption.Commit, At: rec.Adoption.At, Retried: true, Planned: plannedMilestones(rec)}
+	done := AdoptFinished{
+		Commit: rec.Adoption.Commit, At: rec.Adoption.At, Retried: true, Updated: ok && snap.Live(),
+		Pending: rec.Pending, Planned: plannedMilestones(rec),
+	}
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return done, err
 	}
 	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
 		return done, err
 	}
-	done.Snapshot, err = Commit(ctx, s, p.Name, ticketMessage(ctx, p.Path, "", "docs(project): adopt as a live project"))
+	msg := "docs(project): adopt as a live project"
+	if done.Updated {
+		msg = "docs(project): update records"
+	}
+	done.Snapshot, err = Commit(ctx, s, p.Name, ticketMessage(ctx, p.Path, "", msg))
 	return done, err
 }
 

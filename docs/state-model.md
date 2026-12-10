@@ -26,7 +26,7 @@ This page is for contributors. It lists every piece of lifecycle state the kit p
 | Change request, backlog item, dependency | `record.changes[]`, `backlog[]`, `dependencies[]` | change `open`, `now`, `next`, `backlog`, `rejected`; backlog `open`, `planned` | `DecideChange` |
 | Merged tip | `worktree.mergedTip` and `olderMergedTips` on the task, and the refs `refs/hrk/merged/<id>[-<sha>]` | | `Worktree.AddMergedTip` |
 | Process standard | `handbook/foundation/process.md` in the project repository, written and committed alone by `process set` under the project's `checkout` lock, read at HEAD | `values` in its front matter | `ParseProcess`, `CheckProcess`, `RequireProcess` (spec approval, M0 start, `adopt finish`) |
-| Rendered snapshot | `handbook/product/{project.md,decisions.md,backlog.md,roadmap.md}`, committed only at commit points, and on a live project never while the main checkout is on its base branch or a detached HEAD, nor while `branch.base` is unusable (`checkLiveBase`) | | only `project.md` is read back, by `Register` |
+| Rendered snapshot | `handbook/product/{project.md,decisions.md,backlog.md,roadmap.md}`, committed only at commit points, and on a live project never while the main checkout is on its base branch or a detached HEAD, nor while the base branch is unknown or `branch.base` is unusable (`checkLiveBase`); a live project's records are committed by `adopt finish` alone | | only `project.md` is read back, by `Register` |
 
 ## Task transitions
 
@@ -103,8 +103,8 @@ A launcher that waits on a startup dialog the user must answer looks at the task
 | Milestone | done → in-progress | `ReopenMilestone` | `checkReopen`, tag not on origin | `milestone reopen` |
 | Milestone | done → in-progress | `undoDone`, which restores each milestone still as `done` wrote it and keeps one another command changed since | none | `milestone done` when the records commit fails |
 | Done milestone features | duplicates dropped | `healMoved` on every `Load` | none | any command |
-| Project mode | none → live | `AdoptFinish` | registered, not live or graduated, process standard misses no required item as a live project reads it, no milestone in progress, no runner of a stage a live project refuses is live, checkout not busy, not on the base branch and not detached; planned milestones stay as they are | `adopt finish` |
-| Live project | records committed again | `recommitAdoption` | live, with changes pending or a committed snapshot that is not live | `adopt finish` |
+| Project mode | none → live | `AdoptFinish` | registered, not live or graduated, process standard misses no required item as a live project reads it, no milestone in progress, no runner of a stage a live project refuses is live, checkout not busy, base branch known, not on it and not detached; planned milestones stay as they are | `adopt finish` |
+| Live project | records committed again, its only records commit point (`docs(project): update records` for pending changes, the adoption message when the committed snapshot is not live yet) | `recommitAdoption` | live, with changes pending or a committed snapshot that is not live; checkout not busy, base branch known, not on it and not detached | `adopt finish` |
 | Gate | open → approved, changes-requested, rejected | `Decide` | `checkNew`, `checkOrder` | `approve`, `changes`, `reject` |
 | Change request | open → now, next, backlog, rejected | `DecideChange` | once only | `cr decide` |
 | Backlog item | open → planned | `ApplyBacklogMoves` | | `milestone chain` |
