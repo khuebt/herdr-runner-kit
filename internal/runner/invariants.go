@@ -662,16 +662,16 @@ func doneMilestoneHasNoLiveRunner(c *check) []Violation {
 	return out
 }
 
-// liveHasNoDiscoveryRunner: no task at a discovery stage of a live project
-// has not ended.
+// liveHasNoDiscoveryRunner: no task of a live project at a stage project
+// run refuses on it (discovery, change, graduate) has not ended.
 func liveHasNoDiscoveryRunner(c *check) []Violation {
 	var out []Violation
 	for _, t := range c.Tasks {
-		if t.Status.Terminal() || !project.IsDiscoveryStage(t.Stage) {
+		if t.Status.Terminal() || !project.LiveRefusedStage(t.Stage) {
 			continue
 		}
 		if rec, ok := c.Projects[t.Project]; ok && rec.Live() {
-			out = append(out, taskViolation(t, "%s at discovery stage %s, but the project is live", t.Status, t.Stage))
+			out = append(out, taskViolation(t, "%s at stage %s, but the project is live", t.Status, t.Stage))
 		}
 	}
 	return out

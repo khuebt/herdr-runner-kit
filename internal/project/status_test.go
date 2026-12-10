@@ -280,7 +280,10 @@ func TestStatusOfALiveProject(t *testing.T) {
 	rec := NewRecord("demo-app")
 	rec.Team = TeamSmall
 	rec.Mode, rec.Adoption = ModeLive, &Adoption{Commit: "c920f4b0d2a0b0f6f2f4c7e1", At: time.Date(2026, 12, 11, 4, 48, 0, 0, time.UTC)}
-	notLive := []string{"intake", "spec", "pack", "milestone", "M0", "stage:", "gates:"}
+	// Left from before the adoption: none of it shows.
+	rec.Reapproval = Reapproval{Needed: true, Reason: "CR-1"}
+	rec.Milestones = []Milestone{{ID: "M1", Title: "Lists", Status: MilestonePlanned}}
+	notLive := []string{"intake", "spec", "pack", "milestone", "M0", "M1", "stage:", "gates:", "re-approval", "warning:"}
 	check := func(name string, r Report, want string) {
 		t.Helper()
 		next := r.Next()
@@ -302,6 +305,7 @@ func TestStatusOfALiveProject(t *testing.T) {
 		t.Errorf("stage of a live project = %q", r.Stage)
 	}
 	r := Status(&rec, reg, nil, time.Now())
+	r.Drift = []string{"spec v1 changed since its approval"}
 	check("idle", r, "no request is open; take the next one as its own runner, naming its ticket and branch: hrk spawn --project demo-app --stdin (hrk project request arrives in a later release)")
 	r.Process = &ProcessCheck{Project: "demo-app", Team: TeamSmall, Missing: []ProcessGap{{Item: mustItem(t, "files.agents"), Level: LevelRequired, Paths: []string{"AGENTS.md"}}}}
 	check("process missing", r, "the process standard misses 1 required item(s) (files.agents)")

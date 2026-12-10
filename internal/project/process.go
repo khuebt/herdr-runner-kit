@@ -756,9 +756,6 @@ func SetProcess(ctx context.Context, s *state.Store, name string, values map[str
 	if err != nil {
 		return ProcessSet{}, err
 	}
-	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
-		return ProcessSet{}, err
-	}
 	full := filepath.Join(p.Path, ProcessPath)
 	current, err := CommittedProcess(ctx, p.Path)
 	if err != nil {
@@ -770,6 +767,11 @@ func SetProcess(ctx context.Context, s *state.Store, name string, values map[str
 		} else {
 			current[k] = v
 		}
+	}
+	// The base branch the commit must avoid is the one being recorded,
+	// so a wrong branch.base can be put right.
+	if err := checkLiveBaseWith(ctx, p.Path, rec, current); err != nil {
+		return ProcessSet{}, err
 	}
 	data, err := RenderProcess(current)
 	if err != nil {

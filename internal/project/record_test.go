@@ -72,16 +72,11 @@ func TestRecordSnapshotRoundTrip(t *testing.T) {
 	}
 }
 
-// liveRecord is fullRecord adopted as a live project, with a decided
-// and an undecided gap.
+// liveRecord is fullRecord adopted as a live project.
 func liveRecord() Record {
 	rec := fullRecord()
-	at := time.Date(2026, 12, 11, 4, 48, 0, 0, time.UTC)
 	rec.Mode = ModeLive
-	rec.Adoption = &Adoption{Commit: "c920f4b0d2a0b0f6f2f4c7e1a9d3b5c7e9f1a2b3", At: at, Gaps: []AdoptionGap{
-		{ID: "A1", Area: "release", Title: "release unit", Human: true, Recommended: GapKeep, Choice: GapKeep, Value: "pull request into master, then deploy", At: at},
-		{ID: "A5", Area: "changelog", Recommended: GapStandardize},
-	}}
+	rec.Adoption = &Adoption{Commit: "c920f4b0d2a0b0f6f2f4c7e1a9d3b5c7e9f1a2b3", At: time.Date(2026, 12, 11, 4, 48, 0, 0, time.UTC)}
 	return rec
 }
 
@@ -91,7 +86,7 @@ func TestRecordLiveSnapshotRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"manifestVersion: 5\n", "mode: live\n", "adoption:\n", "commit: c920f4b0d2a0", "choice: keep\n"} {
+	for _, want := range []string{"manifestVersion: 5\n", "mode: live\n", "adoption:\n", "commit: c920f4b0d2a0"} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("snapshot lacks %q:\n%s", want, data)
 		}
@@ -137,11 +132,11 @@ func TestRecordReadsVersion4And5(t *testing.T) {
 		t.Fatalf("version 4 record after an update: %+v", got)
 	}
 	live := `{"manifestVersion": 5, "name": "demo-app", "type": "cli", "track": "standard", "tagFormat": "v0.{N}.0", "parallelWarning": 3,` +
-		` "mode": "live", "adoption": {"commit": "abc123", "at": "2026-12-11T04:48:00Z", "gaps": [{"id": "A1", "choice": "skip"}]}}`
+		` "mode": "live", "adoption": {"commit": "abc123", "at": "2026-12-11T04:48:00Z"}}`
 	if err := os.WriteFile(file, []byte(live), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := load(t, s); !got.Live() || got.Adoption.Gaps[0].Choice != GapSkip {
+	if got := load(t, s); !got.Live() || got.Adoption.Commit != "abc123" {
 		t.Fatalf("version 5 live record: %+v", got)
 	}
 }
@@ -156,22 +151,13 @@ func TestRecordValidatesLiveMode(t *testing.T) {
 		{"live without adoption", func(r *Record) { r.Adoption = nil }, "commit and time of its adoption"},
 		{"live without commit", func(r *Record) { r.Adoption.Commit = "" }, "commit and time of its adoption"},
 		{"live without time", func(r *Record) { r.Adoption.At = time.Time{} }, "commit and time of its adoption"},
-		{"gap without id", func(r *Record) { r.Adoption.Gaps[1].ID = "" }, "empty or repeated"},
-		{"repeated gap", func(r *Record) { r.Adoption.Gaps[1].ID = "A1" }, "empty or repeated"},
-		{"unknown choice", func(r *Record) { r.Adoption.Gaps[0].Choice = "maybe" }, `choice "maybe"`},
-		{"unknown recommendation", func(r *Record) { r.Adoption.Gaps[1].Recommended = "later" }, `choice "later"`},
+		{"adoption without the live mode", func(r *Record) { r.Mode = "" }, "records no adoption"},
 	} {
 		rec := liveRecord()
 		c.mutate(&rec)
 		if err := rec.Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
 		}
-	}
-	// Gaps may be recorded before the adoption finishes.
-	rec := fullRecord()
-	rec.Adoption = &Adoption{Gaps: []AdoptionGap{{ID: "A1", Human: true}}}
-	if err := rec.Validate(); err != nil {
-		t.Errorf("adoption under way: %v", err)
 	}
 }
 

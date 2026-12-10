@@ -137,6 +137,7 @@ type recWorld struct {
 	packs  int // pack versions committed so far
 	notes  int // releases made so far
 	extra  int // milestones and features the roadmaps added so far
+	adopts int // adoptions tried so far
 	prev   *runner.Snapshot
 }
 
@@ -435,9 +436,11 @@ func (w *recWorld) register() string {
 }
 
 // adopt commits the files of the process checklist once, then finishes
-// the adoption as a live project. It is refused while a milestone is in
-// progress or once the project is live; else the record and the committed
-// snapshot must both be live at the commit it was adopted at.
+// the adoption as a live project on a branch, as a live project's commits
+// never land on its base branch, and merges that branch into main. It is
+// refused while a milestone is in progress, and once the project is live
+// with its records committed; else the record and the committed snapshot
+// must both be live at the commit of the first adoption.
 func (w *recWorld) adopt() string {
 	if _, err := os.Stat(filepath.Join(w.p.Path, "AGENTS.md")); err != nil {
 		files := map[string]string{}
@@ -453,20 +456,32 @@ func (w *recWorld) adopt() string {
 		w.commit(files, "docs: checklist files")
 	}
 	was := w.record()
+	w.adopts++
+	branch := fmt.Sprintf("chore/adopt-%d", w.adopts)
+	w.git("switch", "-q", "-c", branch)
 	head := w.git("rev-parse", "HEAD")
 	_, err := project.AdoptFinish(w.ctx, w.s, "demo-app", w.now)
 	desc := fmt.Sprintf("adopt finish: %v", err)
 	rec := w.record()
+	var snap project.Record
+	var perr error
+	if err == nil {
+		snap, perr = project.ParseSnapshot([]byte(w.git("show", "HEAD:"+project.SnapshotPath)))
+	}
+	w.git("switch", "-q", "main")
+	w.git("merge", "-q", "--ff-only", branch)
+	want := head
+	if was.Live() {
+		want = was.Adoption.Commit
+	}
 	switch {
 	case err != nil && rec.Live() != was.Live():
 		return desc + "\nLOST: a refused adoption changed the mode"
 	case err != nil:
 		return desc
-	case !rec.Live() || rec.Adoption.Commit != head || rec.Pending != 0:
+	case !rec.Live() || rec.Adoption.Commit != want || rec.Pending != 0:
 		return desc + fmt.Sprintf("\nLOST: the record after the adoption: %+v %+v", rec, rec.Adoption)
-	}
-	snap, perr := project.ParseSnapshot([]byte(w.git("show", "HEAD:"+project.SnapshotPath)))
-	if perr != nil || !snap.Live() || snap.Adoption.Commit != head {
+	case perr != nil || !snap.Live() || snap.Adoption.Commit != want:
 		return desc + fmt.Sprintf("\nLOST: the committed snapshot after the adoption: %+v %v", snap, perr)
 	}
 	return desc
@@ -592,11 +607,12 @@ func TestRecordSequences(t *testing.T) {
 }
 
 // TestRecordSequenceAdoptsALiveProject runs the adoption where it must
-// pass, then the steps a live project still takes, so the random
-// sequences are known to reach a live record.
+// pass, a retry that commits a change made since, and a milestone start
+// a live project refuses, so the random sequences are known to reach a
+// live record.
 func TestRecordSequenceAdoptsALiveProject(t *testing.T) {
 	w := newRecWorld(t)
-	steps := []seqStep{{Op: "adopt"}, {Op: "register"}, {Op: "adopt"}, {Op: "cr-decide"}, {Op: "approve-pack"}, {Op: "register"}}
+	steps := []seqStep{{Op: "adopt"}, {Op: "register"}, {Op: "adopt"}, {Op: "cr-decide"}, {Op: "adopt"}, {Op: "start"}, {Op: "register"}}
 	for i, s := range steps {
 		line := w.step(s)
 		if strings.Contains(line, "\nLOST: ") || strings.HasPrefix(line, "register took") {
@@ -607,6 +623,12 @@ func TestRecordSequenceAdoptsALiveProject(t *testing.T) {
 		}
 		if i == 2 && !strings.Contains(line, "already a live project") {
 			t.Fatalf("second adoption: %s", line)
+		}
+		if i == 4 && line != "adopt finish: <nil>" {
+			t.Fatalf("adoption again with a change pending commits it: %s", line)
+		}
+		if i == 5 && !strings.Contains(line, "is a live project: milestone start does not apply") {
+			t.Fatalf("milestone start on a live project: %s", line)
 		}
 		if vs := w.check(); len(vs) > 0 {
 			t.Fatalf("after step %d (%s):\n%s", i+1, line, formatViolations(vs))

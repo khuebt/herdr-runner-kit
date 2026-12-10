@@ -281,7 +281,9 @@ func projectReport(ctx context.Context, s *state.Store, p state.Project) (projec
 	}
 	r := project.Status(rec, p, tasks, time.Now())
 	if rec != nil {
-		r.Drift = project.GateDrift(ctx, p.Path, *rec)
+		if !rec.Live() {
+			r.Drift = project.GateDrift(ctx, p.Path, *rec)
+		}
 		if _, err := os.Stat(p.Path); err == nil {
 			c, err := project.CheckProcess(ctx, p.Path, *rec)
 			if err != nil {

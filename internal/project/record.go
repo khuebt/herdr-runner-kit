@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -63,8 +62,8 @@ type Record struct {
 	// for a project the kit discovers from a brief. A live project has no
 	// spec or pack to approve: its repository's docs stand in for them.
 	Mode string `json:"mode,omitempty" yaml:"mode,omitempty"`
-	// Adoption records how an already-live repository was adopted; nil
-	// until its adoption starts.
+	// Adoption records when an already-live repository was adopted; nil
+	// unless the project is live.
 	Adoption        *Adoption     `json:"adoption,omitempty" yaml:"adoption,omitempty"`
 	ReferenceRepo   string        `json:"referenceRepo,omitempty" yaml:"referenceRepo,omitempty"`
 	TagFormat       string        `json:"tagFormat" yaml:"tagFormat"`
@@ -198,42 +197,13 @@ type Graduated struct {
 // ModeLive marks a project adopted from an already-live repository.
 const ModeLive = "live"
 
-// Choices for an adoption gap.
-const (
-	GapKeep        = "keep"
-	GapStandardize = "standardize"
-	GapSkip        = "skip"
-)
-
-// GapChoices lists the choices an adoption gap takes.
-var GapChoices = []string{GapKeep, GapStandardize, GapSkip}
-
-// Adoption is the adoption of an already-live repository.
+// Adoption is the adoption of an already-live repository: the commit at
+// HEAD of its main checkout when it went live, and when. A field added
+// here later needs a new manifest version, so an older binary asks for an
+// upgrade instead of failing on an unknown field.
 type Adoption struct {
-	// Commit is HEAD of the main checkout when the adoption finished, and
-	// At when; both are empty until it finishes.
-	Commit string    `json:"commit,omitempty" yaml:"commit,omitempty"`
-	At     time.Time `json:"at,omitzero" yaml:"at,omitempty"`
-	// Gaps are the differences between the repository's documented and
-	// actual process that the adoption found, with their decisions.
-	Gaps []AdoptionGap `json:"gaps,omitempty" yaml:"gaps,omitempty"`
-}
-
-// AdoptionGap is one difference between what a live repository documents
-// and what it does, and what was decided about it.
-type AdoptionGap struct {
-	ID    string `json:"id" yaml:"id"`
-	Area  string `json:"area,omitempty" yaml:"area,omitempty"`
-	Title string `json:"title,omitempty" yaml:"title,omitempty"`
-	// Human is set when a person must decide the gap, so the recommended
-	// choice is not taken for them.
-	Human       bool   `json:"human,omitempty" yaml:"human,omitempty"`
-	Recommended string `json:"recommended,omitempty" yaml:"recommended,omitempty"`
-	// Choice is one of GapChoices once decided, "" before; Value is what
-	// the choice records, such as a process value.
-	Choice string    `json:"choice,omitempty" yaml:"choice,omitempty"`
-	Value  string    `json:"value,omitempty" yaml:"value,omitempty"`
-	At     time.Time `json:"at,omitzero" yaml:"at,omitempty"`
+	Commit string    `json:"commit" yaml:"commit"`
+	At     time.Time `json:"at" yaml:"at"`
 }
 
 // Live reports whether the project was adopted from an already-live
@@ -286,33 +256,20 @@ func (r *Record) Validate() error {
 	return checkMilestoneList(r.Milestones)
 }
 
-// checkAdoption checks the mode and the adoption: a live project records
-// the commit and time it was adopted at, and each gap has a unique id and
-// a known choice.
+// checkAdoption checks the mode: a live project records the commit and
+// time of its adoption, and only a live project has an adoption.
 func (r *Record) checkAdoption() error {
 	switch r.Mode {
 	case "":
+		if r.Adoption != nil {
+			return errors.New("a project that is not live records no adoption")
+		}
 	case ModeLive:
 		if a := r.Adoption; a == nil || a.Commit == "" || a.At.IsZero() {
 			return errors.New("a live project records the commit and time of its adoption")
 		}
 	default:
 		return fmt.Errorf("project mode %q: want %q or none", r.Mode, ModeLive)
-	}
-	if r.Adoption == nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	for _, g := range r.Adoption.Gaps {
-		if g.ID == "" || seen[g.ID] {
-			return fmt.Errorf("adoption gap id %q is empty or repeated", g.ID)
-		}
-		seen[g.ID] = true
-		for _, c := range []string{g.Choice, g.Recommended} {
-			if c != "" && !slices.Contains(GapChoices, c) {
-				return fmt.Errorf("adoption gap %s: choice %q: want one of %s", g.ID, c, strings.Join(GapChoices, ", "))
-			}
-		}
 	}
 	return nil
 }

@@ -88,12 +88,17 @@ func renderSnapshot(rec Record) ([]byte, error) {
 	if rec.ReferenceRepo != "" {
 		fmt.Fprintf(&b, "- Reference: %s\n", oneLine(rec.ReferenceRepo))
 	}
-	fmt.Fprintf(&b, "- Spec gate: %s\n- Pack gate: %s\n", gateLine(rec.Gates.Spec), gateLine(rec.Gates.Pack))
-	if rec.Reapproval.Needed {
-		fmt.Fprintf(&b, "- Re-approval needed: %s\n", orDash(oneLine(rec.Reapproval.Reason)))
-	}
-	if m := currentMilestone(rec); m != nil {
-		fmt.Fprintf(&b, "- Milestone: %s %s (%s)\n", m.ID, oneLine(m.Title), orDash(m.Status))
+	if rec.Live() {
+		// A live project has no gates or milestones to speak of.
+		fmt.Fprintf(&b, "- Mode: live, adopted at %s on %s\n", shortSHA(rec.Adoption.Commit), day(rec.Adoption.At))
+	} else {
+		fmt.Fprintf(&b, "- Spec gate: %s\n- Pack gate: %s\n", gateLine(rec.Gates.Spec), gateLine(rec.Gates.Pack))
+		if rec.Reapproval.Needed {
+			fmt.Fprintf(&b, "- Re-approval needed: %s\n", orDash(oneLine(rec.Reapproval.Reason)))
+		}
+		if m := currentMilestone(rec); m != nil {
+			fmt.Fprintf(&b, "- Milestone: %s %s (%s)\n", m.ID, oneLine(m.Title), orDash(m.Status))
+		}
 	}
 	if g := rec.Graduated; g != nil {
 		fmt.Fprintf(&b, "- Graduated: %s %s\n", day(g.At), g.Tag)

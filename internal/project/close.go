@@ -93,6 +93,9 @@ func CloseStale(m Milestone, closer *task.Task) bool {
 // once cleanup deleted that branch as merged; that runner is returned for
 // --after. taken is as PickBranch's.
 func Reclose(rec Record, name, id string, tasks []*task.Task, taken func(string) string) (ChainStep, *task.Task, error) {
+	if err := refuseLive(rec, "milestone close"); err != nil {
+		return ChainStep{}, nil, err
+	}
 	i, err := findMilestone(rec, id)
 	if err != nil {
 		return ChainStep{}, nil, err
@@ -210,6 +213,9 @@ func FinishMilestone(ctx context.Context, s *state.Store, p state.Project, id st
 	}
 	rec, err := Load(s, p.Name)
 	if err != nil {
+		return Finished{}, err
+	}
+	if err := refuseLive(rec, "milestone done"); err != nil {
 		return Finished{}, err
 	}
 	i, err := findMilestone(rec, id)
@@ -605,6 +611,9 @@ func ReopenMilestone(ctx context.Context, s *state.Store, p state.Project, id, r
 	}
 	rec, err := Load(s, p.Name)
 	if err != nil {
+		return Reopened{}, err
+	}
+	if err := refuseLive(rec, "milestone reopen"); err != nil {
 		return Reopened{}, err
 	}
 	if err := checkReopen(rec, id); err != nil {

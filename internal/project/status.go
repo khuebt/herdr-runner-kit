@@ -175,29 +175,10 @@ func (r Report) Text() string {
 		fmt.Fprintf(&b, "reference: %s\n", RedactURL(rec.ReferenceRepo))
 	}
 	if rec.Live() {
+		// A live project has no gates or milestones to speak of.
 		fmt.Fprintf(&b, "mode: live, adopted at %s on %s\n", shortSHA(rec.Adoption.Commit), day(rec.Adoption.At))
 	} else {
-		fmt.Fprintf(&b, "stage: %s\n", r.Stage)
-		fmt.Fprintf(&b, "gates: spec %s · pack %s\n", gateLine(rec.Gates.Spec), gateLine(rec.Gates.Pack))
-	}
-	for _, d := range r.Drift {
-		b.WriteString("warning: " + d + "\n")
-	}
-	for _, w := range r.PlanWarnings {
-		b.WriteString(w + "\n")
-	}
-	if rec.Reapproval.Needed {
-		fmt.Fprintf(&b, "re-approval needed before the next milestone: %s\n", orDash(oneLine(rec.Reapproval.Reason)))
-	}
-	if !rec.Live() || len(rec.Milestones) > 0 {
-		b.WriteString("milestone: " + r.Milestone() + "\n")
-	}
-	if r.Running != nil && len(r.Nodes) > 0 {
-		parts := make([]string, 0, len(r.Nodes))
-		for _, t := range r.Nodes {
-			parts = append(parts, fmt.Sprintf("%s %s (%s)", strings.TrimPrefix(t.Stage, r.Running.ID+"/"), t.Status, t.ID))
-		}
-		b.WriteString("features: " + strings.Join(parts, " · ") + "\n")
+		r.writeLifecycle(&b)
 	}
 	b.WriteString("changes: " + changesLine(rec.Changes) + "\n")
 	b.WriteString("blockers: " + blockersLine(rec.Dependencies) + "\n")
@@ -215,6 +196,31 @@ func (r Report) Text() string {
 	}
 	fmt.Fprintf(&b, "next: %s\n", r.Next())
 	return b.String()
+}
+
+// writeLifecycle writes the stage, gates, gate drift, re-approval and
+// milestone lines of a project discovered from a brief.
+func (r Report) writeLifecycle(b *strings.Builder) {
+	rec := r.Record
+	fmt.Fprintf(b, "stage: %s\n", r.Stage)
+	fmt.Fprintf(b, "gates: spec %s · pack %s\n", gateLine(rec.Gates.Spec), gateLine(rec.Gates.Pack))
+	for _, d := range r.Drift {
+		b.WriteString("warning: " + d + "\n")
+	}
+	for _, w := range r.PlanWarnings {
+		b.WriteString(w + "\n")
+	}
+	if rec.Reapproval.Needed {
+		fmt.Fprintf(b, "re-approval needed before the next milestone: %s\n", orDash(oneLine(rec.Reapproval.Reason)))
+	}
+	b.WriteString("milestone: " + r.Milestone() + "\n")
+	if r.Running != nil && len(r.Nodes) > 0 {
+		parts := make([]string, 0, len(r.Nodes))
+		for _, t := range r.Nodes {
+			parts = append(parts, fmt.Sprintf("%s %s (%s)", strings.TrimPrefix(t.Stage, r.Running.ID+"/"), t.Status, t.ID))
+		}
+		b.WriteString("features: " + strings.Join(parts, " · ") + "\n")
+	}
 }
 
 // writeProcess writes the process checklist: a summary line, then each

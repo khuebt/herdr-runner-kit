@@ -86,6 +86,17 @@ func TestProjectAdoptFinish(t *testing.T) {
 		t.Fatalf("check of the live project: %q %v", out, err)
 	}
 
+	// Gate outcomes and graduation do not apply to a live project.
+	for _, args := range [][]string{
+		{"project", "approve", "spec", "--project", "demo-app", "--by", "Lan"},
+		{"project", "reject", "pack", "--project", "demo-app", "--by", "Lan", "--note", "no"},
+		{"project", "graduate", "--project", "demo-app"},
+	} {
+		if _, err := runCLI(args...); err == nil || !strings.Contains(err.Error(), "demo-app is a live project") {
+			t.Errorf("%v on a live project: %v", args, err)
+		}
+	}
+
 	// Discovery stages and change requests are refused.
 	store, err := openStore()
 	if err != nil {

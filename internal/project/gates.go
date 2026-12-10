@@ -411,6 +411,9 @@ func Decide(ctx context.Context, s *state.Store, name string, o DecideOptions) (
 	if err != nil {
 		return Decided{}, err
 	}
+	if err := refuseLive(rec, "a gate outcome ("+o.Outcome+" "+o.Gate+")"); err != nil {
+		return Decided{}, err
+	}
 	if err := checkOrder(ctx, p.Path, rec, o.Gate); err != nil {
 		return Decided{}, err
 	}
@@ -455,9 +458,6 @@ func Decide(ctx context.Context, s *state.Store, name string, o DecideOptions) (
 	// Refuse early while the checkout is busy, so the outcome is not left
 	// recorded but uncommitted; the commit checks again under its lock.
 	if err := checkCheckout(ctx, s, p); err != nil {
-		return Decided{}, err
-	}
-	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
 		return Decided{}, err
 	}
 	if _, err := Update(s, name, func(rec *Record) error {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -148,7 +149,14 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "%s is live, adopted at %s\n", p.Name, shortCommit(d.Commit))
+			if d.Retried {
+				fmt.Fprintf(out, "%s was live already, adopted at %s; committed the records an earlier finish left out\n", p.Name, shortCommit(d.Commit))
+			} else {
+				fmt.Fprintf(out, "%s is live, adopted at %s\n", p.Name, shortCommit(d.Commit))
+			}
+			if len(d.Planned) > 0 {
+				fmt.Fprintf(out, "note: planned milestones %s stay in the record and are not run; a live project runs no milestone\n", strings.Join(d.Planned, ", "))
+			}
 			if d.Snapshot != "" {
 				fmt.Fprintf(out, "records: committed in %s\n", shortCommit(d.Snapshot))
 			}
