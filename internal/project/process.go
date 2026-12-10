@@ -69,9 +69,9 @@ type ProcessItem struct {
 	Forge bool
 	// KitWrites marks a file item the kit's own flows write, such as the
 	// backlog with the project records or a request's ticket with that
-	// request. The item only records where it goes: the check never lists
-	// it missing or pending, and neither the scaffold nor the handbook
-	// layout writes it.
+	// request, always at its first path: the check never lists it missing
+	// or pending, neither the scaffold nor the handbook layout writes it,
+	// and process set refuses any other path until the kit reads one.
 	KitWrites bool
 }
 
@@ -587,6 +587,8 @@ func checkProcessValue(it ProcessItem, v string) error {
 		return checkBranchName(it, v)
 	case it.Key == "review.paths":
 		return checkGlobList(it, v)
+	case it.KitWrites && v != it.Paths[0]:
+		return fmt.Errorf("%s: the kit writes it at %s and reads no other path yet, so another path cannot be recorded; leave it unset", it.Key, it.Paths[0])
 	case it.Kind == KindFile:
 		clean := path.Clean(v)
 		if path.IsAbs(v) || filepath.IsAbs(v) || clean != v || clean == "." || strings.HasPrefix(clean, "../") || clean == ".." {
@@ -615,8 +617,13 @@ func checkBranchName(it ProcessItem, v string) error {
 }
 
 // checkGlobList refuses a value that is not a comma-separated list of
-// clean globs relative to the repository root, each given once.
+// clean globs relative to the repository root, each given once. Braces
+// are refused: glob matching has no {a,b} syntax, and the comma inside
+// would split one glob into two wrong ones.
 func checkGlobList(it ProcessItem, v string) error {
+	if strings.ContainsAny(v, "{}") {
+		return fmt.Errorf("%s holds a brace; globs have no {a,b} syntax, so list each path as its own glob, such as %s", it.Key, it.Example)
+	}
 	seen := map[string]bool{}
 	for _, g := range strings.Split(v, ",") {
 		g = strings.TrimSpace(g)

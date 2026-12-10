@@ -580,7 +580,7 @@ func TestParseLiveProcessValues(t *testing.T) {
 		"migration.approval=the product owner approves a migration that changes customer data",
 		"files.changelog=docs/CHANGELOG.md",
 		"files.backlog=handbook/product/backlog.md",
-		"files.requests=handbook/requests",
+		"files.requests=handbook/product/requests",
 		"branch.base=" + "x",
 	})
 	if err == nil || !strings.Contains(err.Error(), "branch.base is given twice") {
@@ -589,7 +589,7 @@ func TestParseLiveProcessValues(t *testing.T) {
 	good, err = ParseProcessValues([]string{
 		"branch.base=release/main-line",
 		"review.paths= drizzle/**, src/config/permissions.ts ,scripts/ci/*.sh, bitbucket-pipelines.yml",
-		"files.requests=handbook/requests",
+		"files.requests=handbook/product/requests",
 		"release.branch-pattern=none",
 	})
 	if err != nil || good["review.paths"] != "drizzle/**, src/config/permissions.ts ,scripts/ci/*.sh, bitbucket-pipelines.yml" || good["branch.base"] != "release/main-line" {
@@ -617,7 +617,12 @@ func TestParseLiveProcessValues(t *testing.T) {
 		{"review.paths=.", "want a clean path"},
 		{"review.paths=src/[a-", "is not a valid glob"},
 		{"review.paths=src/auth/**, src/auth/**", "is given twice"},
-		{"files.requests=handbook/product/requests/", "want a clean path"},
+		{"review.paths=src/{auth,billing}/**", "holds a brace; globs have no {a,b} syntax"},
+		{"review.paths=src/auth/**, lib/{a}", "holds a brace"},
+		{"review.paths=src/}", "holds a brace"},
+		{"files.backlog=notes/backlog.md", "files.backlog: the kit writes it at handbook/product/backlog.md and reads no other path yet"},
+		{"files.requests=handbook/requests", "files.requests: the kit writes it at handbook/product/requests and reads no other path yet"},
+		{"files.requests=handbook/product/requests/", "reads no other path yet"},
 		{"files.changelog=../CHANGELOG.md", "want a clean path"},
 		{"migration.approval=ask the lead, token=hunter2hunter2", "migration.approval looks like it holds a secret"},
 		{"review.paths=src/**, ghp_" + strings.Repeat("a1B2", 9), "review.paths looks like it holds a secret"},
@@ -727,7 +732,11 @@ func TestOlderProcessFileChecksTheSame(t *testing.T) {
 }
 
 func TestKitWrittenFilesAreNeverMissingNorScaffolded(t *testing.T) {
-	_, _, dir := teamProject(t, TeamLarge, processValues(TeamLarge, nil))
+	// A path hand-edited into an older standard, which process set now
+	// refuses, is still read without error and changes nothing.
+	values := processValues(TeamLarge, nil)
+	values["files.backlog"] = "notes/backlog.md"
+	_, _, dir := teamProject(t, TeamLarge, values)
 	rec := NewRecord("demo-app")
 	rec.Team = TeamLarge
 	for _, done := range []bool{false, true} {
@@ -749,11 +758,6 @@ func TestKitWrittenFilesAreNeverMissingNorScaffolded(t *testing.T) {
 		!strings.Contains(text, "- files.changelog (recommended file): changelog: what each release changed, written for its users; usually at CHANGELOG.md or") ||
 		!strings.Contains(text, "- review.paths (recommended value)") {
 		t.Errorf("the scaffold's checklist:\n%s", text)
-	}
-	for _, key := range []string{"files.backlog", "files.requests"} {
-		if handbookItem(mustItem(t, key)) {
-			t.Errorf("%s counts as a handbook layout file, which the kit writes itself", key)
-		}
 	}
 }
 
