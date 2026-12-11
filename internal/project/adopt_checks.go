@@ -281,7 +281,8 @@ func PathMismatches(ctx context.Context, root string, values map[string]string, 
 	}
 	for _, it := range Checklist {
 		v := strings.TrimSpace(values[it.Key])
-		if it.Kind != KindFile || v == "" || hasTarget(v) || later[it.Key] {
+		// The initiatives folder stays empty until the first pack is written.
+		if it.Kind != KindFile || v == "" || hasTarget(v) || later[it.Key] || it.Key == InitiativesKey {
 			continue
 		}
 		if p, ok := evidencePath(v); ok && !held[p] {

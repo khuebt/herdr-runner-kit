@@ -2,6 +2,8 @@ package project
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -893,5 +895,30 @@ func TestInitiativeLayoutRejectsUnsafeRecordedPaths(t *testing.T) {
 		if _, err := ParseProcessValues([]string{InitiativesKey + "=" + folder}); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestFlatPackNeverOverwritesAnUncommittedFile(t *testing.T) {
+	s, p, dir := initiativeProject(t)
+	if _, err := SetProcess(t.Context(), s, "demo-app", map[string]string{InitiativesKey: "docs/packs"}); err != nil {
+		t.Fatal(err)
+	}
+	// The folder holds no pack yet, which the live-project path check accepts.
+	if wrong, err := PathMismatches(t.Context(), dir, map[string]string{InitiativesKey: "docs/packs", "files.adr": "docs/adr"}, Record{}); err != nil || len(wrong) != 1 || !strings.Contains(wrong[0], "files.adr") {
+		t.Fatalf("path mismatches: %v %v", wrong, err)
+	}
+	const notes = "hand-written notes\n"
+	writeFile(t, dir, "docs/packs/ai-agent-pack-v1.md", notes)
+	if _, err := openInitiative(s, p, "GCD-19", ""); err == nil || !strings.Contains(err.Error(), "docs/packs/ai-agent-pack-v1.md already exists") {
+		t.Fatalf("open over an uncommitted file: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "docs/packs/ai-agent-pack-v1.md")); err != nil || string(data) != notes {
+		t.Fatalf("file changed: %q %v", data, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "docs/packs/ai-agent-pack-v1.md")); err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := openInitiative(s, p, "GCD-19", ""); err != nil || opened.Version != 1 {
+		t.Fatalf("open: %+v %v", opened, err)
 	}
 }

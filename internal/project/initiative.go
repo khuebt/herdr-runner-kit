@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -187,6 +189,23 @@ func (l PackLayout) Committed(ctx context.Context, root string) (int, error) {
 	return highest, nil
 }
 
+// checkNextPackFree refuses a flat layout whose next pack file already
+// exists uncommitted: the configured folder is the repository's own, so the
+// file may be hand-written, and the runner would overwrite it. A pack
+// carries no generated marker, so no file there is the kit's to replace.
+func checkNextPackFree(root string, l PackLayout, n int) error {
+	if !l.Flat() {
+		return nil
+	}
+	rel := l.File(n)
+	if _, err := os.Lstat(filepath.Join(root, rel)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("stat %s: %w", rel, err)
+	}
+	return fmt.Errorf("%s already exists but HEAD does not hold it, so the pack runner would overwrite it; commit it as pack v%d, or move it out of %s/, then retry", rel, n, l.Dir)
+}
+
 // gateLabel names the gate of initiative slug in messages.
 func gateLabel(slug string) string { return "initiative " + slug + " pack" }
 
@@ -292,6 +311,9 @@ func OpenInitiative(ctx context.Context, s *state.Store, p state.Project, o Init
 	}
 	n, err := layout.Committed(ctx, p.Path)
 	if err != nil {
+		return InitiativeOpened{}, err
+	}
+	if err := checkNextPackFree(p.Path, layout, n+1); err != nil {
 		return InitiativeOpened{}, err
 	}
 	if o.Now.IsZero() {
