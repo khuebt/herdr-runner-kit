@@ -287,7 +287,12 @@ func projectReport(ctx context.Context, s *state.Store, p state.Project) (projec
 		if _, err := os.Stat(p.Path); err == nil {
 			r.BaseWarning = project.BaseWarning(ctx, p.Path, *rec)
 			r.ReadAdoption(ctx, p.Path)
+			if rec.Adoption != nil {
+				values, _ := project.CommittedProcess(ctx, p.Path)
+				r.Moved = project.MovedSince(ctx, p.Path, *rec, project.ReadBase(ctx, p.Path, values))
+			}
 			if rec.Live() {
+				r.AdoptionOrphan = project.AdoptionOrphan(ctx, p.Path, *rec)
 				r.Initiatives = project.InitiativeGates(ctx, p.Path, *rec)
 				r.AsBuiltWarning = project.AsBuiltWarning(ctx, p.Path, rec.Name)
 				r.AdoptionUnmerged = project.AdoptionUnmerged(ctx, p.Path, *rec)

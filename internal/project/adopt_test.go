@@ -465,7 +465,7 @@ func TestAdoptFinishNeedsTheGapsImportedAndDecided(t *testing.T) {
 	if _, err := decideGaps(s, "", true); err != nil {
 		t.Fatal(err)
 	}
-	head := strings.TrimSpace(run(t, dir, "rev-parse", "HEAD"))
+	head := strings.TrimSpace(run(t, dir, "merge-base", "HEAD", "origin/main")) // the commit of the base it builds on
 	if _, err := adoptFinish(s); err != nil {
 		t.Fatal(err)
 	}

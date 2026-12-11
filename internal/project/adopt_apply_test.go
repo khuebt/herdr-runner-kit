@@ -71,7 +71,7 @@ func decidedAdoption(t *testing.T) (*state.Store, string) {
 }
 
 func applyAdoption(s *state.Store, dryRun bool) (AdoptApplied, error) {
-	return ApplyAdoption(context.Background(), s, "demo-app", dryRun)
+	return ApplyAdoption(context.Background(), s, "demo-app", dryRun, false)
 }
 
 func TestApplyAdoption(t *testing.T) {
@@ -137,7 +137,7 @@ func TestApplyAdoption(t *testing.T) {
 	if rec.Handbook != HandbookVersion || rec.Live() {
 		t.Errorf("record after apply: handbook %d, mode %q", rec.Handbook, rec.Mode)
 	}
-	if !strings.Contains(decisionTexts(rec), "adoption decisions applied: recorded branch.base, release.process in "+ProcessPath) {
+	if !strings.Contains(decisionTexts(rec), "adoption decisions applied (base origin/main at "+run(t, dir, "rev-parse", "--short=12", "origin/main")+"): recorded branch.base, release.process in "+ProcessPath) {
 		t.Errorf("decisions: %s", decisionTexts(rec))
 	}
 
@@ -374,14 +374,17 @@ func TestAdoptFinishRefusesABaselineNotOfThisAdoption(t *testing.T) {
 		{"not an ancestor", "of demo-app is not in the history of HEAD", func(t *testing.T, dir string) string {
 			run(t, dir, "switch", "-q", "-c", "side")
 			run(t, dir, "commit", "-q", "--allow-empty", "-m", "side")
-			doc := baselineDoc(t, dir)
+			doc := "---\nadopted-at: " + run(t, dir, "rev-parse", "HEAD") + "\n---\n# Adoption baseline\n"
 			run(t, dir, "switch", "-q", "chore/adopt")
 			return doc
 		}, adoptedAt.Add(time.Minute)},
 		{
 			"before the decisions", "was committed on " + adoptedAt.Add(-time.Hour).Local().Format(time.DateTime) + ", before a gap was last decided on " + adoptedAt.Local().Format(time.DateTime),
-			baselineDoc, adoptedAt.Add(-time.Hour),
+			func(t *testing.T, dir string) string { return baselineDoc(t, dir) + "\nrewritten\n" }, adoptedAt.Add(-time.Hour),
 		},
+		{"not the merge base", "the merge base of HEAD and origin/main, so the baseline describes another commit", func(t *testing.T, dir string) string {
+			return "---\nadopted-at: " + run(t, dir, "rev-parse", "HEAD") + "\n---\n# Adoption baseline\n"
+		}, adoptedAt.Add(time.Minute)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

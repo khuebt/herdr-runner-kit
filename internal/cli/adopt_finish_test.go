@@ -46,7 +46,12 @@ func TestProjectAdoptFinish(t *testing.T) {
 	if _, err := runCLI("project", "adopt", "finish", "demo-app"); err == nil || !strings.Contains(err.Error(), "files.agents") {
 		t.Fatalf("finish with checklist files missing: %v", err)
 	}
+	gitIn(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD") // the process standard is merged
 	files := map[string]string{project.AdoptionPath: "---\nadopted-at: " + gitIn(t, dir, "rev-parse", "HEAD") + "\n---\n# Adoption baseline\n"}
+	// files the review.paths globs match, which finish wants HEAD to hold
+	for _, rel := range []string{"migrations/0001_init.sql", "src/auth/session.ts", "src/config/permissions.ts"} {
+		files[rel] = "x\n"
+	}
 	for _, it := range project.Checklist {
 		if it.Kind == project.KindFile && it.Level(project.TeamSolo) != "" {
 			rel := it.Paths[0]
@@ -63,7 +68,7 @@ func TestProjectAdoptFinish(t *testing.T) {
 		t.Fatalf("finish on the base branch: %v", err)
 	}
 	gitIn(t, dir, "switch", "-q", "-c", "chore/adopt")
-	head := gitIn(t, dir, "rev-parse", "HEAD")
+	head := gitIn(t, dir, "rev-parse", "origin/main") // the merge base the adoption builds on
 	out, err := runCLI("project", "adopt", "finish", "demo-app")
 	if err != nil || !strings.Contains(out, "demo-app is live, adopted at "+head[:12]+"\n") || !strings.Contains(out, "records: committed in ") {
 		t.Fatalf("finish: %q %v", out, err)

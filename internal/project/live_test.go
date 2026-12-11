@@ -44,6 +44,10 @@ func commitChecklistFiles(t *testing.T, dir, team string) {
 	recordBase(t, dir)
 	writeFile(t, dir, AdoptionPath, baselineDoc(t, dir))
 	run(t, dir, "add", AdoptionPath)
+	for _, rel := range reviewedFiles {
+		writeFile(t, dir, rel, "x\n")
+		run(t, dir, "add", rel)
+	}
 	for _, it := range Checklist {
 		if it.Kind != KindFile || it.Level(team) == "" {
 			continue
@@ -57,6 +61,10 @@ func commitChecklistFiles(t *testing.T, dir, team string) {
 	}
 	commitAt(t, dir, "docs: checklist files", adoptedAt.Add(time.Minute))
 }
+
+// reviewedFiles are files the review.paths of processValues match, which
+// adopt finish wants HEAD to hold.
+var reviewedFiles = []string{"migrations/0001_init.sql", "src/auth/session.ts", "src/config/permissions.ts"}
 
 // recordBase records branch.base main in the process standard of dir,
 // unless it holds one, as a commit of its own.
@@ -79,10 +87,15 @@ func recordBase(t *testing.T, dir string) {
 	commitAt(t, dir, "docs: base branch", adoptedAt)
 }
 
-// baselineDoc is an adoption baseline adopted at HEAD of dir.
+// baselineDoc is an adoption baseline adopted at the merge base of HEAD
+// of dir with origin/main, else at HEAD.
 func baselineDoc(t *testing.T, dir string) string {
 	t.Helper()
-	return "---\nadopted-at: " + run(t, dir, "rev-parse", "HEAD") + "\n---\n# Adoption baseline\n"
+	at, err := exec.Command("git", "-C", dir, "merge-base", "HEAD", "refs/remotes/origin/main").Output()
+	if err != nil {
+		at = []byte(run(t, dir, "rev-parse", "HEAD"))
+	}
+	return "---\nadopted-at: " + strings.TrimSpace(string(at)) + "\n---\n# Adoption baseline\n"
 }
 
 // commitAt commits what is staged in dir with commit time when, such as
@@ -97,7 +110,7 @@ func commitAt(t *testing.T, dir, msg string, when time.Time) {
 }
 
 func adoptFinish(s *state.Store) (AdoptFinished, error) {
-	return AdoptFinish(context.Background(), s, "demo-app", adoptedAt)
+	return AdoptFinish(context.Background(), s, "demo-app", adoptedAt, false)
 }
 
 // recordJSON is the kit's record file of demo-app, to tell whether a
@@ -171,7 +184,7 @@ func TestAdoptFinish(t *testing.T) {
 	}
 
 	run(t, dir, "switch", "-q", "-c", "chore/adopt")
-	head := run(t, dir, "rev-parse", "HEAD")
+	head := run(t, dir, "merge-base", "HEAD", "origin/main") // the commit of the base the adoption builds on
 	d, err := adoptFinish(s)
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +238,7 @@ func TestAdoptFinishRetriesTheRecordsCommit(t *testing.T) {
 		t.Fatalf("after the failed commit: %+v", rec)
 	}
 	d, err := adoptFinish(s)
-	if err != nil || !d.Retried || d.Updated || d.Snapshot == "" || d.Commit != head {
+	if err != nil || !d.Retried || d.Updated || d.Snapshot == "" || d.Commit != run(t, dir, "merge-base", "HEAD", "origin/main") {
 		t.Fatalf("retry: %+v %v", d, err)
 	}
 	if snap, err := ParseSnapshot([]byte(run(t, dir, "show", "HEAD:"+SnapshotPath))); err != nil || !snap.Live() {

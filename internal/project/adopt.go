@@ -71,6 +71,8 @@ type gapEntry struct {
 func ParseGaps(data []byte) ([]Gap, error) {
 	var file struct {
 		Gaps []gapEntry `yaml:"gaps"`
+		// Checks are read by ParseAuditChecks.
+		Checks []AuditCheck `yaml:"checks"`
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
@@ -792,4 +794,29 @@ func AuditData(ctx context.Context, s *state.Store, d *StageData, root string) e
 // commit its files name.
 func (d *StageData) setBase(fresh Freshness, at string) {
 	d.Fresh, d.BaseRef, d.BaseCommit, d.HeadCommit, d.MergeBase = fresh, fresh.Ref, fresh.Commit, fresh.Head, at
+}
+
+// GapWarnings says which imported gaps need a second look before they
+// are decided: a gap that recommends keep while the docs and the
+// repository differ, since keep records its value as how the team works,
+// and an audit that recommends keep for every gap of five or more.
+func GapWarnings(gaps []Gap) []string {
+	var out []string
+	keeps := 0
+	for _, g := range gaps {
+		if g.Recommended != GapKeep {
+			continue
+		}
+		keeps++
+		doc := strings.ToLower(strings.TrimSpace(g.Documented))
+		if doc == "" || doc == "nothing" || doc == "none" || strings.EqualFold(g.Documented, g.Actual) || hasTarget(g.Proposed) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s %s recommends keep while the docs and the repository differ: keep records its value as how the team works today; when the repository does not follow it, decide move, or keep with a value that starts with \"target:\", which is recorded as not in place yet and added to the backlog",
+			g.ID, g.Area))
+	}
+	if len(gaps) >= 5 && keeps == len(gaps) {
+		out = append(out, fmt.Sprintf("the audit recommends keep for all %d gaps; check the gaps whose docs the repository does not follow before accepting them", len(gaps)))
+	}
+	return out
 }

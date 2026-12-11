@@ -336,6 +336,14 @@ func importGaps(cmd *cobra.Command, s *state.Store, name, file string) error {
 	for _, g := range done.Gaps {
 		fmt.Fprintln(out, "  "+gapLine(g))
 	}
+	for _, w := range project.GapWarnings(done.Gaps) {
+		fmt.Fprintln(out, "warning: "+w)
+	}
+	if checks, err := project.ParseAuditChecks(data); err != nil {
+		fmt.Fprintf(out, "warning: %v; adopt finish compares no check\n", err)
+	} else if len(checks) > 0 {
+		fmt.Fprintf(out, "checks: %d of the repository's own, which adopt finish runs again at HEAD and at the base\n", len(checks))
+	}
 	rec, err := project.Load(s, name)
 	if err != nil {
 		return err
@@ -490,7 +498,7 @@ func printFacts(out io.Writer, f project.Facts, asJSON bool) error {
 
 func newProjectAdoptApplyCommand() *cobra.Command {
 	var flagName string
-	var dryRun bool
+	var dryRun, allowStale bool
 	cmd := &cobra.Command{
 		Use:   "apply [name] [--dry-run]",
 		Short: "Record the decided adoption gaps in the process standard, then adopt the handbook layout",
@@ -521,12 +529,13 @@ func newProjectAdoptApplyCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			a, err := project.ApplyAdoption(cmd.Context(), store, p.Name, dryRun)
+			a, err := project.ApplyAdoption(cmd.Context(), store, p.Name, dryRun, allowStale)
 			printAdoptApplied(cmd.OutOrStdout(), p.Name, a, dryRun, err == nil)
 			return err
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print what would change and change nothing")
+	cmd.Flags().BoolVar(&allowStale, "allow-stale-refs", false, "apply even though the fetch of the base branch's remote failed, on the refs as they are")
 	cmd.Flags().StringVar(&flagName, "project", "", "project, the same as the name argument")
 	return cmd
 }
@@ -551,9 +560,29 @@ func printAdoptApplied(out io.Writer, name string, a project.AdoptApplied, dryRu
 	if a.ProcessCommit != "" {
 		fmt.Fprintf(out, "committed %d value(s) in %s: %s\n", len(a.Values), project.ProcessPath, shortCommit(a.ProcessCommit))
 	}
+	if a.Fresh.Ref != "" {
+		fmt.Fprintf(out, "base: %s\n", a.Fresh.Line())
+	}
+	if a.Moved != "" {
+		fmt.Fprintf(out, "note: %s\n", a.Moved)
+	}
+	for _, m := range a.Mismatches {
+		fmt.Fprintf(out, "warning: %s; correct it with hrk project process set --project %s, adopt finish refuses it\n", m, name)
+	}
 	if ok {
 		for _, g := range a.Other {
+			if project.IsLayoutDoc(g.Area) && g.Choice == project.GapKeep && g.Value != "" {
+				fmt.Fprintf(out, "note: %s keeps %s in place of %s; the handbook gets no duplicate of it\n", g.ID, g.Value, g.Area)
+				continue
+			}
 			fmt.Fprintf(out, "note: %s %s is not a process key; the baseline lists it\n", g.ID, g.Area)
+		}
+		for _, b := range a.Backlog {
+			if b.ID == "" {
+				fmt.Fprintf(out, "would add to the backlog: %s\n", b.Text)
+				continue
+			}
+			fmt.Fprintf(out, "backlog %s: %s\n", b.ID, b.Text)
 		}
 	}
 	if ok || a.Handbook.Commit != "" {
@@ -612,11 +641,19 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			values, _ := project.CommittedProcess(cmd.Context(), p.Path)
+			fresh := project.Refresh(cmd.Context(), p.Path, values)
+			for _, w := range fresh.Warnings(p.Path, time.Now()) {
+				fmt.Fprintln(cmd.ErrOrStderr(), w)
+			}
 			st, err := project.CheckAsBuilt(cmd.Context(), p.Path)
 			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if fresh.Ref != "" {
+				fmt.Fprintf(out, "base: %s\n", fresh.Line())
+			}
 			if !st.Found {
 				_, err := fmt.Fprintf(out, "%s holds no %s at HEAD; nothing to check\n", p.Name, project.AsBuiltPath)
 				return err
@@ -654,6 +691,7 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 
 func newProjectAdoptFinishCommand() *cobra.Command {
 	var flagName string
+	var allowStale bool
 	cmd := &cobra.Command{
 		Use:   "finish [name]",
 		Short: "Turn a registered project into a live project",
@@ -685,11 +723,17 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			d, err := project.AdoptFinish(cmd.Context(), store, p.Name, time.Now())
+			d, err := project.AdoptFinish(cmd.Context(), store, p.Name, time.Now(), allowStale)
 			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if d.Fresh.Ref != "" {
+				fmt.Fprintf(out, "base: %s\n", d.Fresh.Line())
+			}
+			for _, c := range d.Checks {
+				fmt.Fprintln(out, checkRunLine(c))
+			}
 			switch {
 			case d.Updated:
 				fmt.Fprintf(out, "%s is live, adopted at %s; committed %d pending record change(s)\n", p.Name, shortCommit(d.Commit), d.Pending)
@@ -715,6 +759,7 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&flagName, "project", "", "project, the same as the name argument")
+	cmd.Flags().BoolVar(&allowStale, "allow-stale-refs", false, "finish even though the fetch of the base branch's remote failed, on the refs as they are")
 	return cmd
 }
 
@@ -728,4 +773,18 @@ func nameOrFlag(args []string, flag string) (string, error) {
 		return "", fmt.Errorf("the name %s and --project %s differ; give one of them", args[0], flag)
 	}
 	return args[0], nil
+}
+
+// checkRunLine says how one of the repository's own checks fared when
+// finish compared it between the base and HEAD.
+func checkRunLine(c project.CheckRun) string {
+	switch {
+	case c.Head:
+		return fmt.Sprintf("check %s: pass", c.Command)
+	case c.New():
+		return fmt.Sprintf("check %s: fails at HEAD, passes at the base", c.Command)
+	case c.BaseRan:
+		return fmt.Sprintf("check %s: fails at HEAD and at the base, so the adoption did not break it", c.Command)
+	}
+	return fmt.Sprintf("check %s: fails at HEAD", c.Command)
 }

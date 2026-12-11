@@ -219,9 +219,20 @@ func (a HandbookApply) Changes() int {
 // added to the folder the project already uses.
 func PlanHandbook(ctx context.Context, root string, rec Record, values map[string]string) ([]HandbookStep, error) {
 	var steps []HandbookStep
+	equivalents := HandbookEquivalents(rec)
 	for _, d := range HandbookLayout {
 		if !d.onChecklist(rec.Team) {
 			continue
+		}
+		if eq := equivalents[d.Path]; eq != "" {
+			if found, err := exists(root, eq); err != nil {
+				return nil, err
+			} else if found {
+				// The repository keeps it under its own name: no duplicate,
+				// and no section of the template appended to its file.
+				steps = append(steps, HandbookStep{Doc: d, Path: eq, Action: HandbookKeep, Note: "its equivalent, as the adoption decided"})
+				continue
+			}
 		}
 		where, found, err := findDoc(root, d, values)
 		if err != nil {
@@ -440,8 +451,11 @@ func applyHandbook(ctx context.Context, s *state.Store, name string, dryRun, goi
 	if dryRun {
 		return a, nil
 	}
-	var paths []string
+	var paths, added []string
 	for _, st := range a.Steps {
+		if st.Action == HandbookAdd {
+			added = append(added, st.Path)
+		}
 		switch st.Action {
 		case HandbookAdd:
 			data, err := st.Doc.Template()
@@ -459,6 +473,11 @@ func applyHandbook(ctx context.Context, s *state.Store, name string, dryRun, goi
 			continue
 		}
 		paths = append(paths, st.Path)
+	}
+	if linked, err := linkIndex(p.Path, added); err != nil {
+		return a, errors.Join(err, partial(paths))
+	} else if linked && !slices.Contains(paths, HandbookIndex) {
+		paths = append(paths, HandbookIndex)
 	}
 	if len(paths) > 0 {
 		if out, err := gitLocked(ctx, p.Path, append([]string{"add", "--"}, paths...)...); err != nil {
@@ -561,4 +580,66 @@ func appendSections(root string, st HandbookStep) error {
 		return fmt.Errorf("append to %s: %w", st.Path, err)
 	}
 	return nil
+}
+
+// HandbookIndex is the handbook's index, which links its files.
+const HandbookIndex = "handbook/README.md"
+
+// linkIndex links each file of added the handbook index of root does not
+// name yet, in a section appended to it, so that a repository whose layout
+// check wants every handbook file linked from the index keeps passing. It
+// reports whether it changed the index; an index root lacks is left out.
+func linkIndex(root string, added []string) (bool, error) {
+	full := filepath.Join(root, filepath.FromSlash(HandbookIndex))
+	data, err := os.ReadFile(full)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	var links []string
+	for _, p := range added {
+		if p == HandbookIndex {
+			continue
+		}
+		rel, ok := strings.CutPrefix(p, "handbook/")
+		if !ok {
+			rel = "../" + p
+		}
+		if !bytes.Contains(data, []byte(rel)) {
+			links = append(links, fmt.Sprintf("- [%s](%s)", path.Base(p), rel))
+		}
+	}
+	if len(links) == 0 {
+		return false, nil
+	}
+	var b bytes.Buffer
+	b.Write(bytes.TrimRight(data, "\n"))
+	b.WriteString("\n\n## Standard layout files\n\n" + strings.Join(links, "\n") + "\n")
+	return true, os.WriteFile(full, b.Bytes(), 0o644)
+}
+
+// HandbookEquivalents maps a file of the standard handbook layout to the
+// file the repository keeps in its place, as the adoption decided: a gap
+// whose area is the layout path, decided keep, with the existing file's
+// path as its value. handbook apply then adds no duplicate of it.
+func HandbookEquivalents(rec Record) map[string]string {
+	out := map[string]string{}
+	if rec.Adoption == nil {
+		return out
+	}
+	for _, g := range rec.Adoption.Gaps {
+		if g.Choice != GapKeep || !IsLayoutDoc(g.Area) {
+			continue
+		}
+		if p, ok := evidencePath(strings.Trim(g.Value, "`")); ok {
+			out[g.Area] = p
+		}
+	}
+	return out
+}
+
+// IsLayoutDoc reports whether rel is a file of the standard layout.
+func IsLayoutDoc(rel string) bool {
+	return slices.ContainsFunc(HandbookLayout, func(d HandbookDoc) bool { return d.Path == rel })
 }

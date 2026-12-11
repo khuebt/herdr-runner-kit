@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/khuebt/herdr-runner-kit/internal/state"
 )
 
@@ -425,9 +427,11 @@ func liveCommitRoute(name string) string {
 
 // AdoptFinished is what AdoptFinish recorded.
 type AdoptFinished struct {
-	// Commit is HEAD of the main checkout the adoption was recorded at;
-	// Snapshot is the commit of the rendered records, "" when they were
-	// already up to date.
+	// Commit is the commit the adoption builds on: the merge base of HEAD
+	// with the base as the remote holds it, which stays in the base's
+	// history however the adoption's branch is merged, else HEAD when
+	// there is none; Snapshot is the commit of the rendered records, ""
+	// when they were already up to date.
 	Commit, Snapshot string
 	At               time.Time
 	// Retried is set when the project was live already and finish only
@@ -439,6 +443,10 @@ type AdoptFinished struct {
 	// Planned lists the milestones still planned: they stay in the record
 	// and are not run.
 	Planned []string
+	// Checks are the repository's own checks finish compared between the
+	// base and HEAD; Fresh is the base it read after fetching.
+	Checks []CheckRun
+	Fresh  Freshness
 }
 
 // AdoptFinish turns registered project name into a live project: it
@@ -455,7 +463,7 @@ type AdoptFinished struct {
 // When the project is live already but its records are not committed,
 // after a failed commit or a later record change, finish runs only the
 // records commit.
-func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time) (AdoptFinished, error) {
+func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time, allowStale bool) (AdoptFinished, error) {
 	p, err := s.ProjectByName(name)
 	if err != nil {
 		return AdoptFinished{}, err
@@ -468,6 +476,17 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	}
 	rec, err := Load(s, name)
 	if err != nil {
+		return AdoptFinished{}, err
+	}
+	values, err := CommittedProcess(ctx, p.Path)
+	if err != nil {
+		values = map[string]string{} // RequireProcess and the base check say why
+	}
+	fresh := Refresh(ctx, p.Path, values)
+	for _, w := range fresh.Warnings(p.Path, now) {
+		fmt.Fprintln(noKeyOut, w)
+	}
+	if err := fresh.Refusal(p.Path, allowStale, now); err != nil {
 		return AdoptFinished{}, err
 	}
 	if rec.Live() {
@@ -503,8 +522,20 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	if err := RequireProcess(ctx, p.Path, live); err != nil {
 		return AdoptFinished{}, err
 	}
-	if err := baselineError(ctx, p.Path, rec); err != nil {
+	// The adoption builds on the merge base with the base as the remote
+	// holds it: a commit of the base, which no squash merge orphans.
+	mergeBase := fresh.MergeBase(ctx, p.Path)
+	if err := baselineError(ctx, p.Path, rec, mergeBase, fresh.Ref); err != nil {
 		return AdoptFinished{}, err
+	}
+	if err := builtOnError(ctx, p.Path, name, mergeBase, fresh.Ref); err != nil {
+		return AdoptFinished{}, err
+	}
+	if wrong, err := PathMismatches(ctx, p.Path, values); err != nil {
+		return AdoptFinished{}, err
+	} else if len(wrong) > 0 {
+		return AdoptFinished{}, fmt.Errorf("the process standard names paths HEAD does not hold: %s; correct them on this branch: hrk project process set --project %s <key>=<value>, then retry",
+			strings.Join(wrong, "; "), name)
 	}
 	// Refuse early, under no lock, so the mode is not left recorded but
 	// uncommitted; the commit checks again under the checkout lock, and a
@@ -515,6 +546,18 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	if err := checkLiveBase(ctx, p.Path, live, branchHint{slug: "adopt-delivery-process"}); err != nil {
 		return AdoptFinished{}, err
 	}
+	checks, err := auditChecks(s, rec)
+	if err != nil {
+		return AdoptFinished{}, err
+	}
+	runs, err := compareChecks(ctx, p.Path, mergeBase, checks)
+	if err != nil {
+		return AdoptFinished{}, err
+	}
+	if err := checksError(runs, mergeBase, fresh.Ref); err != nil {
+		return AdoptFinished{}, err
+	}
+	adoptedAt := firstOf(mergeBase, head)
 	at := stamp(now)
 	if _, err := Update(s, name, func(r *Record) error {
 		if r.Live() {
@@ -527,9 +570,9 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 		if r.Adoption != nil {
 			a = *r.Adoption // the audit's gaps and their decisions stay
 		}
-		a.Commit, a.At = head, at
+		a.Commit, a.At = adoptedAt, at
 		r.Mode, r.Adoption = ModeLive, &a
-		text := fmt.Sprintf("adopted as a live project at %s", shortSHA(head))
+		text := fmt.Sprintf("%s at %s%s", stepFinish, shortSHA(adoptedAt), baseMark(fresh))
 		if len(planned) > 0 {
 			text += fmt.Sprintf("; planned milestones %s stay in the record and are not run", strings.Join(planned, ", "))
 		}
@@ -538,7 +581,7 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	}); err != nil {
 		return AdoptFinished{}, err
 	}
-	done := AdoptFinished{Commit: head, At: at, Planned: planned}
+	done := AdoptFinished{Commit: adoptedAt, At: at, Planned: planned, Checks: runs, Fresh: fresh}
 	done.Snapshot, err = Commit(ctx, s, name, liveMessage(ctx, p.Path, "docs(project): adopt as a live project"))
 	if err != nil {
 		return done, fmt.Errorf("%s is live in the kit's record, but its records are not committed: %w\nonce the cause is fixed, run hrk project adopt finish %s again to commit them", name, err, name)
@@ -581,6 +624,30 @@ func recommitAdoption(ctx context.Context, s *state.Store, p state.Project, rec 
 	}
 	done.Snapshot, err = Commit(ctx, s, p.Name, liveMessage(ctx, p.Path, msg))
 	return done, err
+}
+
+// AdoptionOrphan says that the adoption commit of live project rec is in
+// no history of HEAD of root, as after a squash merge of the branch an
+// older kit recorded it on, so git gc may drop it; "" when HEAD holds it
+// or the project is not live. The adoption baseline's adopted-at, a commit
+// of the base, is named as the lasting one when HEAD holds it.
+func AdoptionOrphan(ctx context.Context, root string, rec Record) string {
+	if !rec.Live() || rec.Adoption.Commit == "" {
+		return ""
+	}
+	if _, err := git(ctx, root, "merge-base", "--is-ancestor", rec.Adoption.Commit, "HEAD"); err == nil {
+		return ""
+	}
+	line := fmt.Sprintf("the adoption commit %s is not in the history of HEAD, as after a squash merge of the adoption's branch, so git gc may drop it", shortSHA(rec.Adoption.Commit))
+	if data, ok, err := committedFile(ctx, root, AdoptionPath); err == nil && ok {
+		var meta struct {
+			AdoptedAt string `yaml:"adopted-at"`
+		}
+		if front, _, err := splitFrontMatter(data); err == nil && yaml.Unmarshal(front, &meta) == nil && commitSHA.MatchString(strings.TrimSpace(meta.AdoptedAt)) {
+			line += fmt.Sprintf("; %s names adopted-at %s, a commit of the base, which stays", AdoptionPath, strings.TrimSpace(meta.AdoptedAt))
+		}
+	}
+	return line
 }
 
 // adoptionCommitted reports whether a commit on any ref of root added a

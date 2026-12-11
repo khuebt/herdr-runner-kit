@@ -83,11 +83,84 @@ func GapValues(rec Record, committed map[string]string) (map[string]string, erro
 				prev.ID, g.ID, g.Area, DecideCommand(rec.Name))
 		}
 		from[g.Area] = g
-		if strings.TrimSpace(committed[g.Area]) != g.Value {
-			out[g.Area] = g.Value
+		v := recordedValue(g)
+		if len([]rune(v)) > maxProcessValue {
+			return nil, fmt.Errorf("the value of %s, recorded for %s as %q, is longer than %d characters; shorten it: %s",
+				g.ID, g.Area, clip(v, 60), maxProcessValue, DecideCommand(rec.Name))
+		}
+		if strings.TrimSpace(committed[g.Area]) != v {
+			out[g.Area] = v
 		}
 	}
 	return out, nil
+}
+
+// targetKeys are the process keys that say in words how the team works,
+// so that a value not in place yet is recorded as a target; the other
+// keys are read by the kit, which follows them from now on.
+var targetKeys = []string{"ci.checks", "dod", "review.process", "review.owners", "migration.approval", "release.process", "hooks", "branch.model", "branch.protection"}
+
+// targetPrefix opens a decided value that the repository does not follow
+// yet; the audit writes it, or the user decides it so.
+const targetPrefix = "target:"
+
+// notInPlace closes a value process.md records as a target.
+const notInPlace = "; not in place yet"
+
+// GapTarget reports whether gap g's decided value is not in place yet: a
+// move, or a keep whose value starts with "target:", as for docs the
+// repository does not follow.
+func GapTarget(g Gap) bool {
+	return g.Choice == GapMove || g.Choice == GapKeep && hasTarget(g.Value)
+}
+
+func hasTarget(v string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(v)), targetPrefix)
+}
+
+// targetText is v without its "target:" opening.
+func targetText(v string) string {
+	if hasTarget(v) {
+		return strings.TrimSpace(strings.TrimSpace(v)[len(targetPrefix):])
+	}
+	return strings.TrimSpace(v)
+}
+
+// recordedValue is what process.md records for decided gap g: a target
+// as "target: <value>; not in place yet" for a key that says in words how
+// the team works, so no runner reads it as what the repository does today;
+// any other value as it is, without a "target:" opening.
+func recordedValue(g Gap) string {
+	v := targetText(g.Value)
+	if GapTarget(g) && slices.Contains(targetKeys, g.Area) && v != "" {
+		return targetPrefix + " " + v + notInPlace
+	}
+	return v
+}
+
+// targetBacklog lists the backlog entries the target gaps of rec still
+// need: one per gap decided move, or keep with a target, that no backlog
+// item names yet, so the work the adoption decided is not lost.
+func targetBacklog(rec Record) []string {
+	if rec.Adoption == nil {
+		return nil
+	}
+	var out []string
+	for _, g := range rec.Adoption.Gaps {
+		if !GapTarget(g) {
+			continue
+		}
+		head := fmt.Sprintf("adoption gap %s (%s)", g.ID, g.Area)
+		if slices.ContainsFunc(rec.Backlog, func(b BacklogItem) bool { return strings.HasPrefix(b.Text, head) }) {
+			continue
+		}
+		v := targetText(g.Value)
+		if v == "" {
+			v = "move to the way the process standard sets"
+		}
+		out = append(out, clip(fmt.Sprintf("%s: %s%s", head, v, notInPlace), maxProcessValue))
+	}
+	return out
 }
 
 // AdoptApplied is what ApplyAdoption did, or would do on a dry run.
@@ -110,6 +183,16 @@ type AdoptApplied struct {
 	// it is, such as being busy or on the base branch; set on a dry run
 	// only.
 	Refusal string
+	// Fresh is the base as apply read it after fetching, and Moved how far
+	// it moved since the audit, "" when it did not.
+	Fresh Freshness
+	Moved string
+	// Backlog are the backlog entries added for the gaps whose decided
+	// value is not in place yet, without an id on a dry run.
+	Backlog []BacklogItem
+	// Mismatches are the paths and globs of the process values that
+	// match no file at HEAD, as PathMismatches finds them.
+	Mismatches []string
 }
 
 // Keys lists the recorded process keys in order.
@@ -127,7 +210,7 @@ func (a AdoptApplied) Keys() []string { return slices.Sorted(maps.Keys(a.Values)
 // takes no direct commit on it. A dry run checks the same and works out
 // the steps, reporting a refusal of the checkout instead of returning it;
 // it changes nothing. Running it again records nothing new.
-func ApplyAdoption(ctx context.Context, s *state.Store, name string, dryRun bool) (AdoptApplied, error) {
+func ApplyAdoption(ctx context.Context, s *state.Store, name string, dryRun, allowStale bool) (AdoptApplied, error) {
 	p, rec, err := adoptionProject(ctx, s, name)
 	if err != nil {
 		return AdoptApplied{}, err
@@ -157,14 +240,29 @@ func ApplyAdoption(ctx context.Context, s *state.Store, name string, dryRun bool
 	}
 	merged := maps.Clone(committed)
 	maps.Copy(merged, a.Values)
+	now := time.Now()
+	a.Fresh = Refresh(ctx, p.Path, merged)
+	for _, w := range a.Fresh.Warnings(p.Path, now) {
+		fmt.Fprintln(noKeyOut, w)
+	}
+	a.Moved = MovedSince(ctx, p.Path, rec, a.Fresh)
+	stale := a.Fresh.Refusal(p.Path, allowStale, now)
 	if dryRun {
 		if err := checkCheckout(ctx, s, p); err != nil {
 			a.Refusal = err.Error()
 		} else if err := goingLiveBase(ctx, p.Path, rec, committed, merged); err != nil {
 			a.Refusal = err.Error()
+		} else if stale != nil {
+			a.Refusal = stale.Error()
+		}
+		for _, text := range targetBacklog(rec) {
+			a.Backlog = append(a.Backlog, BacklogItem{Text: text, Status: BacklogOpen})
 		}
 		a.Handbook = HandbookApply{Project: name, Adopt: rec.Handbook < HandbookVersion}
-		a.Handbook.Steps, err = PlanHandbook(ctx, p.Path, rec, merged)
+		if a.Handbook.Steps, err = PlanHandbook(ctx, p.Path, rec, merged); err != nil {
+			return a, err
+		}
+		a.Mismatches, err = PathMismatches(ctx, p.Path, merged)
 		return a, err
 	}
 	// Refuse before the first commit, so a refusal leaves nothing half
@@ -175,13 +273,16 @@ func ApplyAdoption(ctx context.Context, s *state.Store, name string, dryRun bool
 	if err := goingLiveBase(ctx, p.Path, rec, committed, merged); err != nil {
 		return a, err
 	}
+	if stale != nil {
+		return a, stale
+	}
 	if len(a.Values) > 0 {
 		set, err := setProcess(ctx, s, name, a.Values, true)
 		if err != nil {
 			return a, err
 		}
 		a.ProcessCommit = set.Commit
-		text := fmt.Sprintf("adoption decisions applied: recorded %s in %s", strings.Join(a.Keys(), ", "), ProcessPath)
+		text := fmt.Sprintf("%s%s: recorded %s in %s", stepApply, baseMark(a.Fresh), strings.Join(a.Keys(), ", "), ProcessPath)
 		if len(a.Replaced) > 0 {
 			text += fmt.Sprintf(", replacing the committed value of %s", strings.Join(slices.Sorted(maps.Keys(a.Replaced)), ", "))
 		}
@@ -192,10 +293,30 @@ func ApplyAdoption(ctx context.Context, s *state.Store, name string, dryRun bool
 			return a, err
 		}
 	}
+	if texts := targetBacklog(rec); len(texts) > 0 {
+		if _, err := Update(s, name, func(r *Record) error {
+			a.Backlog = nil
+			for _, text := range targetBacklog(*r) {
+				ids := make([]string, 0, len(r.Backlog))
+				for _, b := range r.Backlog {
+					ids = append(ids, b.ID)
+				}
+				it := BacklogItem{ID: nextID("B", ids), Text: text, At: stamp(now), Status: BacklogOpen}
+				r.Backlog = append(r.Backlog, it)
+				a.Backlog = append(a.Backlog, it)
+			}
+			return nil
+		}); err != nil {
+			return a, err
+		}
+	}
 	a.Handbook, err = applyHandbook(ctx, s, name, false, true)
 	if err != nil && a.ProcessCommit != "" {
 		err = fmt.Errorf("%w\nthe process values are committed in %s; once the cause is fixed, run hrk project adopt apply %s again to finish the handbook",
 			err, shortSHA(a.ProcessCommit), name)
+	}
+	if err == nil {
+		a.Mismatches, err = PathMismatches(ctx, p.Path, merged)
 	}
 	return a, err
 }
@@ -352,7 +473,7 @@ func gapsText(gaps []Gap) string {
 // front matter adopted-at is not a commit of HEAD's history, or that was
 // last committed before a gap was last decided, so it may list the gaps
 // as they were decided before.
-func baselineError(ctx context.Context, root string, rec Record) error {
+func baselineError(ctx context.Context, root string, rec Record, mergeBase, ref string) error {
 	name := rec.Name
 	rewrite := fmt.Sprintf("write it again on this branch: hrk project run %s --project %s, then retry once its runner has committed it", AdoptBaselineStage, name)
 	data, ok, err := committedFile(ctx, root, AdoptionPath)
@@ -384,6 +505,10 @@ func baselineError(ctx context.Context, root string, rec Record) error {
 	}
 	if _, err := git(ctx, root, "merge-base", "--is-ancestor", at, "HEAD"); err != nil {
 		return fmt.Errorf("adopted-at %s of the adoption baseline %s of %s is not in the history of HEAD; %s", at, AdoptionPath, name, rewrite)
+	}
+	if full, _ := git(ctx, root, "rev-parse", "--verify", "-q", at+"^{commit}"); mergeBase != "" && full != mergeBase {
+		return fmt.Errorf("adopted-at %s of the adoption baseline %s of %s is not %s, the merge base of HEAD and %s, so the baseline describes another commit, such as a local base branch behind %s; %s",
+			at, AdoptionPath, name, shortSHA(mergeBase), ref, ref, rewrite)
 	}
 	var decided time.Time
 	if rec.Adoption != nil {
@@ -497,4 +622,24 @@ func listedAfter(items []string) string {
 		return ""
 	}
 	return ": " + strings.Join(items, ", ")
+}
+
+// builtOnError refuses adopt finish while the as-built description at
+// HEAD of root names a built-on other than mergeBase, the merge base of
+// HEAD and ref: it would describe another commit, such as a local base
+// branch behind ref. No description, or no merge base, passes.
+func builtOnError(ctx context.Context, root, name, mergeBase, ref string) error {
+	data, ok, err := committedFile(ctx, root, AsBuiltPath)
+	if err != nil || !ok || mergeBase == "" {
+		return err
+	}
+	doc, err := ParseAsBuilt(data)
+	if err != nil {
+		return err
+	}
+	if full, _ := git(ctx, root, "rev-parse", "--verify", "-q", doc.BuiltOn+"^{commit}"); full == mergeBase {
+		return nil
+	}
+	return fmt.Errorf("built-on %s of %s is not %s, the merge base of HEAD and %s, so the description may describe another commit, such as a local base branch behind %s; check it against %s and set built-on to it, or write it again on this branch: hrk project run %s --project %s",
+		doc.BuiltOn, AsBuiltPath, shortSHA(mergeBase), ref, ref, shortSHA(mergeBase), AdoptDocsStage, name)
 }

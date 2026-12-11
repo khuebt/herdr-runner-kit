@@ -352,7 +352,8 @@ func MovedSince(ctx context.Context, root string, rec Record, f Freshness) strin
 	if err != nil || count == 0 {
 		return ""
 	}
-	line := fmt.Sprintf("the repository moved %d commit(s) on %s since the %s step at %s", count, f.Ref, strings.TrimPrefix(seen.Step, "adoption "), seen.Commit)
+	step := map[string]string{stepAudit: "adoption audit", stepApply: "adopt apply", stepFinish: "adopt finish"}[seen.Step]
+	line := fmt.Sprintf("the repository moved %d commit(s) on %s since the %s at %s", count, f.Ref, step, seen.Commit)
 	if count < MovedALot {
 		return line
 	}

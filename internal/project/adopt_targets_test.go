@@ -1,0 +1,106 @@
+package project
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+// targetGapsYAML holds a move, a keep the repository does not follow, a
+// move that is no process key, a file the repository keeps in place of a
+// layout file, and a review glob that matches nothing.
+const targetGapsYAML = `gaps:
+  - {id: A1, area: branch.base, documented: nothing, actual: PRs target main, evidence: facts, options: [keep], recommended: keep, value: main}
+  - {id: A2, area: hooks, documented: a commit-msg hook, actual: no hook, evidence: .husky missing, options: [move, skip], recommended: move, value: commit-msg checks the ticket key}
+  - {id: A3, area: release.process, documented: each deploy tags main, actual: no tag, evidence: git tag, options: [keep, move], recommended: keep, value: "target: each deploy tags main"}
+  - {id: A4, area: backup, documented: backup before deploy, actual: no backup, evidence: deploy.sh, options: [move, skip], recommended: move, value: back up the database before deploy}
+  - {id: A5, area: handbook/product/risks.md, documented: risks, actual: kept in docs/risks.md, evidence: docs/risks.md, options: [keep], recommended: keep, value: docs/risks.md}
+  - {id: A6, area: review.paths, documented: nothing, actual: income code, evidence: src, options: [keep], recommended: keep, value: "src/income/**, src/auth/**"}
+`
+
+func TestApplyAdoptionRecordsTargetsAndTheirBacklog(t *testing.T) {
+	s, dir := adoptRepo(t)
+	ctx := context.Background()
+	writeFile(t, dir, "docs/risks.md", "# Risks\n")
+	writeFile(t, dir, "src/auth/session.ts", "x\n")
+	writeFile(t, dir, HandbookIndex, "# Handbook\n\n- [Process](foundation/process.md)\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-q", "-m", "docs: own layout")
+	if _, err := ImportGaps(s, "demo-app", []byte(targetGapsYAML), AuditSource{}, adoptedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decideGaps(s, "", true); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "switch", "-q", "-c", "chore/adopt")
+
+	dry, err := applyAdoption(s, true)
+	if err != nil || len(dry.Backlog) != 3 || dry.Backlog[0].ID != "" {
+		t.Fatalf("dry run: %+v %v", dry.Backlog, err)
+	}
+	a, err := applyAdoption(s, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := CommittedProcess(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"hooks":           "target: commit-msg checks the ticket key; not in place yet",
+		"release.process": "target: each deploy tags main; not in place yet",
+		"branch.base":     "main",
+	} {
+		if values[key] != want {
+			t.Errorf("%s = %q, want %q", key, values[key], want)
+		}
+	}
+	var texts []string
+	for _, b := range load(t, s).Backlog {
+		texts = append(texts, b.ID+" "+b.Text)
+	}
+	want := []string{
+		"B1 adoption gap A2 (hooks): commit-msg checks the ticket key; not in place yet",
+		"B2 adoption gap A3 (release.process): each deploy tags main; not in place yet",
+		"B3 adoption gap A4 (backup): back up the database before deploy; not in place yet",
+	}
+	if strings.Join(texts, "\n") != strings.Join(want, "\n") || len(a.Backlog) != 3 {
+		t.Errorf("backlog:\n%s", strings.Join(texts, "\n"))
+	}
+
+	// The repository's own risks file stands in for the layout's: no
+	// duplicate, and the files added are linked from the index.
+	if ok, _ := exists(dir, "handbook/product/risks.md"); ok {
+		t.Error("handbook apply duplicated the risks file the adoption kept")
+	}
+	index := run(t, dir, "show", "HEAD:"+HandbookIndex)
+	if !strings.Contains(index, "## Standard layout files\n") || !strings.Contains(index, "(foundation/architecture.md)") || strings.Contains(index, "(product/risks.md)") {
+		t.Errorf("index:\n%s", index)
+	}
+	if strings.Join(a.Mismatches, "\n") != "review.paths glob src/income/** matches no file at HEAD" {
+		t.Errorf("mismatches: %q", a.Mismatches)
+	}
+
+	// Running it again adds no backlog item twice.
+	if a, err := applyAdoption(s, false); err != nil || len(a.Backlog) != 0 || len(load(t, s).Backlog) != 3 {
+		t.Errorf("apply again: %+v %v", a.Backlog, err)
+	}
+}
+
+func TestGapWarnings(t *testing.T) {
+	gaps, err := ParseGaps([]byte(targetGapsYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(GapWarnings(gaps), "\n")
+	if !strings.Contains(got, "A5 handbook/product/risks.md recommends keep while the docs and the repository differ") ||
+		strings.Contains(got, "A1 ") || strings.Contains(got, "A3 ") || strings.Contains(got, "all ") {
+		t.Errorf("warnings:\n%s", got)
+	}
+	for i := range gaps {
+		gaps[i].Recommended, gaps[i].Proposed = GapKeep, ""
+	}
+	if got := strings.Join(GapWarnings(gaps), "\n"); !strings.Contains(got, "the audit recommends keep for all 6 gaps") {
+		t.Errorf("all keep:\n%s", got)
+	}
+}

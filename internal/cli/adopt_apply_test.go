@@ -166,7 +166,8 @@ func TestProjectAdoptStale(t *testing.T) {
 	if _, err := runCLI("project", "register", dir, "--name", "demo-app", "--team", "solo"); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := runCLI("project", "adopt", "stale", "demo-app"); err != nil || out != "demo-app holds no "+project.AsBuiltPath+" at HEAD; nothing to check\n" {
+	if out, err := runCLI("project", "adopt", "stale", "demo-app"); err != nil || !strings.HasSuffix(out, "demo-app holds no "+project.AsBuiltPath+" at HEAD; nothing to check\n") ||
+		!strings.Contains(out, "has no remote to fetch, so the kit reads the local branch main as it is") {
 		t.Fatalf("stale without a description: %q %v", out, err)
 	}
 	commitFiles(t, dir, map[string]string{"src/orders.ts": "pay()\n"})
@@ -175,7 +176,7 @@ func TestProjectAdoptStale(t *testing.T) {
 		"## Orders\n- Paid by card. Evidence: `src/orders.ts:1`\n## Billing\n- Invoices: không rõ\n"})
 	out, err := runCLI("project", "adopt", "stale", "demo-app")
 	since := gitIn(t, dir, "rev-parse", "HEAD")
-	if err != nil || out != project.AsBuiltPath+" of demo-app: built on "+built[:12]+", last changed in "+since[:12]+", 1 evidence file(s); 0 stale, 1 current, 1 without evidence\nwithout evidence: Billing\n" {
+	if err != nil || !strings.HasSuffix(out, "\nbase: main at "+since[:12]+" (no remote: the local branch as it is)\n"+project.AsBuiltPath+" of demo-app: built on "+built[:12]+", last changed in "+since[:12]+", 1 evidence file(s); 0 stale, 1 current, 1 without evidence\nwithout evidence: Billing\n") {
 		t.Fatalf("stale on a fresh description: %q %v", out, err)
 	}
 	commitFiles(t, dir, map[string]string{"src/orders.ts": "pay(card)\n"})
