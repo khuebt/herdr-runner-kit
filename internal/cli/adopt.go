@@ -743,7 +743,7 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 			"the merge base of HEAD and origin/<base> as the adoption commit, which survives a squash " +
 			"merge, and the time, then commits the kit's rendered records (handbook/product/project.md and " +
 			"the files beside it) alone. Live projects have no milestones, so roadmap.md is skipped. " +
-			"Existing record files without the \"Generated from the project record\" marker are left unchanged, with a warning. " +
+			"Existing record files without a generated header (\"Generated from the project record\" or the one releases before 0.22.0 wrote) are left unchanged, with a warning. " +
 			"It refuses while HEAD holds no adoption baseline (" +
 			project.AdoptionPath + ", which the adopt-baseline runner writes); while the process standard misses a required " +
 			"item, counting the files a new project's scaffold milestone would write as missing; " +

@@ -29,9 +29,21 @@ var RenderedPaths = []string{SnapshotPath, DecisionsPath, BacklogPath, RoadmapPa
 const (
 	header          = "<!-- Generated from the project record. Do not edit by hand. -->\n"
 	generatedMarker = "Generated from the project record"
+	// legacyHeader is the stable part of the header releases before 0.22.0
+	// wrote into rendered files; the next render replaces it with header.
+	legacyHeader = "<!-- written by herdr-runner-kit from its project record"
 )
 
-// writable keeps existing files without the generation marker out of writes,
+// generated reports whether data carries a header the kit wrote: the
+// current marker, the earlier rendered-file header or the earlier process
+// standard header.
+func generated(data []byte) bool {
+	return bytes.Contains(data, []byte(generatedMarker)) ||
+		bytes.Contains(data, []byte(legacyHeader)) ||
+		bytes.Contains(data, []byte(legacyProcessLines[0][0]))
+}
+
+// writable keeps existing files without a generated header out of writes,
 // staging and rollback. The snapshot's marker follows its YAML front matter.
 func writable(root string, paths []string) ([]string, error) {
 	var allowed []string
@@ -50,12 +62,12 @@ func writable(root string, paths []string) ([]string, error) {
 			if err != nil {
 				return nil, fmt.Errorf("read %s: %w", rel, err)
 			}
-			if bytes.Contains(data, []byte(generatedMarker)) {
+			if generated(data) {
 				allowed = append(allowed, rel)
 				continue
 			}
 		}
-		fmt.Fprintf(noKeyOut, "warning: %s lacks the %q marker or is not a regular file; left unchanged and out of the records commit\n", rel, generatedMarker)
+		fmt.Fprintf(noKeyOut, "warning: %s carries no %q header or is not a regular file; left unchanged and out of the records commit\n", rel, generatedMarker)
 	}
 	return allowed, nil
 }

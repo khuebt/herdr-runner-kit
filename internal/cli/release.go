@@ -21,7 +21,7 @@ func newProjectRequestSyncCommand() *cobra.Command {
 			"request in backlog or rejected, which gets no code to carry its card, with the kit's rendered " +
 			"records: the backlog, whose Requests table lists every request, the snapshot and the " +
 			"decisions. Roadmap generation is skipped on live projects. Existing record files without " +
-			"the \"Generated from the project record\" marker are left unchanged, with a warning. " +
+			"a generated header (\"Generated from the project record\" or the one releases before 0.22.0 wrote) are left unchanged, with a warning. " +
 			"A card already in the checkout at " + project.RequestsDir + "/<KEY>.md is committed " +
 			"as it is; else the draft the request's runner wrote in its out folder is copied there first. " +
 			"Every card is refused when it names another key or looks like it holds a secret or contact " +

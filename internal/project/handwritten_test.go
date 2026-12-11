@@ -117,6 +117,41 @@ func TestCommitRegeneratesFilesWithAMarker(t *testing.T) {
 	}
 }
 
+// Files rendered before 0.22.0 carry the old header naming the kit; the
+// next records commit still regenerates them, with the current header.
+func TestCommitRegeneratesFilesWithTheOldHeader(t *testing.T) {
+	dir := newRepo(t)
+	s := registered(t, dir)
+	warned := captureWarnings(t)
+	old := "<!-- written by herdr-runner-kit from its project record; change it through herdr-runner-kit, not by hand -->\n"
+	for _, rel := range RenderedPaths {
+		writeFile(t, dir, rel, "---\ntitle: Previous record\n---\n"+old+"\nstale\n")
+	}
+	run(t, dir, "add", "handbook")
+	run(t, dir, "commit", "-q", "-m", "docs: records of an earlier release")
+	addDecision(t, s, "use SQLite")
+	if sha, err := Commit(context.Background(), s, "demo-app", "docs: records"); err != nil || sha == "" {
+		t.Fatalf("commit: %q %v", sha, err)
+	}
+	rec, err := Load(s, "demo-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range RenderedPaths {
+		want, err := Render(rec, rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := readFile(t, dir, rel)
+		if got != string(want) || !strings.Contains(got, header) || strings.Contains(got, "herdr") {
+			t.Errorf("%s was not regenerated with the current header:\n%s", rel, got)
+		}
+	}
+	if warned.Len() != 0 {
+		t.Errorf("warned about generated files: %q", warned.String())
+	}
+}
+
 func TestRecordsCommitPreservesEveryUnmarkedFile(t *testing.T) {
 	dir := newRepo(t)
 	s := registered(t, dir)
@@ -125,9 +160,8 @@ func TestRecordsCommitPreservesEveryUnmarkedFile(t *testing.T) {
 	for _, rel := range RenderedPaths {
 		originals[rel] = "# Team document\n\nKeep this exactly.\n"
 	}
-	// Earlier headers alone are not the required generation marker.
-	originals[ProcessPath] = legacyProcessLines[0][0] + "\n" + legacyProcessLines[1][0] + "\n"
-	originals[DecisionsPath] = "<!-- written by herdr-runner-kit from its project record -->\n# Decisions\n"
+	// A process standard without an earlier release's header is the team's.
+	originals[ProcessPath] = "# Process\n\nOur own words.\n"
 	for rel, text := range originals {
 		writeFile(t, dir, rel, text)
 	}
@@ -144,7 +178,8 @@ func TestRecordsCommitPreservesEveryUnmarkedFile(t *testing.T) {
 		if got := readFile(t, dir, rel); got != text {
 			t.Errorf("%s changed: %q", rel, got)
 		}
-		if !strings.Contains(warned.String(), "warning: "+rel) {
+		// A process standard without the old opening lines needs no refresh, so no warning.
+		if rel != ProcessPath && !strings.Contains(warned.String(), "warning: "+rel) {
 			t.Errorf("no preservation warning for %s: %q", rel, warned.String())
 		}
 	}
