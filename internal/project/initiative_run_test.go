@@ -470,14 +470,37 @@ func TestCloseInitiative(t *testing.T) {
 		t.Errorf("close on the base: %v", err)
 	}
 	run(t, dir, "switch", "-q", head)
+
+	// A phase card still holding the template's changelog line, and an
+	// epic with no card anywhere, are named.
+	phaseTemplate := "---\nkey: GCD-41\n---\n## Changelog line\ninternal, unless this phase changes what users see: then one sentence for them.\n"
+	writeFile(t, dir, RequestCardPath("GCD-41"), phaseTemplate)
+	run(t, dir, "add", RequestCardPath("GCD-41"))
+	run(t, dir, "commit", "-q", "-m", "docs: card of GCD-41")
+	if _, err := closeIt(nil); err == nil ||
+		!strings.Contains(err.Error(), "- P1 GCD-41: its card handbook/product/requests/GCD-41.md on HEAD still holds the card template's changelog line") ||
+		!strings.Contains(err.Error(), "- epic GCD-19: no card on this branch or on main, and its request runner left no draft") ||
+		strings.Contains(err.Error(), "P2 GCD-42") {
+		t.Errorf("template line and no epic card: %v", err)
+	}
+	writeFile(t, dir, RequestCardPath("GCD-41"), cardText("GCD-41", "internal"))
+	run(t, dir, "commit", "-q", "-am", "docs: changelog line of GCD-41")
+	// The epic's card is the draft its request runner wrote.
+	epic := load(t, s)
+	q, _ := findRequest(&epic, "GCD-19")
+	writeFile(t, s.TaskDir(q.LastTask()), "out/GCD-19.md", cardText("GCD-19", "internal"))
 	before := run(t, dir, "rev-parse", "HEAD")
 
 	c, err := closeIt(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(c.Phases, []string{"P1 GCD-41", "P2 GCD-42"}) || !slices.Equal(c.Settled, []string{"GCD-19", "GCD-31"}) || c.Commit == "" {
+	if !slices.Equal(c.Phases, []string{"P1 GCD-41", "P2 GCD-42"}) || !slices.Equal(c.Settled, []string{"GCD-19", "GCD-31"}) || c.Commit == "" ||
+		c.EpicCard != RequestCardPath("GCD-19") {
 		t.Errorf("closed = %+v", c)
+	}
+	if got := run(t, dir, "show", "HEAD:"+RequestCardPath("GCD-19")); got != strings.TrimSpace(cardText("GCD-19", "internal")) {
+		t.Errorf("epic card committed:\n%s", got)
 	}
 	if got := run(t, dir, "log", "-1", "--format=%s"); !strings.Contains(got, "close initiative ai-agent") || run(t, dir, "rev-parse", "HEAD^") != before {
 		t.Errorf("commit %q", got)
@@ -799,7 +822,8 @@ func TestCloseRefusesAPhaseThePackDropped(t *testing.T) {
 	if next := report().initiativeNext(); !strings.Contains(next, "every phase request of initiative ai-agent is merged: close it") {
 		t.Errorf("next: %q", next)
 	}
-	if c, err := closeIt(); err != nil || !slices.Equal(c.Phases, []string{"P1 GCD-41"}) {
+	commitCard(t, dir, "GCD-19", "internal")
+	if c, err := closeIt(); err != nil || !slices.Equal(c.Phases, []string{"P1 GCD-41"}) || c.EpicCard != "" {
 		t.Errorf("close: %+v %v", c, err)
 	}
 }

@@ -713,6 +713,9 @@ type InitiativeClosed struct {
 	// the scope requests the approved pack took in.
 	Settled []string
 	Commit  string
+	// EpicCard is the card of the epic committed with the records, "" when
+	// the branch already held it.
+	EpicCard string
 }
 
 // CloseInitiative records initiative o.Slug of live project p closed once
@@ -768,6 +771,17 @@ func CloseInitiative(ctx context.Context, s *state.Store, p state.Project, o Ini
 		}
 		runners = PhaseRunners(p.Name, run.Pack.Phases, tasks)
 	}
+	cards, err := phaseCardsUnfilled(ctx, p.Path, run)
+	if err != nil {
+		return InitiativeClosed{}, err
+	}
+	epic, noEpic, err := epicCard(ctx, s, p.Path, rec, run)
+	if err != nil {
+		return InitiativeClosed{}, err
+	}
+	if noEpic != "" {
+		cards = append(cards, noEpic)
+	}
 	out := InitiativeClosed{Slug: in.Slug, Epic: in.Epic}
 	_, err = Update(s, p.Name, func(rec *Record) error {
 		cur, err := findInitiative(rec, in.Slug)
@@ -786,8 +800,9 @@ func CloseInitiative(ctx context.Context, s *state.Store, p state.Project, o Ini
 			}
 		}
 		missing = append(missing, droppedPhases(*rec, in.Slug, run.Pack.Phases, p.Name, tasks)...)
+		missing = append(missing, cards...)
 		if len(missing) > 0 {
-			return fmt.Errorf("initiative %s cannot close yet; every phase of pack %s needs a done runner, its review when it takes one, and its branch merged, and no phase the pack dropped may be unfinished:\n%s",
+			return fmt.Errorf("initiative %s cannot close yet; every phase of pack %s needs a done runner, its review when it takes one, its branch merged and a changelog line on its card, the epic needs a card, and no phase the pack dropped may be unfinished:\n%s",
 				in.Slug, in.Gate.Version, strings.Join(missing, "\n"))
 		}
 		out.Settled = out.Settled[:0]
@@ -815,12 +830,100 @@ func CloseInitiative(ctx context.Context, s *state.Store, p state.Project, o Ini
 		return InitiativeClosed{}, err
 	}
 	msg := WithTicket(run.Values["commit.format"], in.Epic, "docs(project): close initiative "+in.Slug)
-	sha, err := Commit(ctx, s, p.Name, msg)
+	sha, err := commitClose(ctx, s, p, msg, epic)
 	if err != nil {
 		return out, fmt.Errorf("initiative %s is closed in the kit's record, but its records are not committed: %w", in.Slug, err)
 	}
-	out.Commit = sha
+	out.Commit, out.EpicCard = sha, epic.rel
 	return out, nil
+}
+
+// closingCard is the card of an initiative's epic that close commits with
+// the records: rel, and the draft its request runner wrote when the
+// checkout lacks the card. rel is "" when the branch already commits it.
+type closingCard struct {
+	rel   string
+	draft []byte
+}
+
+// epicCard finds the card of run's epic for close to commit, so release
+// notes find its changelog line: none when HEAD or the base branch commits
+// it already, the card in the checkout when it is there uncommitted, else
+// the draft its request runner wrote. When there is none of them, missing
+// says, as a line of close's refusal, how to write it.
+func epicCard(ctx context.Context, s *state.Store, root string, rec Record, run InitiativeRun) (c closingCard, missing string, err error) {
+	key := run.Initiative.Epic
+	rel := RequestCardPath(key)
+	if refHolding(ctx, root, rel, "HEAD", run.Base, "origin/"+run.Base) != "" {
+		return closingCard{}, "", nil
+	}
+	if data, found, err := readRepoFile(root, rel); err != nil {
+		return closingCard{}, "", err
+	} else if found {
+		if err := checkCard(key, "the card "+rel, data); err != nil {
+			return closingCard{}, "", fmt.Errorf("%w; fix it, then close again", err)
+		}
+		return closingCard{rel: rel}, "", nil
+	}
+	q, err := findRequest(&rec, key)
+	if err != nil {
+		return closingCard{}, "", err
+	}
+	draft, err := syncDraft(s, *q)
+	if err != nil {
+		return closingCard{}, "", err
+	}
+	if draft == nil {
+		return closingCard{}, fmt.Sprintf("- epic %s: no card on this branch or on %s, and its request runner left no draft; write %s from the skill's card template %s, its changelog line \"internal\" when the phases' lines tell users everything; close commits it with the records",
+			key, run.Base, rel, requestCardTemplate), nil
+	}
+	return closingCard{rel: rel, draft: draft}, "", nil
+}
+
+// commitClose commits the records of a closed initiative with the card of
+// its epic, writing the card from its draft first.
+func commitClose(ctx context.Context, s *state.Store, p state.Project, msg string, epic closingCard) (string, error) {
+	unlock, err := s.LockProject(p.Name, "checkout")
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if epic.rel == "" {
+		return commitRendered(ctx, s, p, msg, RenderedPaths)
+	}
+	if epic.draft != nil {
+		if err := writeNew(p.Path, epic.rel, epic.draft, 0o644); err != nil {
+			return "", err
+		}
+	}
+	if o, err := gitLocked(ctx, p.Path, "add", "--", epic.rel); err != nil {
+		return "", fmt.Errorf("git add: %s", firstLine(o, err))
+	}
+	return commitRendered(ctx, s, p, msg, RenderedPaths, epic.rel)
+}
+
+// phaseCardsUnfilled lists, one line each, the phases of run whose card
+// still holds the phase card template's changelog line, as HEAD of the
+// checkout at root commits it, else as the base branch does once the
+// phase is merged: release notes would refuse it.
+func phaseCardsUnfilled(ctx context.Context, root string, run InitiativeRun) ([]string, error) {
+	var lines []string
+	for _, ph := range run.Pack.Phases {
+		rel := RequestCardPath(ph.Ticket)
+		ref := refHolding(ctx, root, rel, "HEAD", run.Base, "origin/"+run.Base)
+		if ref == "" {
+			continue
+		}
+		data, err := git(ctx, root, "show", ref+":"+rel)
+		if err != nil {
+			return nil, err
+		}
+		if templateChangelog([]byte(data)) {
+			lines = append(lines, fmt.Sprintf("- %s %s: its card %s on %s still holds the card template's changelog line; write one sentence for the product's users, or \"internal\" when they see no change, under %q and commit it on this branch",
+				ph.ID, ph.Ticket, rel, ref, "## "+changelogSection))
+		}
+	}
+	return lines, nil
 }
 
 // phaseMissing says what phase ph of initiative slug still lacks before

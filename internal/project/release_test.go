@@ -107,6 +107,7 @@ func TestCardChangelogDropsInternalLinesAndTicketKeys(t *testing.T) {
 		{"internal with a reason", "Internal (refactor only).", nil, ""},
 		{"names shaped like keys stay", "Checksums now use SHA-256, UTF-8 and ISO-8601 days; fixes CVE-2026-1234.", []string{"Checksums now use SHA-256, UTF-8 and ISO-8601 days; fixes CVE-2026-1234."}, ""},
 		{"template left as it is", "One sentence for the product's users, or \"internal\" when users see no change.", nil, ""},
+		{"phase template left as it is", "internal, unless this phase changes what users see: then one sentence for them.", nil, ""},
 		{"empty", "", nil, ""},
 		{"lower case key", "Fixes gcd-25 filter.", []string{"Fixes filter."}, ""},
 		{"key inside a bracket", "Filter chats (see GCD-25).", []string{"Filter chats (see)."}, ""},
@@ -287,7 +288,26 @@ func TestReleaseNotesRefusals(t *testing.T) {
 	run(t, dir, "add", RequestCardPath("GCD-21"))
 	run(t, dir, "commit", "-q", "-m", "docs: card of GCD-21")
 	addRequests(t, s, Request{Key: "GCD-21", Status: RequestMerged})
-	refused("without cards", "merged request(s) GCD-20, GCD-21 is not committed on this branch")
+	refused("a card without the section", "the committed card of merged request(s) GCD-21 has no \"## Changelog line\" section")
+	commitCard(t, dir, "GCD-21", "internal")
+	refused("a card not committed", "- GCD-20: no branch the kit reads holds handbook/product/requests/GCD-20.md; write it from the skill's card template")
+
+	// A card on the base branch only is merged in.
+	run(t, dir, "switch", "-q", "main")
+	commitCard(t, dir, "GCD-20", "internal")
+	run(t, dir, "switch", "-q", "release/v1.3.0")
+	refused("a card on the base only", "- GCD-20: main holds handbook/product/requests/GCD-20.md, this branch does not; merge it into this branch: git -C "+dir+" merge main")
+	run(t, dir, "merge", "-q", "main")
+
+	// A card still holding the request or the phase card template's line
+	// is refused with its key, never released as a line.
+	for _, line := range []string{
+		"One sentence for the product's users, or \"internal\" when users see no change.",
+		"internal, unless this phase changes what users see: then one sentence for them.",
+	} {
+		commitCard(t, dir, "GCD-21", line)
+		refused("the template line "+line, "the card of merged request(s) GCD-21 still holds the card template's changelog line")
+	}
 }
 
 func TestReleaseNotesWithTheRepositorysOwnTool(t *testing.T) {

@@ -770,7 +770,11 @@ func closeInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o sta
 	}
 	fmt.Fprintln(out)
 	if c.Commit != "" {
-		fmt.Fprintf(out, "records committed in %s on the current branch\n", c.Commit)
+		fmt.Fprintf(out, "records committed in %s on the current branch", c.Commit)
+		if c.EpicCard != "" {
+			fmt.Fprintf(out, ", with the card of epic %s (%s)", c.Epic, c.EpicCard)
+		}
+		fmt.Fprintln(out)
 	}
 	_, err = fmt.Fprintln(out, "no release branch and no changelog entry: release notes publish the merged requests")
 	return err
