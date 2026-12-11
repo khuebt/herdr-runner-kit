@@ -141,6 +141,16 @@ type StageData struct {
 	RequestFacts string
 	ReviewPaths  string
 	Recent       string
+	// The delta-pack stage's inputs: the initiative's slug, the folder of
+	// its packs, its epic's ticket key, the previous pack's file, "" for
+	// the first, and the draft card of the request runner, "" when none;
+	// it also reads RequestCard, ReviewPaths, DefaultBranch, RequestFacts
+	// and PackVersion.
+	Initiative    string
+	InitiativeDir string
+	Epic          string
+	PreviousPack  string
+	DraftCard     string
 	// Milestone stages: the milestone, its folder and plan, and the
 	// branch merged work lands on. MilestoneTitle, Features, Backlog and
 	// Reference are already fenced as untrusted data, or empty.
@@ -225,8 +235,8 @@ func Stages() ([]Stage, error) {
 }
 
 // StageNames lists the stages project run starts: every stage template
-// but the milestone ones and the request stage, which project request
-// starts.
+// but the milestone ones, the request stage, which project request starts,
+// and the delta-pack stage, which project initiative pack starts.
 func StageNames() []string {
 	stages, err := Stages()
 	if err != nil {
@@ -234,7 +244,7 @@ func StageNames() []string {
 	}
 	names := make([]string, 0, len(stages))
 	for _, s := range stages {
-		if !s.Milestone && s.Name != RequestStage {
+		if !s.Milestone && s.Name != RequestStage && s.Name != DeltaPackStage {
 			names = append(names, s.Name)
 		}
 	}
@@ -587,6 +597,19 @@ func Preamble(h task.Harness, rec Record, root, stage, ticket string, code bool)
 			return "", err
 		}
 		d.PackVersion = n + 1
+	}
+	if name == DeltaPackStage {
+		// So does the delta-pack runner, in the folder of the initiative
+		// of its ticket; with none recorded, it may write only under the
+		// initiatives folder.
+		if i := slices.IndexFunc(rec.Initiatives, func(in Initiative) bool { return in.Epic == ticket }); i >= 0 && ticket != "" {
+			slug := rec.Initiatives[i].Slug
+			n, err := committedPackIn(context.Background(), root, InitiativeDir(slug))
+			if err != nil {
+				return "", err
+			}
+			d.Initiative, d.InitiativeDir, d.PackVersion = slug, InitiativeDir(slug), n+1
+		}
 	}
 	if s, err := LoadStage(name); err == nil {
 		if d.Outputs, err = s.RenderOutputs(d.StageData); err != nil {

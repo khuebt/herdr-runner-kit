@@ -32,24 +32,26 @@ func LiveRefusedStage(stage string) bool {
 const baseBranchKey = "branch.base"
 
 // refuseLive refuses what, a step of the lifecycle of a project discovered
-// from a brief, on a live project. A live project runs no gate outcome,
-// milestone or graduation: its work arrives as requests, and large work
-// goes to initiatives in a later release. Planned milestones of a project
-// adopted while they were planned stay in the record, unrun.
+// from a brief, on a live project. A live project runs no spec or pack gate
+// outcome, milestone or graduation: its work arrives as requests, and
+// large work goes to initiatives, each with its own delta pack and gate.
+// Planned milestones of a project adopted while they were planned stay in
+// the record, unrun.
 func refuseLive(rec Record, what string) error {
 	if !rec.Live() {
 		return nil
 	}
-	return fmt.Errorf("%s is a live project: %s does not apply to it, since a live project has no spec or pack, runs no milestone (planned ones stay in the record, unrun) and does not graduate; take the work as a request by its ticket key: %s (initiatives for large work arrive in a later release)",
-		rec.Name, what, requestHint(rec.Name))
+	return fmt.Errorf("%s is a live project: %s does not apply to it, since a live project has no spec or pack, runs no milestone (planned ones stay in the record, unrun) and does not graduate; take the work as a request by its ticket key: %s, and large work as an initiative with its own delta pack: hrk project initiative pack <KEY> --project %s",
+		rec.Name, what, requestHint(rec.Name), rec.Name)
 }
 
 // liveStageError refuses a stage that project run starts on a live
 // project: the discovery stages, which a live repository's docs stand in
 // for, the change request stage, which requests replace, and graduation,
-// which builds on them. The request stage runs on live projects only.
+// which builds on them. The request and delta-pack stages run on live
+// projects only.
 func liveStageError(rec Record, s Stage) error {
-	if s.Name == RequestStage {
+	if s.Name == RequestStage || s.Name == DeltaPackStage {
 		return requireLive(rec)
 	}
 	if !rec.Live() || s.Milestone {

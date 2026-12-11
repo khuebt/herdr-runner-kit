@@ -97,6 +97,12 @@ func liveRecord() Record {
 		Status: RequestInProgress, Source: "Jira GCD-25", Opened: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC),
 		Branch: "GCD-25-filter-chats", Tasks: []string{"t12", "t14"},
 	}}
+	rec.Initiatives = []Initiative{{
+		Slug: "ai-agent", Epic: "GCD-19", Title: "AI agent", Opened: time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC),
+		Gate:       Gate{Status: GateApproved, Version: "v1", By: "Sun", At: time.Date(2026, 12, 11, 11, 0, 0, 0, time.UTC), Content: "9f1c2d3e"},
+		Reapproval: Reapproval{Needed: true, Reason: "scope changed by GCD-31"},
+		Tasks:      []string{"t20"},
+	}}
 	return rec
 }
 
@@ -107,9 +113,11 @@ func TestRecordLiveSnapshotRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"manifestVersion: 7\n", "mode: live\n", "adoption:\n", "commit: c920f4b0d2a0", "  gaps:\n", "choice: keep\n",
+		"manifestVersion: 8\n", "mode: live\n", "adoption:\n", "commit: c920f4b0d2a0", "  gaps:\n", "choice: keep\n",
 		"## Adoption gaps\n\n- A1 release.process: keep, PR into master; each deploy is a release\n- A8 files.pr-template: skip\n",
 		"requests:\n  - key: GCD-25\n", "route: fix\n", "branch: GCD-25-filter-chats\n",
+		"initiatives:\n  - slug: ai-agent\n    epic: GCD-19\n", "content: 9f1c2d3e\n",
+		"- Initiative ai-agent (GCD-19): approved v1 by Sun on 2026-12-11; re-approval needed: scope changed by GCD-31\n",
 	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("snapshot lacks %q:\n%s", want, data)
@@ -119,16 +127,16 @@ func TestRecordLiveSnapshotRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "t12") {
-		t.Errorf("the snapshot holds the request's local task ids:\n%s", data)
+	if strings.Contains(string(data), "t12") || strings.Contains(string(data), "t20") {
+		t.Errorf("the snapshot holds local task ids:\n%s", data)
 	}
-	rec.Changes[0].Task, rec.Requests[0].Tasks = "", nil
+	rec.Changes[0].Task, rec.Requests[0].Tasks, rec.Initiatives[0].Tasks = "", nil, nil
 	if !reflect.DeepEqual(got, rec) || !got.Live() {
 		t.Fatalf("round trip:\n got %+v\nwant %+v", got, rec)
 	}
 }
 
-func TestRecordReadsVersion4To7(t *testing.T) {
+func TestRecordReadsVersion4To8(t *testing.T) {
 	v4 := "---\nmanifestVersion: 4\nname: demo-app\ntype: cli\ntrack: standard\nteam: small\nhandbook: 1\ntagFormat: v0.{N}.0\nparallelWarning: 3\n---\n"
 	rec, err := ParseSnapshot([]byte(v4))
 	if err != nil || rec.Live() || rec.Adoption != nil || rec.Handbook != 1 || rec.Team != TeamSmall {
@@ -148,9 +156,14 @@ func TestRecordReadsVersion4To7(t *testing.T) {
 	if rec, err = ParseSnapshot([]byte(v7)); err != nil || len(rec.Requests) != 1 || rec.Requests[0].Key != "GCD-25" || rec.Requests[0].Status != RequestIntake {
 		t.Fatalf("version 7 snapshot: %+v %v", rec, err)
 	}
+	v8 := strings.Replace(v7, "manifestVersion: 7\n", "manifestVersion: 8\n", 1)
+	v8 = strings.Replace(v8, "    status: intake\n", "    status: intake\ninitiatives:\n  - slug: ai-agent\n    epic: GCD-25\n    gate: {}\n    reapproval:\n      needed: false\n", 1)
+	if rec, err = ParseSnapshot([]byte(v8)); err != nil || len(rec.Initiatives) != 1 || rec.Initiatives[0].Epic != "GCD-25" {
+		t.Fatalf("version 8 snapshot: %+v %v", rec, err)
+	}
 	// A newer manifest is refused before its fields are read.
-	if _, err = ParseSnapshot([]byte(strings.Replace(v7, "manifestVersion: 7\n", "manifestVersion: 8\n", 1))); err == nil || !strings.Contains(err.Error(), "upgrade herdr-runner-kit") {
-		t.Fatalf("version 8 snapshot: %v", err)
+	if _, err = ParseSnapshot([]byte(strings.Replace(v8, "manifestVersion: 8\n", "manifestVersion: 9\n", 1))); err == nil || !strings.Contains(err.Error(), "upgrade herdr-runner-kit") {
+		t.Fatalf("version 9 snapshot: %v", err)
 	}
 
 	s := openStore(t)
@@ -190,7 +203,7 @@ func TestRecordReadsVersion4To7(t *testing.T) {
 	if _, err := Update(s, "demo-app", func(*Record) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if got := load(t, s); got.ManifestVersion != 7 || got.Requests[0].Key != "GCD-25" {
+	if got := load(t, s); got.ManifestVersion != ManifestVersion || got.Requests[0].Key != "GCD-25" || len(got.Initiatives) != 0 {
 		t.Fatalf("version 7 record after an update: %+v", got)
 	}
 }
@@ -222,7 +235,7 @@ func TestRecordStrictParse(t *testing.T) {
 	}
 	for _, c := range []struct{ name, doc, want string }{
 		{"unknown field", strings.Replace(valid, "track: standard\n", "track: standard\nextra: 1\n", 1), "field extra not found"},
-		{"newer manifest", strings.Replace(valid, "manifestVersion: 1\n", "manifestVersion: 8\nfuture: x\n", 1), "upgrade herdr-runner-kit"},
+		{"newer manifest", strings.Replace(valid, "manifestVersion: 1\n", "manifestVersion: 9\nfuture: x\n", 1), "upgrade herdr-runner-kit"},
 		{"no manifest", strings.Replace(valid, "manifestVersion: 1\n", "", 1), "no manifestVersion"},
 		{"bad type", strings.Replace(valid, "type: cli", "type: game", 1), "project type"},
 		{"bad name", strings.Replace(valid, "name: demo-app", "name: Demo", 1), "invalid project name"},
@@ -276,7 +289,7 @@ func TestRecordLoadSaveUpdate(t *testing.T) {
 	if got := load(t, s); got.ManifestVersion != ManifestVersion || got.Type != "cli" {
 		t.Fatalf("older record after an update: %+v", got)
 	}
-	newer := `{"manifestVersion": 8, "name": "demo-app"}`
+	newer := `{"manifestVersion": 9, "name": "demo-app"}`
 	if err := os.WriteFile(filepath.Join(s.ProjectDir("demo-app"), "record.json"), []byte(newer), 0o600); err != nil {
 		t.Fatal(err)
 	}

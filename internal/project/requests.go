@@ -48,8 +48,9 @@ var RequestStatuses = []string{
 // RequestMoves are the statuses project request set moves a request to.
 var RequestMoves = []string{RequestReady, RequestBacklog, RequestRejected}
 
-// RequestClasses are the sizes of a request.
-var RequestClasses = []string{"small", "medium", "large"}
+// RequestClasses are the sizes of a request, then ClassScope, a change to
+// the approved scope of an initiative.
+var RequestClasses = []string{"small", "medium", "large", ClassScope}
 
 // Routes a request's work takes: a fix runner, a code runner with an
 // independent review, or an initiative, written as initiative:<slug>.
@@ -326,6 +327,10 @@ func OpenRequest(ctx context.Context, s *state.Store, p state.Project, o Request
 	if err := checkNewRequest(rec, o); err != nil {
 		return RequestOpened{}, err
 	}
+	q := Request{Key: o.Key, Class: o.Class, Initiative: o.Initiative}
+	if err := reopenInitiative(&rec, q); err != nil {
+		return RequestOpened{}, err
+	}
 	brief, name, err := requestBrief(o)
 	if err != nil {
 		return RequestOpened{}, err
@@ -343,12 +348,15 @@ func OpenRequest(ctx context.Context, s *state.Store, p state.Project, o Request
 	if o.Now.IsZero() {
 		o.Now = time.Now()
 	}
-	q := Request{
+	q = Request{
 		Key: o.Key, Title: clip(o.Title, maxNote), Class: o.Class, Initiative: o.Initiative,
 		Status: RequestIntake, Source: clip(o.Source, maxNote), Opened: stamp(o.Now),
 	}
 	if _, err := Update(s, p.Name, func(rec *Record) error {
 		if err := checkNewRequest(*rec, o); err != nil {
+			return err
+		}
+		if err := reopenInitiative(rec, q); err != nil {
 			return err
 		}
 		if o.From != "" {
@@ -633,6 +641,7 @@ func DropRequest(s *state.Store, p state.Project, opened RequestOpened) error {
 		if i < 0 || len(rec.Requests[i].Tasks) > 0 {
 			return fmt.Errorf("request %s cannot be dropped", key)
 		}
+		releaseInitiative(rec, rec.Requests[i])
 		rec.Requests = slices.Delete(rec.Requests, i, i+1)
 		if opened.From != "" {
 			if j := slices.IndexFunc(rec.Backlog, func(it BacklogItem) bool { return it.ID == opened.From && it.To == key }); j >= 0 {
@@ -795,6 +804,7 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 		if q.Status == o.Status {
 			return fmt.Errorf("%s is already %s", q.Key, q.Status)
 		}
+		wasScope := q.Class == ClassScope
 		if o.Status == RequestReady {
 			q.Class = firstOf(o.Class, report.Class, q.Class)
 			q.Route = firstOf(o.Route, report.Route, q.Route)
@@ -811,6 +821,14 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 			if err := checkReady(*q); err != nil {
 				return err
 			}
+			// A request taken in as a scope change reopened the gate then,
+			// unless it was rejected or put in the backlog since, which
+			// took it back.
+			if !wasScope || q.Status == RequestBacklog || q.Status == RequestRejected {
+				if err := reopenInitiative(rec, *q); err != nil {
+					return err
+				}
+			}
 		}
 		from := q.Status
 		q.Status = o.Status
@@ -824,6 +842,9 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 		text += " by " + o.By
 		if o.Note != "" {
 			text += ": " + o.Note
+		}
+		if (o.Status == RequestBacklog || o.Status == RequestRejected) && releaseInitiative(rec, *q) {
+			text += fmt.Sprintf("; initiative %s no longer waits on it for re-approval", q.Initiative)
 		}
 		rec.Decisions = append(rec.Decisions, Decision{At: stamp(o.Now), Text: text})
 		out.Request = *q
@@ -841,6 +862,9 @@ func checkReady(q Request) error {
 			q.Key, strings.Join(RequestClasses, "|"), RouteFix, RouteCodeReview, routeInitiative)
 	case q.Class == "large" && !strings.HasPrefix(q.Route, routeInitiative):
 		return fmt.Errorf("%s is large, so its route is an initiative: --route %s<slug>", q.Key, routeInitiative)
+	case q.Class == ClassScope && (q.Initiative == "" || q.Route != routeInitiative+q.Initiative):
+		return fmt.Errorf("%s changes the scope of an initiative, so it names the initiative (--initiative at intake) and takes its route: --route %s%s",
+			q.Key, routeInitiative, firstOf(q.Initiative, "<slug>"))
 	}
 	return nil
 }

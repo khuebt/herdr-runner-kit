@@ -83,7 +83,10 @@ type Report struct {
 	DraftTask string
 	Ready     *Request
 	Started   map[string]string
-	Now       time.Time
+	// Initiatives are the gates of a live project's initiatives as their
+	// committed packs show them; the caller reads them.
+	Initiatives []InitiativeGate
+	Now         time.Time
 }
 
 // Status builds the report of a registered project from its record (nil
@@ -115,7 +118,9 @@ func Status(rec *Record, reg state.Project, tasks []*task.Task, now time.Time) R
 		r.Stage = ModeLive // a live project runs no discovery stage
 		r.Drafted, r.DraftTask = draftedRequest(*rec, tasks)
 		r.Started = startedRequests(reg.Name, tasks)
-		if i := slices.IndexFunc(rec.Requests, func(q Request) bool { return q.Status == RequestReady && r.Started[q.Key] == "" }); i >= 0 {
+		if i := slices.IndexFunc(rec.Requests, func(q Request) bool {
+			return q.Status == RequestReady && r.Started[q.Key] == "" && (q.Class != ClassScope || scopeWaiting(*rec, q))
+		}); i >= 0 {
 			r.Ready = &rec.Requests[i]
 		}
 	}
@@ -204,6 +209,9 @@ func (r Report) Text() string {
 			b.WriteString("warning: " + r.BaseWarning + "\n")
 		}
 		b.WriteString("requests: " + requestsLine(rec.Requests, r.Started) + "\n")
+		if len(rec.Initiatives) > 0 {
+			b.WriteString("initiatives: " + initiativesLine(*rec, r.Initiatives) + "\n")
+		}
 		for _, q := range rec.Requests {
 			if requestOpen(q.Status) && q.CheckoutWarning != "" {
 				b.WriteString(oneLine(q.CheckoutWarning) + "\n")
@@ -501,10 +509,25 @@ func (r Report) liveNext() string {
 	if next := r.processNext(); next != "" {
 		return next
 	}
+	i := slices.IndexFunc(r.Initiatives, func(g InitiativeGate) bool { return g.Waiting() })
 	switch q := r.Drafted; {
 	case q != nil:
 		return fmt.Sprintf("the draft card of request %s is in the out folder of %s (hrk show %s): ask the user its open questions in one round, then record the decision: hrk project request set %s ready|backlog|rejected --project %s",
 			q.Key, r.DraftTask, r.DraftTask, q.Key, r.Name)
+	case i >= 0:
+		g := r.Initiatives[i]
+		return fmt.Sprintf("the delta pack of initiative %s is committed at %s/%s: ask the user to read it, then record their decision: hrk project initiative approve|changes|reject %s --by <name> --project %s",
+			g.Initiative.Slug, InitiativePackDir(g.Initiative.Slug, g.Gate.Committed), DeltaPackFile, g.Initiative.Slug, r.Name)
+	case r.Ready != nil && r.Ready.Class == ClassScope:
+		epic := r.Ready.Initiative
+		if in, err := findInitiative(r.Record, r.Ready.Initiative); err == nil {
+			epic = in.Epic
+		}
+		return fmt.Sprintf("request %s changes the approved scope of initiative %s: have its next delta pack take the change in: hrk project initiative pack %s --project %s --stdin",
+			r.Ready.Key, r.Ready.Initiative, epic, r.Name)
+	case r.Ready != nil && strings.HasPrefix(r.Ready.Route, routeInitiative):
+		return fmt.Sprintf("request %s is ready for initiative %s: start its delta pack: hrk project initiative pack %s --project %s",
+			r.Ready.Key, strings.TrimPrefix(r.Ready.Route, routeInitiative), r.Ready.Key, r.Name)
 	case r.Ready != nil:
 		return fmt.Sprintf("request %s is ready (%s, %s): spawn its work on its own branch, naming its ticket: hrk spawn --project %s --ticket %s --stdin (hrk project request start arrives in a later release)",
 			r.Ready.Key, orDash(r.Ready.Class), orDash(r.Ready.Route), r.Name, r.Ready.Key)

@@ -1,7 +1,7 @@
 ---
 key: <KEY>
 title: <one line in your own words>
-class: <small|medium|large>
+class: <small|medium|large|scope>
 source: <where the request came from, such as "Jira <KEY>; chat 2026-12-10"; no names of private people, no contact details>
 opened: <YYYY-MM-DD>
 route: <fix|code+review|initiative:<slug>>

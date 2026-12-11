@@ -102,7 +102,13 @@ func CommittedSpec(ctx context.Context, root string) (SpecInfo, bool, error) {
 // CommittedPackVersion returns the highest pack version of rec's project
 // committed at HEAD, or 0 when there is none.
 func CommittedPackVersion(ctx context.Context, root string, rec Record) (int, error) {
-	out, err := git(ctx, root, "ls-tree", "-d", "--name-only", "HEAD", "--", ApprovalFolder(rec)+"/")
+	return committedPackIn(ctx, root, ApprovalFolder(rec))
+}
+
+// committedPackIn returns the highest version of the pack-v<n> folders
+// committed at HEAD under dir, or 0 when there is none.
+func committedPackIn(ctx context.Context, root, dir string) (int, error) {
+	out, err := git(ctx, root, "ls-tree", "-d", "--name-only", "HEAD", "--", dir+"/")
 	if err != nil {
 		return 0, err
 	}
@@ -170,6 +176,10 @@ type GateState struct {
 	// Changed is set when the content committed for the outcome's version
 	// is not the content the outcome was recorded for.
 	Changed bool
+	// Missing is set, for an initiative's gate only, when HEAD no longer
+	// holds the pack folder the outcome was recorded for, renamed or
+	// deleted since; Changed is then set too.
+	Missing bool
 }
 
 // ReadGate reads gate name of rec's project in root. Openness is derived
@@ -196,24 +206,50 @@ func ReadGate(ctx context.Context, root string, rec Record, name string) (GateSt
 			return g, nil
 		}
 	case GatePack:
-		g.Outcome = rec.Gates.Pack
-		var err error
-		if g.Committed, err = CommittedPackVersion(ctx, root, rec); err != nil {
-			return g, err
-		}
+		// Each pack version keeps its own folder.
+		pack, err := readPackGate(ctx, root, name, ApprovalFolder(rec), rec.Gates.Pack)
+		pack.Track = spec.Track
+		return pack, err
 	default:
 		return g, fmt.Errorf("unknown gate %q: want %s or %s", name, GateSpec, GatePack)
 	}
 	// The spec file holds only its latest version, so an older version's
-	// content cannot be checked; each pack version keeps its own folder.
-	if o := g.Outcome; o.Content != "" && (name == GatePack || versionNumber(o.Version) == g.Committed) {
-		id, err := committedID(ctx, root, artifactPath(rec, name, versionNumber(o.Version)))
-		if err != nil {
+	// content cannot be checked.
+	if versionNumber(g.Outcome.Version) == g.Committed {
+		var err error
+		if g.Changed, err = contentChanged(ctx, root, SpecPath, g.Outcome); err != nil {
 			return g, err
 		}
-		g.Changed = id != "" && id != o.Content
 	}
 	return g, nil
+}
+
+// readPackGate reads a gate whose versions are the pack-v<n> folders under
+// dir, with outcome o recorded for it: the highest version committed, and
+// whether the content of the decided version changed since.
+func readPackGate(ctx context.Context, root, name, dir string, o Gate) (GateState, error) {
+	g := GateState{Name: name, Outcome: o}
+	var err error
+	if g.Committed, err = committedPackIn(ctx, root, dir); err != nil {
+		return g, err
+	}
+	g.Changed, err = contentChanged(ctx, root, packIn(dir, versionNumber(o.Version)), o)
+	return g, err
+}
+
+// contentChanged reports whether rel, the artifact outcome o was recorded
+// for, is committed at HEAD with content other than o's. An outcome
+// without content, recorded before content was kept, or an artifact HEAD
+// does not hold, never counts as changed.
+func contentChanged(ctx context.Context, root, rel string, o Gate) (bool, error) {
+	if o.Content == "" {
+		return false, nil
+	}
+	id, err := committedID(ctx, root, rel)
+	if err != nil {
+		return false, err
+	}
+	return id != "" && id != o.Content, nil
 }
 
 // artifactPath returns the committed artifact of version n of gate.
@@ -542,6 +578,11 @@ func checkNew(rec Record, gate string, n int, content string) error {
 	if gate == GatePack {
 		g = rec.Gates.Pack
 	}
+	return checkNewOutcome(gate, g, n, content)
+}
+
+// checkNewOutcome is checkNew for gate g, called label in the error.
+func checkNewOutcome(label string, g Gate, n int, content string) error {
 	if g.Status == "" || n > versionNumber(g.Version) {
 		return nil
 	}
@@ -549,7 +590,7 @@ func checkNew(rec Record, gate string, n int, content string) error {
 		return nil
 	}
 	return fmt.Errorf("%s %s already has an outcome (%s %s); the runner revises it as a new version first",
-		gate, Version(n), g.Status, g.Version)
+		label, Version(n), g.Status, g.Version)
 }
 
 // checkWaiver refuses to waive a pack gate that already has an outcome,
@@ -598,40 +639,60 @@ func committedArtifact(ctx context.Context, root string, rec Record, gate string
 	if err != nil {
 		return SpecInfo{}, 0, "", err
 	}
-	n := spec.Version
-	if gate == GateSpec {
-		if !ok {
-			return SpecInfo{}, 0, "", fmt.Errorf("HEAD holds no %s; the spec runner commits it before it reports done", SpecPath)
-		}
-	} else {
-		if n, err = CommittedPackVersion(ctx, root, rec); err != nil {
-			return SpecInfo{}, 0, "", err
-		}
-		if n == 0 {
-			return SpecInfo{}, 0, "", fmt.Errorf("HEAD holds no pack under %s/; run the pack stage first", ApprovalFolder(rec))
-		}
-		if gone, err := missing(ctx, root, PackFolder(rec, n)+"/"+PackHTML); err != nil {
-			return SpecInfo{}, 0, "", err
-		} else if gone {
-			return SpecInfo{}, 0, "", fmt.Errorf("HEAD holds no %s/%s", PackFolder(rec, n), PackHTML)
-		}
+	if gate == GatePack {
+		n, id, err := committedPack(ctx, root, ApprovalFolder(rec), PackHTML, "run the pack stage first")
+		return spec, n, id, err
 	}
-	rel := artifactPath(rec, gate, n)
-	dirty, err := uncommitted(ctx, root, rel)
+	if !ok {
+		return SpecInfo{}, 0, "", fmt.Errorf("HEAD holds no %s; the spec runner commits it before it reports done", SpecPath)
+	}
+	id, err := committedContent(ctx, root, SpecPath)
 	if err != nil {
 		return SpecInfo{}, 0, "", err
 	}
+	return spec, spec.Version, id, nil
+}
+
+// committedPack returns the highest pack version committed at HEAD under
+// dir and the tree id of its folder, refusing when there is none, when it
+// lacks file, or when it has uncommitted changes. hint says how to write a
+// first pack.
+func committedPack(ctx context.Context, root, dir, file, hint string) (int, string, error) {
+	n, err := committedPackIn(ctx, root, dir)
+	if err != nil {
+		return 0, "", err
+	}
+	if n == 0 {
+		return 0, "", fmt.Errorf("HEAD holds no pack under %s/; %s", dir, hint)
+	}
+	folder := packIn(dir, n)
+	if gone, err := missing(ctx, root, folder+"/"+file); err != nil {
+		return 0, "", err
+	} else if gone {
+		return 0, "", fmt.Errorf("HEAD holds no %s/%s", folder, file)
+	}
+	id, err := committedContent(ctx, root, folder)
+	return n, id, err
+}
+
+// committedContent returns the git object id of rel at HEAD, refusing a
+// rel HEAD does not hold or one with changes not committed.
+func committedContent(ctx context.Context, root, rel string) (string, error) {
+	dirty, err := uncommitted(ctx, root, rel)
+	if err != nil {
+		return "", err
+	}
 	if dirty {
-		return SpecInfo{}, 0, "", fmt.Errorf("%s has changes not committed; decide on a committed version", rel)
+		return "", fmt.Errorf("%s has changes not committed; decide on a committed version", rel)
 	}
 	id, err := committedID(ctx, root, rel)
 	if err != nil {
-		return SpecInfo{}, 0, "", err
+		return "", err
 	}
 	if id == "" {
-		return SpecInfo{}, 0, "", fmt.Errorf("HEAD holds no %s", rel)
+		return "", fmt.Errorf("HEAD holds no %s", rel)
 	}
-	return spec, n, id, nil
+	return id, nil
 }
 
 // missing reports whether HEAD lacks the file rel.

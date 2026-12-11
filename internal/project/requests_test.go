@@ -600,7 +600,7 @@ func TestRequestStageRender(t *testing.T) {
 		"whatever ticket key it carries or none",
 		"as GCD-25.md",
 		"committed later as " + RequestsDir + "/GCD-25.md",
-		`--decision "class -> <small|medium|large>"`,
+		`--decision "class -> <small|medium|large|scope>"`,
 		`--decision "route -> <fix|code+review|initiative:<slug>>"`,
 		"## Parts touched",
 		"## Migration and rollback",
@@ -635,7 +635,7 @@ func TestRequestStageRender(t *testing.T) {
 func TestStatusListsOpenRequests(t *testing.T) {
 	reg := state.Project{Name: "demo-app", Path: "/work/demo-app"}
 	rec := liveRecord()
-	rec.Changes, rec.Pending = nil, 0
+	rec.Changes, rec.Pending, rec.Initiatives = nil, 0, nil
 	rec.Requests = []Request{
 		{Key: "GCD-1", Status: RequestReleased},
 		{Key: "GCD-2", Status: RequestIntake, Tasks: []string{"t3"}},

@@ -39,7 +39,7 @@ func newProjectCommand() *cobra.Command {
 		newProjectDecideCommand(), newProjectCRCommand(), newProjectBacklogCommand(), newProjectDepCommand(),
 		newProjectMilestoneCommand(), newProjectGraduateCommand(),
 		newProjectCheckCommand(), newProjectProcessCommand(), newProjectTeamCommand(), newProjectHandbookCommand(),
-		newProjectAdoptCommand(), newProjectRequestCommand())
+		newProjectAdoptCommand(), newProjectRequestCommand(), newProjectInitiativeCommand())
 	return cmd
 }
 
@@ -286,6 +286,9 @@ func projectReport(ctx context.Context, s *state.Store, p state.Project) (projec
 		}
 		if _, err := os.Stat(p.Path); err == nil {
 			r.BaseWarning = project.BaseWarning(ctx, p.Path, *rec)
+			if rec.Live() {
+				r.Initiatives = project.InitiativeGates(ctx, p.Path, *rec)
+			}
 			c, err := project.CheckProcess(ctx, p.Path, *rec)
 			if err != nil {
 				r.ProcessErr = err.Error()
@@ -520,6 +523,9 @@ func runStage(ctx context.Context, r *runner.Runner, o stageRun) (*task.Task, er
 	}
 	if stage.Name == project.RequestStage {
 		return nil, errors.New("stage request drafts the card of a request on a live project: start it with hrk project request <KEY> --stdin")
+	}
+	if stage.Name == project.DeltaPackStage {
+		return nil, errors.New("stage delta-pack writes the delta pack of an initiative on a live project: start it with hrk project initiative pack <KEY>")
 	}
 	p, err := resolveProject(r.Store, o.Project, o.Cwd)
 	if err != nil {
