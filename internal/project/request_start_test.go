@@ -66,7 +66,8 @@ func workRunner(t *testing.T, s *state.Store, st RequestStart, status task.Statu
 }
 
 func TestStartRequestWalksTheStatuses(t *testing.T) {
-	s, p, _ := requestProject(t)
+	s, p, dir := requestProject(t)
+	ctx := context.Background()
 	draftRequest(t, s, p, "GCD-25", draftedCard("GCD-25", "src/chat/list.ts"),
 		"class -> small", "route -> fix", "title -> Filter chats by agent")
 
@@ -92,11 +93,18 @@ func TestStartRequestWalksTheStatuses(t *testing.T) {
 	if _, err := startRequest(s, p, "GCD-25"); err == nil || !strings.Contains(err.Error(), "no work runner the kit knows of") {
 		t.Errorf("start while claimed: %v", err)
 	}
+	if got := load(t, s).Requests[0]; got.Starting == "" {
+		t.Error("the start holds no claim")
+	}
 	if err := UndoRequestStart(s, "demo-app", st); err != nil {
 		t.Fatal(err)
 	}
-	if got := load(t, s).Requests[0]; got.Status != RequestIntake || got.Class != "" || got.Branch != "" {
+	if got := load(t, s).Requests[0]; got.Status != RequestIntake || got.Class != "" || got.Branch != "" || got.Starting != "" {
 		t.Errorf("after undo: %+v", got)
+	}
+	// A second undo finds the claim gone and changes nothing.
+	if err := UndoRequestStart(s, "demo-app", st); err == nil || !strings.Contains(err.Error(), "moved on since it was started") {
+		t.Errorf("second undo: %v", err)
 	}
 
 	st, err = startRequest(s, p, "GCD-25")
@@ -105,6 +113,9 @@ func TestStartRequestWalksTheStatuses(t *testing.T) {
 	}
 	work := workRunner(t, s, st, task.Running)
 	rec := load(t, s)
+	if rec.Requests[0].Starting != "" {
+		t.Error("recording the runner left the claim")
+	}
 	if want := "request GCD-25 set ready and started (small, fix) as " + work.ID + " on branch feat/GCD-25-filter-chats-by-agent from main by Lan Pham"; rec.Decisions[len(rec.Decisions)-1].Text != want {
 		t.Errorf("decision = %q, want %q", rec.Decisions[len(rec.Decisions)-1].Text, want)
 	}
@@ -116,22 +127,37 @@ func TestStartRequestWalksTheStatuses(t *testing.T) {
 	}
 
 	// The runner's done report moves the request to in-review, once.
-	work, _ = s.Update(work.ID, func(x *task.Task) error { x.Status = task.Done; return nil })
-	if note := RequestWorkDone(s, work); !strings.Contains(note, "request GCD-25 is in review: merge branch feat/GCD-25-filter-chats-by-agent") {
-		t.Errorf("done note = %q", note)
+	work, _ = s.Update(work.ID, func(x *task.Task) error { x.Status, x.RepoRoot = task.Done, dir; return nil })
+	if note, err := RequestWorkDone(s, work); err != nil || !strings.Contains(note, "request GCD-25 is in review: merge branch feat/GCD-25-filter-chats-by-agent") {
+		t.Errorf("done note = %q, %v", note, err)
 	}
 	if got := load(t, s).Requests[0].Status; got != RequestInReview {
 		t.Errorf("after done: %s", got)
 	}
-	if note := RequestWorkDone(s, work); note != "" {
-		t.Errorf("a second done moved it again: %q", note)
-	}
-	if _, err := startRequest(s, p, "GCD-25"); err == nil || !strings.Contains(err.Error(), "is in-review: its work was done already") {
-		t.Errorf("start in review: %v", err)
+	if note, err := RequestWorkDone(s, work); note != "" || err != nil {
+		t.Errorf("a second done moved it again: %q %v", note, err)
 	}
 
-	// Cleanup finding the branch merged moves it to merged.
-	if !RequestWorkMerged(s, work, "origin/main", requestAt) {
+	// A branch with no commit of its own counts as merged to cleanup, but
+	// it holds no card, so the request stays in review.
+	run(t, dir, "branch", st.Branch)
+	if RequestWorkMerged(ctx, s, work, "origin/main", run(t, dir, "rev-parse", st.Branch), requestAt) {
+		t.Error("an empty branch moved the request to merged")
+	}
+	if got := load(t, s).Requests[0].Status; got != RequestInReview {
+		t.Errorf("after an empty branch: %s", got)
+	}
+	// Cleanup finding the branch with its card merged moves it to merged.
+	run(t, dir, "checkout", "-q", st.Branch)
+	writeFile(t, dir, RequestCardPath("GCD-25"), draftedCard("GCD-25", "src/chat/list.ts"))
+	run(t, dir, "add", RequestCardPath("GCD-25"))
+	run(t, dir, "commit", "-q", "-m", "docs: card")
+	run(t, dir, "checkout", "-q", "main")
+	tip := run(t, dir, "rev-parse", st.Branch)
+	if RequestWorkMerged(ctx, s, &task.Task{ID: work.ID, Project: "demo-app", Ticket: "GCD-25", RepoRoot: dir, Status: task.Running}, "origin/main", tip, requestAt) {
+		t.Error("a runner that is not done moved the request")
+	}
+	if !RequestWorkMerged(ctx, s, work, "origin/main", tip, requestAt) {
 		t.Fatal("cleanup's merged tip did not move the request")
 	}
 	rec = load(t, s)
@@ -139,8 +165,11 @@ func TestStartRequestWalksTheStatuses(t *testing.T) {
 		rec.Decisions[len(rec.Decisions)-1].Text != "request GCD-25 merged: cleanup found branch feat/GCD-25-filter-chats-by-agent merged into origin/main" {
 		t.Errorf("after merge: %s %q", rec.Requests[0].Status, rec.Decisions[len(rec.Decisions)-1].Text)
 	}
-	if RequestWorkMerged(s, work, "origin/main", requestAt) {
+	if RequestWorkMerged(ctx, s, work, "origin/main", tip, requestAt) {
 		t.Error("a merged request was moved again")
+	}
+	if _, err := startRequest(s, p, "GCD-25"); err == nil || !strings.Contains(err.Error(), "GCD-25 is merged: its work was merged already") {
+		t.Errorf("start a merged request: %v", err)
 	}
 	set, err := SetRequest(s, "demo-app", RequestMove{Key: "GCD-25", Status: RequestReleased, By: "Lan"})
 	if err != nil || set.Request.Status != RequestReleased {
@@ -148,6 +177,9 @@ func TestStartRequestWalksTheStatuses(t *testing.T) {
 	}
 	if _, err := SetRequest(s, "demo-app", RequestMove{Key: "GCD-25", Status: RequestMerged, By: "Lan"}); err == nil || !strings.Contains(err.Error(), "only a request that is ready, in-progress or in-review is merged") {
 		t.Errorf("released back to merged: %v", err)
+	}
+	if _, err := startRequest(s, p, "GCD-25"); err == nil || !strings.Contains(err.Error(), "GCD-25 is released: its work was merged already") {
+		t.Errorf("start a released request: %v", err)
 	}
 }
 
@@ -169,8 +201,8 @@ func TestStartRequestAgainAfterAFailedRunner(t *testing.T) {
 		t.Errorf("decision = %q", got)
 	}
 	// A done report of the older runner moves nothing.
-	if note := RequestWorkDone(s, failed); note != "" {
-		t.Errorf("an older runner moved the request: %q", note)
+	if note, err := RequestWorkDone(s, failed); note != "" || err != nil {
+		t.Errorf("an older runner moved the request: %q %v", note, err)
 	}
 	if _, err := SetRequest(s, "demo-app", RequestMove{Key: "GCD-30", Status: RequestBacklog, By: "Lan"}); err == nil || !strings.Contains(err.Error(), "its runner "+work.ID+" is still at work; wait for its report (hrk wait) before you record it backlog") {
 		t.Errorf("backlog while the work runs: %v", err)
@@ -293,6 +325,9 @@ func TestTouchesReviewPaths(t *testing.T) {
 		{[]string{"db/seed/agents.sql"}, "db/seed/agents.sql"},
 		{[]string{"src/config/permissions.tsx"}, ""},
 		{[]string{"../src/auth/x.ts"}, ""},
+		{[]string{"src/auth/../../etc/passwd"}, ""},
+		{[]string{"/src/auth/x.ts"}, "src/auth/x.ts"},
+		{[]string{"/etc/passwd"}, ""},
 	} {
 		if hit, _ := touchesReviewPaths(values, draftedCard("GCD-1", c.paths...)); hit != c.hit {
 			t.Errorf("%v: hit %q, want %q", c.paths, hit, c.hit)
@@ -361,5 +396,232 @@ func TestRequestWorkPrompt(t *testing.T) {
 	if err != nil || !strings.Contains(text, "run /ak:cook with the card as the spec") || !strings.Contains(text, "An independent review runner reads your branch") ||
 		strings.Contains(text, "notes for this request") {
 		t.Errorf("code prompt: %v\n%s", err, text)
+	}
+}
+
+func TestStartRequestAgainFromReview(t *testing.T) {
+	s, p, dir := requestProject(t)
+	draftRequest(t, s, p, "GCD-40", draftedCard("GCD-40", "src/chat/list.ts"), "class -> small", "route -> fix")
+	st, err := startRequest(s, p, "GCD-40")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A done runner whose request did not move to in-review may start
+	// again, as from review.
+	first := workRunner(t, s, st, task.Done)
+	again, err := startRequest(s, p, "GCD-40", func(o *RequestStartOptions) { o.Branch = "fix/GCD-40-again" })
+	if err != nil || again.Before.Status != RequestInProgress {
+		t.Fatalf("start after a done runner left in-progress: %+v %v", again, err)
+	}
+	work := workRunner(t, s, again, task.Done)
+	if note, err := RequestWorkDone(s, work); note == "" || err != nil {
+		t.Fatalf("done: %q %v", note, err)
+	}
+	// The pull request was closed: the request starts again on a new
+	// branch, from in-review.
+	run(t, dir, "branch", "fix/GCD-40-again")
+	if _, err := startRequest(s, p, "GCD-40", func(o *RequestStartOptions) { o.Branch = "fix/GCD-40-again" }); err == nil || !strings.Contains(err.Error(), "branch fix/GCD-40-again already exists") {
+		t.Errorf("start again on the old branch: %v", err)
+	}
+	third, err := startRequest(s, p, "GCD-40", func(o *RequestStartOptions) { o.Branch = "fix/GCD-40-third" })
+	if err != nil || third.Before.Status != RequestInReview || third.Request.Status != RequestInProgress {
+		t.Fatalf("start from in-review: %+v %v", third, err)
+	}
+	if err := UndoRequestStart(s, "demo-app", third); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(t, s).Requests[0]; got.Status != RequestInReview || got.Branch != "fix/GCD-40-again" {
+		t.Errorf("after undo: %+v", got)
+	}
+	third, err = startRequest(s, p, "GCD-40", func(o *RequestStartOptions) { o.Branch = "fix/GCD-40-third" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := workRunner(t, s, third, task.Running)
+	rec := load(t, s)
+	if got := rec.Decisions[len(rec.Decisions)-1].Text; !strings.Contains(got, "as "+last.ID+" on branch fix/GCD-40-third from main, again after "+work.ID) {
+		t.Errorf("decision = %q", got)
+	}
+	if first.ID == work.ID {
+		t.Fatal("one runner recorded twice")
+	}
+}
+
+func TestStartRequestClaimIsHeldOnce(t *testing.T) {
+	s, p, _ := requestProject(t)
+	draftRequest(t, s, p, "GCD-30", draftedCard("GCD-30", "src/chat/list.ts"), "class -> small", "route -> fix")
+	st, err := startRequest(s, p, "GCD-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workRunner(t, s, st, task.Failed)
+	// Two starts of the stalled request: the second finds the first's
+	// claim.
+	a, err := startRequest(s, p, "GCD-30", func(o *RequestStartOptions) { o.Branch = "fix/a" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startRequest(s, p, "GCD-30", func(o *RequestStartOptions) { o.Branch = "fix/b" }); err == nil || !strings.Contains(err.Error(), "another hrk project request start is starting GCD-30") {
+		t.Errorf("second start: %v", err)
+	}
+	// The user puts the request back meanwhile, which clears the claim, and
+	// another start takes it; the first start's undo leaves that one be.
+	if _, err := SetRequest(s, "demo-app", RequestMove{Key: "GCD-30", Status: RequestReady, By: "Lan"}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := startRequest(s, p, "GCD-30", func(o *RequestStartOptions) { o.Branch = "fix/b" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := UndoRequestStart(s, "demo-app", a); err == nil || !strings.Contains(err.Error(), "moved on since it was started") {
+		t.Errorf("undo of a claim taken over: %v", err)
+	}
+	if got := load(t, s).Requests[0]; got.Status != RequestInProgress || got.Branch != "fix/b" || got.Starting == "" {
+		t.Errorf("after the stale undo: %+v", got)
+	}
+	if err := UndoRequestStart(s, "demo-app", b); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(t, s).Requests[0]; got.Status != RequestReady || got.Starting != "" {
+		t.Errorf("after undo: %+v", got)
+	}
+}
+
+func TestStartRequestRefusesARunnerItDoesNotRecord(t *testing.T) {
+	s, p, _ := requestProject(t)
+	draftRequest(t, s, p, "GCD-8", draftedCard("GCD-8", "src/a.ts"), "class -> small", "route -> fix")
+	hand := &task.Task{
+		Kind: "fix", Agent: "claude", Title: "by hand", Owner: task.ProjectOwner("demo-app"), Project: "demo-app",
+		Ticket: "GCD-8", Gate: task.GateAuto, Status: task.Running,
+	}
+	if err := s.Create(hand); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startRequest(s, p, "GCD-8"); err == nil || !strings.Contains(err.Error(), "runner "+hand.ID+" carries ticket GCD-8 and is running, but GCD-8 does not record it") {
+		t.Errorf("start beside a hand-spawned runner: %v", err)
+	}
+	if got := load(t, s).Requests[0]; got.Status != RequestIntake {
+		t.Errorf("a refused start claimed it: %+v", got)
+	}
+	if _, err := s.Update(hand.ID, func(x *task.Task) error { x.Status = task.Stopped; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startRequest(s, p, "GCD-8"); err != nil {
+		t.Errorf("start once the other runner ended: %v", err)
+	}
+}
+
+func TestStartRequestMoreRefusals(t *testing.T) {
+	s, p, dir := requestProject(t)
+	failed := draftRequest(t, s, p, "GCD-11", draftedCard("GCD-11", "src/a.ts"), "class -> small", "route -> fix")
+	stopped := draftRequest(t, s, p, "GCD-12", draftedCard("GCD-12", "src/a.ts"), "class -> small", "route -> fix")
+	for id, status := range map[string]task.Status{failed.ID: task.Failed, stopped.ID: task.Stopped} {
+		if _, err := s.Update(id, func(x *task.Task) error { x.Status = status; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	empty := draftRequest(t, s, p, "GCD-13", "", "class -> small", "route -> fix")
+	writeFile(t, filepath.Join(s.TaskDir(empty.ID), "out"), "GCD-13.md", "")
+	big := draftRequest(t, s, p, "GCD-14", "", "class -> small", "route -> fix")
+	writeFile(t, filepath.Join(s.TaskDir(big.ID), "out"), "GCD-14.md", strings.Repeat("a", maxCard+1))
+	draftRequest(t, s, p, "GCD-15", draftedCard("GCD-15", "src/a.ts"), "class -> small", "route -> fix")
+	for _, c := range []struct{ key, want string }{
+		{"GCD-11", "the request runner " + failed.ID + " of GCD-11 ended failed without drafting the card"},
+		{"GCD-12", "the request runner " + stopped.ID + " of GCD-12 ended stopped without drafting the card"},
+		{"GCD-13", "of GCD-13 is empty"},
+		{"GCD-14", "of GCD-14 is larger than 256 KiB"},
+	} {
+		if _, err := startRequest(s, p, c.key); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("start %s: %v, want %q", c.key, err, c.want)
+		}
+	}
+	// A branch.base that names no branch leaves no base to start from.
+	values, err := CommittedProcess(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values["branch.base"] = "develop"
+	data, err := RenderProcess(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, ProcessPath, string(data))
+	run(t, dir, "commit", "-q", "-am", "docs: base")
+	if _, err := startRequest(s, p, "GCD-15"); err == nil || !strings.Contains(err.Error(), "branch.base names develop, which is not a local branch") {
+		t.Errorf("start with an unknown base: %v", err)
+	}
+	for _, q := range load(t, s).Requests {
+		if q.Status != RequestIntake || q.Starting != "" {
+			t.Errorf("a refused start claimed %+v", q)
+		}
+	}
+
+	// A project that is not live takes no request.
+	plain := newRepo(t)
+	ps := registered(t, plain)
+	pp, err := ps.ProjectByName("demo-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startRequest(ps, pp, "GCD-1"); err == nil || !strings.Contains(err.Error(), "demo-app is not a live project") {
+		t.Errorf("start on a project that is not live: %v", err)
+	}
+}
+
+func TestDraftCardPrefersTheKeyCard(t *testing.T) {
+	s, p, _ := requestProject(t)
+	tk := draftRequest(t, s, p, "GCD-25", draftedCard("GCD-25", "src/a.ts"))
+	out := filepath.Join(s.TaskDir(tk.ID), "out")
+	elsewhere := t.TempDir()
+	writeFile(t, out, "notes.md", "open questions\n")
+	writeFile(t, elsewhere, "GCD-25.md", "a card reported from elsewhere\n")
+	writeFile(t, elsewhere, "GCD-24.md", "another request's card\n")
+	for _, c := range []struct {
+		name    string
+		outputs []string
+		keyCard bool
+		want    string
+	}{
+		{"the out folder's card before a reported note", []string{filepath.Join(out, "notes.md")}, true, filepath.Join(out, "GCD-25.md")},
+		{"a reported card named after the key", []string{filepath.Join(out, "notes.md"), filepath.Join(elsewhere, "GCD-25.md")}, false, filepath.Join(elsewhere, "GCD-25.md")},
+		{"the only reported markdown", []string{filepath.Join(out, "notes.md")}, false, filepath.Join(out, "notes.md")},
+		{"another key's card", []string{filepath.Join(elsewhere, "GCD-24.md")}, false, ""},
+	} {
+		if !c.keyCard {
+			if err := os.Remove(filepath.Join(out, "GCD-25.md")); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		}
+		tk.Outputs = c.outputs
+		got, err := draftCard(s, tk, "GCD-25")
+		switch {
+		case c.want == "" && (err == nil || !strings.Contains(err.Error(), "reported no draft card GCD-25.md")):
+			t.Errorf("%s: %s %v", c.name, got, err)
+		case c.want != "" && (err != nil || got != c.want):
+			t.Errorf("%s: %s %v, want %s", c.name, got, err, c.want)
+		}
+	}
+}
+
+func TestRequestWorkDoneReportsAFailedMove(t *testing.T) {
+	s, p, _ := requestProject(t)
+	draftRequest(t, s, p, "GCD-25", draftedCard("GCD-25", "src/a.ts"), "class -> small", "route -> fix")
+	st, err := startRequest(s, p, "GCD-25")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := workRunner(t, s, st, task.Done)
+	dir := s.ProjectDir("demo-app")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	note, err := RequestWorkDone(s, work)
+	if note != "" || err == nil || !strings.Contains(err.Error(), "move request GCD-25 to in-review") {
+		t.Errorf("a failed move: %q %v", note, err)
+	}
+	// A task of no request on a project with no record is no error.
+	if note, err := RequestWorkDone(s, &task.Task{ID: "t9", Project: "other-app", Ticket: "GCD-1"}); note != "" || err != nil {
+		t.Errorf("no record: %q %v", note, err)
 	}
 }

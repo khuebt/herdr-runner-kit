@@ -158,10 +158,7 @@ func (r *Runner) Cleanable(ctx context.Context, owners Owners, fetch bool) ([]Cl
 				fmt.Fprintf(os.Stderr, "hrk: %s: %v\n", it.Task.ID, err)
 			}
 		}
-		if it.Verdict == Merged {
-			// A request whose work this branch holds is merged now.
-			project.RequestWorkMerged(r.Store, it.Task, it.base, time.Now())
-		}
+		r.requestMerged(ctx, it)
 	}
 	spared := startsFrom(tasks)
 	for i := range items {
@@ -171,6 +168,39 @@ func (r *Runner) Cleanable(ctx context.Context, owners Owners, fetch bool) ([]Cl
 		}
 	}
 	return items, nil
+}
+
+// requestMerged moves the request whose work it's task holds to merged
+// once that work is in the request's base: the branch the task was cut
+// from when that is not the default branch, as a live project's
+// branch.base such as develop, read from origin when origin has it; else
+// the default branch the verdict compared with.
+func (r *Runner) requestMerged(ctx context.Context, it CleanupItem) {
+	t := it.Task
+	if !project.RequestWorkTask(t) || t.Status != task.Done {
+		return
+	}
+	base, at := it.base, ""
+	if b := t.Worktree.Base; b != "" && b != it.base && "origin/"+b != it.base {
+		base = b
+		if gitOut(ctx, t.RepoRoot, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+b) != "" {
+			base = "origin/" + b
+		}
+		ref, dir := "refs/heads/"+t.Worktree.Branch, t.RepoRoot
+		if !it.Branch {
+			ref, dir = "HEAD", t.Worktree.Path
+		}
+		if c := gitOut(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); c != "" {
+			if ok, _ := merged(ctx, dir, c, base); ok {
+				at = c
+			}
+		}
+	} else if checked := it.checked(); it.Verdict == Merged && len(checked) > 0 {
+		at = checked[0]
+	}
+	if at != "" {
+		project.RequestWorkMerged(ctx, r.Store, t, base, at, time.Now())
+	}
 }
 
 // branchBaseLock orders spawn's choice of a task's base against cleanup's

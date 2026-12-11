@@ -477,14 +477,25 @@ func TestSetRequest(t *testing.T) {
 	if q, err := set("GCD-1", RequestBacklog); err != nil || q.Status != RequestBacklog {
 		t.Errorf("an in-progress request with no work runner to the backlog: %+v %v", q, err)
 	}
-	for _, st := range []string{RequestInReview, RequestMerged, RequestReleased} {
+	// An in-review request whose pull request was closed goes back too,
+	// and a stale start claim is cleared with the move.
+	if _, err := Update(s, "demo-app", func(r *Record) error {
+		r.Requests[0].Status, r.Requests[0].Starting = RequestInReview, "stale"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if q, err := set("GCD-1", RequestReady); err != nil || q.Status != RequestReady || load(t, s).Requests[0].Starting != "" {
+		t.Errorf("an in-review request back to ready: %+v %v", q, err)
+	}
+	for _, st := range []string{RequestMerged, RequestReleased} {
 		if _, err := Update(s, "demo-app", func(r *Record) error {
 			r.Requests[0].Status = st
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := set("GCD-1", RequestBacklog); err == nil || !strings.Contains(err.Error(), "GCD-1 is "+st+": its work has started") {
+		if _, err := set("GCD-1", RequestBacklog); err == nil || !strings.Contains(err.Error(), "GCD-1 is "+st+": its work was merged, so it moves on to released only") {
 			t.Errorf("a %s request moved by hand: %v", st, err)
 		}
 	}
@@ -727,7 +738,7 @@ func TestStatusNextFollowsTheRequestThroughItsWork(t *testing.T) {
 	for _, want := range []string{
 		"the draft card of request GCD-1 is in the out folder of t1 (hrk show t1) and it is large, so its work goes to an initiative: ask the user its open questions in one round, then: hrk project initiative pack GCD-1 --project demo-app, or record hrk project request set GCD-1 backlog|rejected --project demo-app",
 		"the runner t3 of request GCD-2 ended failed (hrk show t3): start it again on a new branch: hrk project request start GCD-2 --project demo-app --branch <branch>, or record hrk project request set GCD-2 backlog|rejected --project demo-app",
-		"request GCD-3 is in review on branch feat/GCD-3-b: merge it through your pull request; cleanup then marks it merged (hrk cleanup), or record it: hrk project request set GCD-3 merged --project demo-app",
+		"request GCD-3 is in review on branch feat/GCD-3-b: merge it through your pull request; cleanup then marks it merged (hrk cleanup), or record it: hrk project request set GCD-3 merged --project demo-app. If the pull request was closed or the review rejected the work, start it again on a new branch: hrk project request start GCD-3 --project demo-app --branch <branch>, or record hrk project request set GCD-3 backlog|rejected --project demo-app",
 		"no request waits; take the next one by its ticket key: hrk project request <KEY> --project demo-app --stdin",
 	} {
 		r := Status(&rec, reg, tasks, requestAt)
@@ -738,6 +749,19 @@ func TestStatusNextFollowsTheRequestThroughItsWork(t *testing.T) {
 			rec.Requests[i].Status = RequestMerged
 		}
 	}
+	// A done work runner whose request failed to move to in-review shows.
+	rec.Requests[1].Status = RequestInProgress
+	tasks[2].Status = task.Done
+	if next := Status(&rec, reg, tasks, requestAt).Next(); next != "request GCD-2 is in-progress with a done work runner t3: its move to in-review failed. Merge branch feat/GCD-2-a through your pull request, then record it: hrk project request set GCD-2 merged --project demo-app; or start it again on a new branch: hrk project request start GCD-2 --project demo-app --branch <branch>, or record hrk project request set GCD-2 backlog|rejected --project demo-app" {
+		t.Errorf("next with a done runner left in-progress: %s", next)
+	}
+	// Put back to ready after its runner, the request is started again;
+	// only a runner it does not record counts as its work.
+	rec.Requests[1].Status = RequestReady
+	if next := Status(&rec, reg, tasks, requestAt).Next(); next != "request GCD-2 is ready (small, fix): start its work on its own branch: hrk project request start GCD-2 --project demo-app" {
+		t.Errorf("next with a ready request after its runner: %s", next)
+	}
+	rec.Requests[1].Status = RequestMerged
 	rec.Requests[0] = Request{Key: "GCD-1", Status: RequestReady, Class: "large", Route: "initiative:ai-agent", Tasks: []string{"t1"}}
 	if next := Status(&rec, reg, tasks, requestAt).Next(); next != "request GCD-1 is ready (large, initiative:ai-agent), so its work goes to an initiative: hrk project initiative pack GCD-1 --project demo-app" {
 		t.Errorf("next with a large ready request: %s", next)

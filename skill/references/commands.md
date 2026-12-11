@@ -178,7 +178,7 @@ Each piece of work on a live project is a request named by its ticket key. The k
    ```
 
    When the user changed the class or route, record it first: `hrk project request set GCD-25 ready --class medium --route code+review`. Relay the start line: the kind, the branch, the base and whether a review follows and why. Pass `--review` or `--review=false` only when the user asks. Otherwise record `backlog`, or `rejected --note WHY`; to take back a rejection, `request set GCD-25 backlog` or `ready`; never take the key in again. A large request, or one on an initiative route, is refused: it goes to an initiative (below).
-5. When the work runner reports done, the request is `in-review`: relay the branch to merge through the user's pull request. The kit marks it `merged` when cleanup finds the branch merged; when the user merged it into a branch cleanup does not compare with, record `hrk project request set GCD-25 merged`. A work runner that failed leaves the request `in-progress`: ask the user, then `request start GCD-25 --branch <new branch>`.
+5. When the work runner reports done, the request is `in-review`: relay the branch to merge through the user's pull request. The kit marks it `merged` when cleanup finds the branch merged; when the user merged it into a branch cleanup does not compare with, record `hrk project request set GCD-25 merged`. A work runner that failed leaves the request `in-progress`, and a pull request the user closed or a review that rejected the work leaves it `in-review`: ask the user, then `request start GCD-25 --branch <new branch>`, or record `backlog` or `rejected --note WHY`. A start refused because another runner carries the ticket: relay its id; the user waits for it or stops it.
 
 ### Initiatives on a live project
 

@@ -78,10 +78,12 @@ type Report struct {
 	// Drafted is the first request of a live project whose request runner
 	// DraftTask is done, so its card waits for the user, and DraftReport
 	// what that runner reported; Ready is the first request the user made
-	// ready that no task carrying its ticket works on yet; Started maps a
-	// request key to the latest such task. Stalled is the first request in
-	// progress whose work runner StalledTask ended without done, and
-	// InReview the first request whose work waits for its merge.
+	// ready that no task carrying its ticket works on yet, other than its
+	// own earlier runners; Started maps a request key to the latest such
+	// task. Stalled is the first request in progress whose work runner
+	// StalledTask ended: without done, or done while the request failed to
+	// move to in-review. InReview is the first request whose work waits for
+	// its merge.
 	Drafted     *Request
 	DraftTask   string
 	DraftReport RequestReport
@@ -129,7 +131,8 @@ func Status(rec *Record, reg state.Project, tasks []*task.Task, now time.Time) R
 		}
 		r.Started = startedRequests(reg.Name, tasks)
 		if i := slices.IndexFunc(rec.Requests, func(q Request) bool {
-			return q.Status == RequestReady && r.Started[q.Key] == "" && (q.Class != ClassScope || scopeWaiting(*rec, q))
+			return q.Status == RequestReady && (r.Started[q.Key] == "" || slices.Contains(q.Tasks, r.Started[q.Key])) &&
+				(q.Class != ClassScope || scopeWaiting(*rec, q))
 		}); i >= 0 {
 			r.Ready = &rec.Requests[i]
 		}
@@ -548,12 +551,15 @@ func (r Report) liveNext() string {
 	case r.Ready != nil:
 		return fmt.Sprintf("request %s is ready (%s, %s): start its work on its own branch: hrk project request start %s --project %s",
 			r.Ready.Key, orDash(r.Ready.Class), orDash(r.Ready.Route), r.Ready.Key, r.Name)
+	case r.Stalled != nil && r.StalledTask.Status == task.Done:
+		return fmt.Sprintf("request %s is in-progress with a done work runner %s: its move to in-review failed. Merge branch %s through your pull request, then record it: hrk project request set %s merged --project %s; or start it again on a new branch: hrk project request start %s --project %s --branch <branch>, or record hrk project request set %s backlog|rejected --project %s",
+			r.Stalled.Key, r.StalledTask.ID, orDash(r.Stalled.Branch), r.Stalled.Key, r.Name, r.Stalled.Key, r.Name, r.Stalled.Key, r.Name)
 	case r.Stalled != nil:
 		return fmt.Sprintf("the runner %s of request %s ended %s (hrk show %s): start it again on a new branch: hrk project request start %s --project %s --branch <branch>, or record hrk project request set %s backlog|rejected --project %s",
 			r.StalledTask.ID, r.Stalled.Key, r.StalledTask.Status, r.StalledTask.ID, r.Stalled.Key, r.Name, r.Stalled.Key, r.Name)
 	case r.InReview != nil:
-		return fmt.Sprintf("request %s is in review on branch %s: merge it through your pull request; cleanup then marks it merged (hrk cleanup), or record it: hrk project request set %s merged --project %s",
-			r.InReview.Key, orDash(r.InReview.Branch), r.InReview.Key, r.Name)
+		return fmt.Sprintf("request %s is in review on branch %s: merge it through your pull request; cleanup then marks it merged (hrk cleanup), or record it: hrk project request set %s merged --project %s. If the pull request was closed or the review rejected the work, start it again on a new branch: hrk project request start %s --project %s --branch <branch>, or record hrk project request set %s backlog|rejected --project %s",
+			r.InReview.Key, orDash(r.InReview.Branch), r.InReview.Key, r.Name, r.InReview.Key, r.Name, r.InReview.Key, r.Name)
 	}
 	return fmt.Sprintf("no request waits; take the next one by its ticket key: %s", requestHint(r.Name))
 }
@@ -748,13 +754,14 @@ func largeRequest(class, route string) bool {
 }
 
 // stalledRequest returns the first request in progress whose work runner,
-// its latest task, ended without done, and that runner.
+// its latest task, ended, and that runner: without done, or done while
+// the request failed to move to in-review.
 func stalledRequest(rec Record, tasks []*task.Task) (*Request, *task.Task) {
 	for i, q := range rec.Requests {
 		if q.Status != RequestInProgress {
 			continue
 		}
-		if t := taskByID(tasks, q.LastTask()); t != nil && t.Stage != RequestStage && t.Status.Terminal() && t.Status != task.Done {
+		if t := taskByID(tasks, q.LastTask()); t != nil && t.Stage != RequestStage && t.Status.Terminal() {
 			return &rec.Requests[i], t
 		}
 	}

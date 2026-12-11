@@ -2,6 +2,9 @@ package project
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -74,10 +77,14 @@ type RequestStart struct {
 	Notes []string
 	By    string
 	Now   time.Time
+	// token is the claim StartRequest holds in the record's Starting until
+	// SetRequestWork or UndoRequestStart.
+	token string
 }
 
 // StartRequest claims request o.Key of live project p for its work: it
-// checks that the request can start, takes its class and route from the
+// checks that the request can start and that no runner spawned outside
+// the request carries its ticket, takes its class and route from the
 // request runner's decisions or the record, refuses a large one, which goes
 // to an initiative, finds its draft card, picks the runner's kind, the
 // review, the branch from branch.pattern and the base from branch.base, and
@@ -113,6 +120,9 @@ func StartRequest(ctx context.Context, s *state.Store, p state.Project, o Reques
 	}
 	report, drafter, err := startReport(s, *q)
 	if err != nil {
+		return RequestStart{}, err
+	}
+	if err := checkTicketFree(s, p.Name, *q); err != nil {
 		return RequestStart{}, err
 	}
 	st := RequestStart{Before: *q, Request: *q, By: o.By, Now: stamp(o.Now)}
@@ -159,15 +169,23 @@ func StartRequest(ctx context.Context, s *state.Store, p state.Project, o Reques
 		return RequestStart{}, err
 	}
 	nq.Status, nq.Branch = RequestInProgress, st.Branch
+	if st.token, err = claimToken(); err != nil {
+		return RequestStart{}, err
+	}
 	_, err = update(s, p.Name, func(rec *Record) error {
 		q, err := findRequest(rec, o.Key)
 		if err != nil {
 			return err
 		}
-		if q.Status != st.Before.Status || q.LastTask() != st.Before.LastTask() {
+		switch {
+		case q.Starting != "":
+			return fmt.Errorf("another hrk project request start is starting %s; wait for it, or, when it stopped half way, record where %s stands: hrk project request set %s ready|backlog|rejected --project %s",
+				q.Key, q.Key, q.Key, rec.Name)
+		case q.Status != st.Before.Status || q.LastTask() != st.Before.LastTask():
 			return fmt.Errorf("%s moved to %s while it was being started; check it with hrk project request list --project %s", q.Key, q.Status, rec.Name)
 		}
 		q.Status, q.Class, q.Route, q.Title, q.Branch = nq.Status, nq.Class, nq.Route, nq.Title, nq.Branch
+		q.Starting = st.token
 		return nil
 	})
 	if err != nil {
@@ -182,14 +200,15 @@ func StartRequest(ctx context.Context, s *state.Store, p state.Project, o Reques
 // startReport checks that request q may start and returns its request
 // runner's decisions and that runner, which drafted its card: the latest
 // task of q that ran the request stage, nil when it has none. The request
-// runner must have ended, an intake request's with done, and an
-// in-progress request's work runner must have ended without done.
+// runner must have ended, an intake request's with done, and the work
+// runner of an in-progress or in-review request must have ended: it
+// starts again on a new branch.
 func startReport(s *state.Store, q Request) (RequestReport, *task.Task, error) {
 	switch q.Status {
 	case RequestBacklog, RequestRejected:
 		return RequestReport{}, nil, fmt.Errorf("%s is %s; make it ready first: hrk project request set %s ready", q.Key, q.Status, q.Key)
-	case RequestInReview, RequestMerged, RequestReleased:
-		return RequestReport{}, nil, fmt.Errorf("%s is %s: its work was done already", q.Key, q.Status)
+	case RequestMerged, RequestReleased:
+		return RequestReport{}, nil, fmt.Errorf("%s is %s: its work was merged already", q.Key, q.Status)
 	}
 	var drafter, work *task.Task
 	for i := len(q.Tasks) - 1; i >= 0 && drafter == nil; i-- {
@@ -202,14 +221,12 @@ func startReport(s *state.Store, q Request) (RequestReport, *task.Task, error) {
 			work = t
 		}
 	}
-	if q.Status == RequestInProgress {
+	if q.Status == RequestInProgress || q.Status == RequestInReview {
 		switch {
 		case work == nil:
-			return RequestReport{}, nil, fmt.Errorf("%s is in-progress with no work runner the kit knows of, as when a start stopped half way; record where it stands: hrk project request set %s ready|backlog|rejected|merged", q.Key, q.Key)
+			return RequestReport{}, nil, fmt.Errorf("%s is %s with no work runner the kit knows of, as when a start stopped half way; record where it stands: hrk project request set %s ready|backlog|rejected|merged", q.Key, q.Status, q.Key)
 		case !work.Status.Terminal():
-			return RequestReport{}, nil, fmt.Errorf("%s is in-progress and its runner %s is %s; wait for its report (hrk wait)", q.Key, work.ID, work.Status)
-		case work.Status == task.Done:
-			return RequestReport{}, nil, fmt.Errorf("%s is in-progress and its runner %s is done; review and merge branch %s", q.Key, work.ID, orDash(q.Branch))
+			return RequestReport{}, nil, fmt.Errorf("%s is %s and its runner %s is %s; wait for its report (hrk wait)", q.Key, q.Status, work.ID, work.Status)
 		}
 	}
 	switch {
@@ -223,23 +240,51 @@ func startReport(s *state.Store, q Request) (RequestReport, *task.Task, error) {
 	return ReadRequestReport(drafter.Decisions), drafter, nil
 }
 
+// checkTicketFree refuses to start request q of project name while a
+// runner that is not q's own, as one spawned by hand with --ticket, carries
+// its ticket and has not ended: the two would work on one request.
+func checkTicketFree(s *state.Store, name string, q Request) error {
+	tasks, err := s.List()
+	if err != nil {
+		return err
+	}
+	for _, t := range tasks {
+		if t.Project == name && t.Ticket == q.Key && !t.Status.Terminal() && !slices.Contains(q.Tasks, t.ID) {
+			return fmt.Errorf("runner %s carries ticket %s and is %s, but %s does not record it, as when it was spawned by hand; wait for its report (hrk wait), or stop it (hrk stop %s), then start %s",
+				t.ID, q.Key, t.Status, q.Key, t.ID, q.Key)
+		}
+	}
+	return nil
+}
+
+// claimToken returns a fresh claim for the record's Starting.
+func claimToken() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("make a start claim: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
 // draftCard returns the absolute path of the card request runner t
-// drafted for key: the output it reported named <key>.md, else the only
-// markdown output, else <key>.md in its out folder.
+// drafted for key: <key>.md in its out folder, else the output it reported
+// named <key>.md, else its only markdown output when that is not named
+// after a ticket key, since a card named after another key is not key's.
 func draftCard(s *state.Store, t *task.Task, key string) (string, error) {
+	candidates := []string{filepath.Join(s.TaskDir(t.ID), "out", key+".md")}
 	var md []string
 	for _, o := range t.Outputs {
-		if filepath.Base(o) == key+".md" {
-			md = []string{o}
-			break
-		}
 		if strings.EqualFold(filepath.Ext(o), ".md") {
 			md = append(md, o)
 		}
 	}
-	candidates := []string{filepath.Join(s.TaskDir(t.ID), "out", key+".md")}
-	if len(md) == 1 {
-		candidates = append(md, candidates...)
+	for _, o := range md {
+		if filepath.Base(o) == key+".md" {
+			candidates = append(candidates, o)
+		}
+	}
+	if len(md) == 1 && !IsTicketKey(strings.TrimSuffix(filepath.Base(md[0]), filepath.Ext(md[0]))) {
+		candidates = append(candidates, md[0])
 	}
 	for _, c := range candidates {
 		info, err := os.Stat(c)
@@ -393,17 +438,20 @@ func matchSegments(g, p []string) bool {
 }
 
 // UndoRequestStart takes back the claim of StartRequest when the runner
-// of the work could not be spawned, so the request can start again.
+// of the work could not be spawned, so the request can start again. A
+// request whose claim is no longer st's, as when the user moved it
+// meanwhile, is left as it is.
 func UndoRequestStart(s *state.Store, name string, st RequestStart) error {
 	_, err := update(s, name, func(rec *Record) error {
 		q, err := findRequest(rec, st.Request.Key)
 		if err != nil {
 			return err
 		}
-		if q.Status != RequestInProgress || q.LastTask() != st.Before.LastTask() {
+		if st.token == "" || q.Starting != st.token {
 			return fmt.Errorf("request %s moved on since it was started", q.Key)
 		}
 		q.Status, q.Class, q.Route, q.Title, q.Branch = st.Before.Status, st.Before.Class, st.Before.Route, st.Before.Title, st.Before.Branch
+		q.Starting = ""
 		return nil
 	})
 	return err
@@ -421,7 +469,7 @@ func SetRequestWork(s *state.Store, name string, st RequestStart, taskID, review
 	if reviewID != "" {
 		text += ", reviewed by " + reviewID
 	}
-	if st.Before.Status == RequestInProgress {
+	if st.Before.Status == RequestInProgress || st.Before.Status == RequestInReview {
 		text += ", again after " + st.Before.LastTask()
 	}
 	if st.By != "" {
@@ -433,6 +481,9 @@ func SetRequestWork(s *state.Store, name string, st RequestStart, taskID, review
 			return err
 		}
 		q.Tasks = append(q.Tasks, taskID)
+		if q.Starting == st.token {
+			q.Starting = ""
+		}
 		rec.Decisions = append(rec.Decisions, Decision{At: st.Now, Text: text})
 		return nil
 	})
@@ -472,11 +523,20 @@ func RequestWorkPrompt(h task.Harness, project string, st RequestStart, notes st
 	return text, nil
 }
 
+// RequestWorkTask reports whether t may be the runner of a request's
+// work: a task of a project carrying a ticket that is neither a request
+// runner nor a review.
+func RequestWorkTask(t *task.Task) bool {
+	return t.Project != "" && t.Ticket != "" && t.Stage != RequestStage && t.Review == nil
+}
+
 // RequestWorkDone moves the request whose work runner t reported done to
-// in-review, and returns a note saying so, "" when t is no such runner.
-func RequestWorkDone(s *state.Store, t *task.Task) string {
-	if t.Project == "" || t.Ticket == "" || t.Stage == RequestStage || t.Review != nil {
-		return ""
+// in-review, and returns a note saying so, "" when t is no such runner. An
+// error is a record that could not be updated: the request stays
+// in-progress with a done work runner, which project status shows.
+func RequestWorkDone(s *state.Store, t *task.Task) (string, error) {
+	if !RequestWorkTask(t) {
+		return "", nil
 	}
 	moved := false
 	_, err := Update(s, t.Project, func(rec *Record) error {
@@ -487,17 +547,27 @@ func RequestWorkDone(s *state.Store, t *task.Task) string {
 		q.Status, moved = RequestInReview, true
 		return nil
 	})
-	if err != nil || !moved {
-		return ""
+	switch {
+	case errors.Is(err, errUnchangedRecord) || errors.Is(err, ErrNoRecord):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("move request %s to in-review: %w", t.Ticket, err)
+	case !moved:
+		return "", nil
 	}
-	return fmt.Sprintf("request %s is in review: merge branch %s through your pull request", t.Ticket, branchOf(t))
+	return fmt.Sprintf("request %s is in review: merge branch %s through your pull request", t.Ticket, branchOf(t)), nil
 }
 
 // RequestWorkMerged moves the request whose work runner t is done to
-// merged, once cleanup found t's branch merged into the base, and reports
-// whether it did.
-func RequestWorkMerged(s *state.Store, t *task.Task, base string, now time.Time) bool {
-	if t.Project == "" || t.Ticket == "" || t.Stage == RequestStage || t.Review != nil || t.Status != task.Done {
+// merged, once cleanup found commit at of t's branch merged into base, and
+// reports whether it did. A commit without the request's card at
+// handbook/product/requests/<KEY>.md holds none of the work, as a branch
+// with no commit of its own, which counts as merged, so it moves nothing.
+func RequestWorkMerged(ctx context.Context, s *state.Store, t *task.Task, base, at string, now time.Time) bool {
+	if !RequestWorkTask(t) || t.Status != task.Done || at == "" {
+		return false
+	}
+	if _, err := git(ctx, t.RepoRoot, "cat-file", "-e", at+":"+RequestCardPath(t.Ticket)); err != nil {
 		return false
 	}
 	moved := false

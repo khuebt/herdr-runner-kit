@@ -184,8 +184,9 @@ func newProjectRequestStartCommand() *cobra.Command {
 			"request is medium, its route is code+review or its card names a path that matches " +
 			"review.paths, and --review turns it on or off. The request moves to in-progress, to in-review " +
 			"when the runner reports done, and to merged when cleanup finds its branch merged. A large " +
-			"request is refused: its work goes to an initiative. A request whose runner ended without done " +
-			"starts again on a new branch.",
+			"request is refused: its work goes to an initiative. A request whose work runner ended, " +
+			"in-progress or in-review, as after a failed runner or a closed pull request, starts again on " +
+			"a new branch.",
 		Example: `  hrk project request start GCD-25
   hrk project request start GCD-26 --kind code --review
   echo "Q1: keep the old filter as the default" | hrk project request start GCD-27 --stdin`,
@@ -328,7 +329,9 @@ func newProjectRequestSetCommand() *cobra.Command {
 		Use:   "set <KEY> <ready|backlog|rejected|merged|released>",
 		Short: "Record your decision on a request: ready, backlog, rejected, merged or released",
 		Long: "set moves a request as you decided. Before its work starts, a request in intake, ready, " +
-			"backlog or rejected moves to ready, backlog or rejected, so a rejected request can come back. " +
+			"backlog or rejected moves to ready, backlog or rejected, so a rejected request can come back; " +
+			"an in-progress or in-review request goes back too once no runner of its work is at work, " +
+			"as after a failed runner or a closed pull request. " +
 			"ready needs a class and a route: given with --class and --route, else the ones its request " +
 			"runner reported (--decision \"class -> ...\" and \"route -> ...\"); a large request takes an " +
 			"initiative route, and the request runner must have reported. rejected needs --note. merged " +

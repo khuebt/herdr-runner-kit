@@ -184,7 +184,11 @@ func (r *Runner) report(id string, o ReportOptions, finish int, judged *task.Pen
 		cancel()
 		// The runner of a request's work is done: the request waits for
 		// its review and merge.
-		if note := project.RequestWorkDone(r.Store, t); note != "" {
+		note, err := project.RequestWorkDone(r.Store, t)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hrk: %s: %v\n", t.ID, err)
+		}
+		if note != "" {
 			summary += " (" + note + ")"
 		}
 	}
