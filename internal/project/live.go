@@ -248,23 +248,28 @@ var sharedBranches = []string{"main", "master", "develop", "development", "relea
 
 // sharedBranch says why branch, which is not the base, is a shared branch
 // that takes merged work only, "" when it is not: one of sharedBranches,
-// or a branch the process values branch.protection, branch.model or
-// release.branch-pattern name, as a word equal to it, a glob such as
-// release/*, or a pattern such as release/<version>. A
-// shared branch that is the user's own work branch is unlikely; a commit
-// it refuses goes on a new branch.
+// or a long-lived branch the process values name. branch.protection and
+// branch.model name one by its exact name, such as staging; only
+// branch.protection and release.branch-pattern give globs, such as
+// hotfix/*, and release.branch-pattern patterns, such as
+// release/<version>. branch.model often describes the work branches too,
+// so it gives no glob, and a branch that branch.pattern names is work,
+// never shared, whatever the values say.
 func sharedBranch(branch string, values map[string]string) string {
 	for _, p := range sharedBranches {
 		if ok, _ := path.Match(p, branch); ok {
 			return "every team shares " + p
 		}
 	}
+	if p := BranchPattern(values); p != "" && regexp.MustCompile("^"+patternRegexp(p)+"$").MatchString(branch) {
+		return ""
+	}
 	for _, key := range []string{"branch.protection", "branch.model", "release.branch-pattern"} {
-		for _, word := range branchWords(values[key]) {
+		for _, word := range branchWords(values[key], key == "release.branch-pattern") {
 			switch {
 			case word == branch:
 				return "named by " + key
-			case strings.Contains(word, "*"):
+			case strings.Contains(word, "*") && key != "branch.model":
 				if ok, _ := path.Match(word, branch); ok {
 					return "named by " + key + " as " + word
 				}
@@ -280,7 +285,7 @@ func releaseBranch(branch string, values map[string]string) bool {
 	if ok, _ := path.Match("release/*", branch); ok || branch == "release" {
 		return true
 	}
-	for _, word := range branchWords(values["release.branch-pattern"]) {
+	for _, word := range branchWords(values["release.branch-pattern"], true) {
 		if ok, _ := path.Match(word, branch); ok {
 			return true
 		}
@@ -289,15 +294,21 @@ func releaseBranch(branch string, values map[string]string) bool {
 }
 
 // branchWords are the words of a process value that may name a branch:
-// runs of branch name characters, a <placeholder> made a * glob, with
-// trailing punctuation cut.
-func branchWords(v string) []string {
-	v = placeholder.ReplaceAllString(v, "*")
+// runs of branch name characters with trailing punctuation cut. A word
+// that holds a <placeholder> is a pattern: made a * glob when patterns
+// is set, else left out, since it names work branches as often as not.
+func branchWords(v string, patterns bool) []string {
 	var out []string
 	for _, w := range strings.FieldsFunc(v, func(r rune) bool {
-		return r != '/' && r != '*' && r != '-' && r != '_' && r != '.' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		return r != '/' && r != '*' && r != '-' && r != '_' && r != '.' && r != '<' && r != '>' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	}) {
-		if w = strings.Trim(w, "./-"); w != "" && w != "*" {
+		if placeholder.MatchString(w) {
+			if !patterns {
+				continue
+			}
+			w = placeholder.ReplaceAllString(w, "*")
+		}
+		if w = strings.Trim(w, "./-<>"); w != "" && w != "*" && !strings.ContainsAny(w, "<>") {
 			out = append(out, w)
 		}
 	}

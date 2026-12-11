@@ -691,7 +691,7 @@ func TestSharedBranchesRefuseCommits(t *testing.T) {
 	s, dir := liveProject(t)
 	ctx := context.Background()
 	run(t, dir, "switch", "-q", "-c", "chore/protection")
-	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{"branch.protection": "main and staging take no direct pushes; hotfix/<ticket> too"}); err != nil {
+	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{"branch.protection": "main and staging take no direct pushes; hotfix/* too"}); err != nil {
 		t.Fatal(err)
 	}
 	run(t, dir, "switch", "-q", "main")
@@ -721,9 +721,38 @@ func TestSharedBranchesRefuseCommits(t *testing.T) {
 }
 
 func TestBranchWords(t *testing.T) {
-	got := branchWords("master and develop take no direct pushes; release/<version>, (hotfix/*).")
+	got := branchWords("master and develop take no direct pushes; release/<version>, (hotfix/*).", true)
 	want := []string{"master", "and", "develop", "take", "no", "direct", "pushes", "release/*", "hotfix/*"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("branchWords = %q, want %q", got, want)
+	}
+	// Outside a pattern key a word with a placeholder is left out.
+	if got := branchWords("work on GCD-<n>-<slug> branches cut from master", false); strings.Join(got, " ") != "work on branches cut from master" {
+		t.Errorf("branchWords of branch.model = %q", got)
+	}
+}
+
+// branch.model often names the work branches: its globs and patterns
+// never make one shared, and neither does any value for a branch that
+// branch.pattern names.
+func TestSharedBranchSparesWorkBranches(t *testing.T) {
+	for _, c := range []struct {
+		values map[string]string
+		branch string
+		want   string
+	}{
+		{map[string]string{"branch.model": "work on GCD-<n>-<slug> branches cut from master, merged by pull request"}, "GCD-12-speed-link", ""},
+		{map[string]string{"branch.model": "GitFlow: feature/* branches from develop, merge back into develop"}, "feature/login", ""},
+		{map[string]string{"branch.model": "hotfix/* branches cut from master"}, "hotfix/1.2.1", ""},
+		{map[string]string{"branch.model": "staging takes merged work only"}, "staging", "named by branch.model"},
+		{map[string]string{"branch.protection": "hotfix/* takes no direct pushes", "branch.pattern": "hotfix/<slug>"}, "hotfix/x", ""},
+		{map[string]string{"branch.protection": "hotfix/* takes no direct pushes"}, "hotfix/x", "named by branch.protection as hotfix/*"},
+		{map[string]string{"branch.protection": "hotfix/<ticket> too"}, "hotfix/ABC-1", ""},
+		{map[string]string{"release.branch-pattern": "rc/<version>"}, "rc/1.2", "named by release.branch-pattern as rc/*"},
+		{map[string]string{"branch.pattern": "<type>/<slug>"}, "release/1.2", "every team shares release/*"},
+	} {
+		if got := sharedBranch(c.branch, c.values); got != c.want {
+			t.Errorf("sharedBranch(%s, %v) = %q, want %q", c.branch, c.values, got, c.want)
+		}
 	}
 }
