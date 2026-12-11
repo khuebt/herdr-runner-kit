@@ -31,38 +31,41 @@ func LiveRefusedStage(stage string) bool {
 // on, which a live project never commits to directly.
 const baseBranchKey = "branch.base"
 
-// spawnHint is the command a live project's work goes through until
-// requests arrive.
-func spawnHint(name string) string {
-	return fmt.Sprintf("hrk spawn --project %s --stdin", name)
-}
-
 // refuseLive refuses what, a step of the lifecycle of a project discovered
 // from a brief, on a live project. A live project runs no gate outcome,
-// milestone or graduation in this version: large work goes to initiatives
-// in a later release. Planned milestones of a project adopted while they
-// were planned stay in the record, unrun.
+// milestone or graduation: its work arrives as requests, and large work
+// goes to initiatives in a later release. Planned milestones of a project
+// adopted while they were planned stay in the record, unrun.
 func refuseLive(rec Record, what string) error {
 	if !rec.Live() {
 		return nil
 	}
-	return fmt.Errorf("%s is a live project: %s does not apply to it, since a live project has no spec or pack, runs no milestone (planned ones stay in the record, unrun) and does not graduate; large work on live projects arrives in a later release; until then spawn the work directly, naming its ticket: %s",
-		rec.Name, what, spawnHint(rec.Name))
+	return fmt.Errorf("%s is a live project: %s does not apply to it, since a live project has no spec or pack, runs no milestone (planned ones stay in the record, unrun) and does not graduate; take the work as a request by its ticket key: %s (initiatives for large work arrive in a later release)",
+		rec.Name, what, requestHint(rec.Name))
 }
 
 // liveStageError refuses a stage that project run starts on a live
 // project: the discovery stages, which a live repository's docs stand in
-// for, the change request stage and graduation, which build on them.
+// for, the change request stage, which requests replace, and graduation,
+// which builds on them. The request stage runs on live projects only.
 func liveStageError(rec Record, s Stage) error {
+	if s.Name == RequestStage {
+		return requireLive(rec)
+	}
 	if !rec.Live() || s.Milestone {
 		return nil
 	}
 	if s.Name == "change" {
-		return fmt.Errorf("%s is a live project, so it takes no change request against an approved scope; requests on live projects (hrk project request) arrive in a later release; until then spawn the work directly, naming its ticket: %s",
-			rec.Name, spawnHint(rec.Name))
+		return fmt.Errorf("%s is a live project, so it takes no change request against an approved scope: requests replace change requests on a live project; take one by its ticket key: %s",
+			rec.Name, requestHint(rec.Name))
 	}
-	return fmt.Errorf("%s is a live project: it was adopted with its repository's docs in place of a spec and pack, so stage %s does not run; requests on live projects (hrk project request) arrive in a later release; until then spawn the work directly, naming its ticket: %s",
-		rec.Name, s.Name, spawnHint(rec.Name))
+	return fmt.Errorf("%s is a live project: it was adopted with its repository's docs in place of a spec and pack, so stage %s does not run; take the work as a request by its ticket key: %s",
+		rec.Name, s.Name, requestHint(rec.Name))
+}
+
+// requestHint is the command that takes in a request on live project name.
+func requestHint(name string) string {
+	return fmt.Sprintf("hrk project request <KEY> --project %s --stdin", name)
 }
 
 // liveBase returns the branch a live project's merged work lands on: the

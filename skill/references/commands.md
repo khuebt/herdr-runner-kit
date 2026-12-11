@@ -60,14 +60,17 @@ Use `hrk main --agent pi --exec --resume` or `hrk main --agent omp --exec --resu
 | `project adopt <path> --team solo\|small\|large [--name NAME]` | Register a running repository (or reuse its registration) and spawn the read-only `adopt-audit` runner, which writes `audit.md` and `gaps.yaml` in its out folder and commits nothing. Prints the import command. Refused, before anything changes, on a live or graduated project, while an audit of the project runs, and for a separate repository inside a project's folder. |
 | `project adopt decide [name] (--import-gaps FILE \| --stdin \| --accept-recommended)` | `--import-gaps` (alone) records the audit's gaps in the project record, keeping decisions of unchanged gaps. `--stdin` takes one decision per line, `A1 keep\|move\|skip "<value>"`; a value goes through the checks of `process set`, and without one the recommended option records the audit's proposed value; an empty value on `keep` or `move` records nothing for the gap. `--accept-recommended` takes the recommended option for every undecided gap that is not for the user, refused while a gap for the user is undecided. |
 | `project adopt facts [name\|path] [--json] [--commits N]` | Read-only facts of a running repository for an audit: default branch, branches by prefix, tags, ticket key share, merge style, docs at their usual paths, CI files, `package.json` scripts, migrations, whether `plans/` and `docs/` are ignored, and the names of tracked secret-looking files, never their contents. Works on an unregistered repository path too; spawns and writes nothing. |
-| `project adopt finish [name]` | Make a registered, already-live repository a live project: its gates pass; `project run` stages, gate outcomes, milestone commands and `graduate` are refused; status suggests a plain `spawn --project` per request. Refused while the latest audit's gaps are not imported or a gap is undecided, the process standard misses a required item (checklist files count), a milestone is in progress, a runner of a refused stage is live, the checkout is on the base branch (`branch.base`, else `origin/HEAD`, else a local `main` or `master`) or a detached HEAD, or the base branch is unknown (record `branch.base`). Planned milestones stay in the record and are not run. Commits the records on the current branch. A live project has no gate outcome or milestone, so run it again, on a branch, to commit later record changes (`decide`, `backlog add`, `team`, `dep`, `cr decide`, `share`, `handbook apply`) or after a failed commit; status warns while changes are pending. |
+| `project adopt finish [name]` | Make a registered, already-live repository a live project: its gates pass; `project run` stages, `cr decide`, gate outcomes, milestone commands and `graduate` are refused; work arrives as requests (`project request`). Refused while the latest audit's gaps are not imported or a gap is undecided, the process standard misses a required item (checklist files count), a milestone is in progress, a runner of a refused stage is live, the checkout is on the base branch (`branch.base`, else `origin/HEAD`, else a local `main` or `master`) or a detached HEAD, or the base branch is unknown (record `branch.base`). Planned milestones stay in the record and are not run. Commits the records on the current branch. A live project has no gate outcome or milestone, so run it again, on a branch, to commit later record changes (`decide`, `backlog add`, `team`, `dep`, `cr decide`, `share`, `handbook apply`) or after a failed commit; status warns while changes are pending. |
+| `project request <KEY> (--brief FILE \| --stdin) [--title T] [--source S] [--class small\|medium\|large] [--from B<n>] [--initiative SLUG]` | Live projects only: take in a request by its ticket key (matching `jira.key` when recorded, new to the record). Keeps the original brief verbatim and git-ignored under `handbook/product/requests/original/<KEY>/`, never committed; records it as `intake`; starts the request runner, which drafts the card into its out folder, reports class, route and title, and commits nothing. `--title` and `--source` are committed, so secrets, emails and phone numbers are refused. `--from B<n>` takes up a backlog idea. See **Requests on a live project** below. |
+| `project request set <KEY> <ready\|backlog\|rejected> [--class C] [--route fix\|code+review\|initiative:<slug>] [--note TEXT]` | Record the user's decision on a request. `ready` takes the class and route from the flags, else the runner's report; a large request takes an initiative route; `rejected` needs `--note`. |
+| `project request list [--project NAME]` | Every request of the project with its status, class, route and latest runner. |
 | `project forget <name> [--yes]` | Drop a project from the registry; the repository is left alone. |
 | `project run <stage> [--stdin] [--after t1] [--gate auto\|human]` | Start a discovery stage runner from the kit's template. Refuses a stage whose gate is not approved yet, and every stage on a live project. A `pack` given `--after` is held for `release` unless `--gate auto`. |
 | `project approve <spec\|pack> --by NAME [--note TEXT] [--waive-pack]` | Record the user's approval of the committed version and commit the project's records. |
 | `project changes <spec\|pack> --by NAME --stdin` | Record that changes were requested and send the feedback to the stage's runner. |
 | `project reject <spec\|pack> --by NAME --note WHY` | Record a rejection. |
 | `project decide --stdin` | Keep one decision of the user's in the decision log. |
-| `project cr decide <n> <now\|next\|backlog\|reject> [--blocking] [--note TEXT]` | Record the user's decision on a change request. |
+| `project cr decide <n> <now\|next\|backlog\|reject> [--blocking] [--note TEXT]` | Record the user's decision on a change request. Refused on a live project, where requests replace change requests. |
 | `project backlog add --stdin` | Keep an idea for later; no runner starts. |
 | `project dep add <name> --owner user\|vendor\|runner [--milestone M2] [--secret-location WHERE] [--workaround TEXT]` | Record something the project waits on outside itself. |
 | `project dep set <Dn> --status needed\|requested\|ready` | Change its status; `ready` lists the held tasks that wait for it. |
@@ -145,6 +148,25 @@ Two gates stop the project: the spec and the stakeholder pack. Only the user pas
 - An idea for later: `project backlog add --stdin`. A decision the user made in chat: `project decide --stdin`.
 - Something outside the project, such as sandbox keys: `project dep add`. Record where a secret is kept with `--secret-location`, never its value. Spawn runners that need it with `--gate human --reason "needs D<n>"`; when `project dep set D<n> --status ready` lists them, `release` each.
 - These records reach the repository with the next gate outcome or milestone commit.
+- On a live project, requests replace change requests: `project run change` and `cr decide` are refused there; follow **Requests on a live project**.
+
+### Requests on a live project
+
+Each piece of work on a live project is a request named by its ticket key. The kit never calls Jira; the user moves the ticket.
+
+1. Brief: ask in one message for the ticket key, the brief (a file path, or the text to pipe), a short title and the source (such as "Jira GCD-25; chat 2026-12-10", with no names of private people or contact details), the class when the user already knows it, and a backlog item it takes up (`--from B<n>`), if any. End with the exact command and "Start?".
+2. On yes, run it, with the brief as given through a quoted heredoc or `--brief FILE`:
+
+   ```sh
+   hrk project request GCD-25 --project goflex --title "Filter chats by agent" --source "Jira GCD-25" --stdin <<'EOF'
+   <the user's brief, as given>
+   EOF
+   ```
+
+   Tell the user the original brief stays on disk, git-ignored, and is never committed. A refusal that git does not ignore the brief names the rule to fix; never work around it.
+3. When the request runner reports, read its draft card (its `--output`) and relay the class, the route, the risk flags, any patch-storm warning and every open question in one round, each with the runner's recommended option. The card is a draft: the user may ask for changes, which you `send` to the runner.
+4. Record the user's answer: `hrk project request set GCD-25 ready` (add `--class` and `--route` when the user changed the runner's), `backlog`, or `rejected --note WHY`.
+5. Then start the work on its own branch with the ticket: `hrk spawn --project <name> --ticket GCD-25 --kind fix|code [--review] --stdin`, naming the branch from `branch.pattern`; a large request waits for initiatives. `project status` names this step and the next request.
 
 ### Milestones
 

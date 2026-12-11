@@ -130,6 +130,17 @@ type StageData struct {
 	Change     string
 	ChangePath string
 	Tasks      string
+	// The request stage's inputs: the request's ticket key, the folder of
+	// its original brief, where its card is committed, the card template
+	// fenced, the user's fields fenced as untrusted data, the project's
+	// review.paths and the keys of the requests merged or released.
+	Request      string
+	RequestBrief string
+	RequestCard  string
+	CardTemplate string
+	RequestFacts string
+	ReviewPaths  string
+	Recent       string
 	// Milestone stages: the milestone, its folder and plan, and the
 	// branch merged work lands on. MilestoneTitle, Features, Backlog and
 	// Reference are already fenced as untrusted data, or empty.
@@ -214,7 +225,8 @@ func Stages() ([]Stage, error) {
 }
 
 // StageNames lists the stages project run starts: every stage template
-// but the milestone ones.
+// but the milestone ones and the request stage, which project request
+// starts.
 func StageNames() []string {
 	stages, err := Stages()
 	if err != nil {
@@ -222,7 +234,7 @@ func StageNames() []string {
 	}
 	names := make([]string, 0, len(stages))
 	for _, s := range stages {
-		if !s.Milestone {
+		if !s.Milestone && s.Name != RequestStage {
 			names = append(names, s.Name)
 		}
 	}
@@ -326,6 +338,12 @@ func (s Stage) needsDiscovery() bool {
 // UntrustedBlock fences text as untrusted data under label. The fence is
 // longer than any run of backticks in text, so text cannot close it.
 func UntrustedBlock(label, text string) string {
+	return label + "\n" + fenced("untrusted-data", text)
+}
+
+// fenced puts text in a markdown code block tagged info, whose fence is
+// longer than any run of backticks in text.
+func fenced(info, text string) string {
 	longest, run := 0, 0
 	for _, c := range text {
 		if c == '`' {
@@ -336,7 +354,7 @@ func UntrustedBlock(label, text string) string {
 		}
 	}
 	fence := strings.Repeat("`", max(3, longest+1))
-	return label + "\n" + fence + "untrusted-data\n" + strings.TrimSpace(text) + "\n" + fence
+	return fence + info + "\n" + strings.TrimSpace(text) + "\n" + fence
 }
 
 // preambleData is what the preamble template sees.
