@@ -863,3 +863,20 @@ func TestInitiativeRunRefusesAMissingApprovedPack(t *testing.T) {
 		t.Errorf("missing pack: %v", err)
 	}
 }
+
+// A phase card the base holds with the template's line is fixed after the
+// base is merged in, never by a second copy on this branch.
+func TestPhaseCardsUnfilledOnTheBase(t *testing.T) {
+	_, _, dir := approvedInitiative(t)
+	head := run(t, dir, "branch", "--show-current")
+	run(t, dir, "switch", "-q", "main")
+	writeFile(t, dir, RequestCardPath("GCD-41"), "---\nkey: GCD-41\n---\n## Changelog line\ninternal, unless this phase changes what users see: then one sentence for them.\n")
+	run(t, dir, "add", RequestCardPath("GCD-41"))
+	run(t, dir, "commit", "-q", "-m", "docs: card of GCD-41")
+	run(t, dir, "switch", "-q", head)
+	r := InitiativeRun{Base: "main", Pack: DeltaPack{Phases: []Phase{{ID: "P1", Ticket: "GCD-41"}, {ID: "P2", Ticket: "GCD-42"}}}}
+	lines, err := phaseCardsUnfilled(context.Background(), dir, r)
+	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], "- P1 GCD-41: its card handbook/product/requests/GCD-41.md on main still holds the card template's changelog line; merge main into this branch, then write") {
+		t.Errorf("lines %q %v", lines, err)
+	}
+}

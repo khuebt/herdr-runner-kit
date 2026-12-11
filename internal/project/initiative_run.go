@@ -977,8 +977,14 @@ func phaseCardsUnfilled(ctx context.Context, root string, run InitiativeRun) ([]
 			return nil, err
 		}
 		if templateChangelog([]byte(data)) {
-			lines = append(lines, fmt.Sprintf("- %s %s: its card %s on %s still holds the card template's changelog line; write one sentence for the product's users, or \"internal\" when they see no change, under %q and commit it on this branch",
-				ph.ID, ph.Ticket, rel, ref, "## "+changelogSection))
+			first := ""
+			if ref != "HEAD" {
+				// A second copy of the card would meet the base's in an
+				// add/add conflict.
+				first = "merge " + ref + " into this branch, then "
+			}
+			lines = append(lines, fmt.Sprintf("- %s %s: its card %s on %s still holds the card template's changelog line; %swrite one sentence for the product's users, or \"internal\" when they see no change, under %q and commit it on this branch",
+				ph.ID, ph.Ticket, rel, ref, first, "## "+changelogSection))
 		}
 	}
 	return lines, nil
