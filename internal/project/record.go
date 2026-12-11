@@ -52,7 +52,7 @@ var ErrNoRecord = errors.New("no project record")
 type Record struct {
 	ManifestVersion int    `json:"manifestVersion" yaml:"manifestVersion"`
 	Name            string `json:"name" yaml:"name"`
-	Type            string `json:"type" yaml:"type"`
+	Type            string `json:"type" yaml:"type,omitempty"`
 	Track           string `json:"track" yaml:"track"`
 	// Team is the team size the process checklist scales with: solo,
 	// small or large; "" until the user names it.
@@ -70,7 +70,7 @@ type Record struct {
 	// commit and time it went live. nil when no adoption started.
 	Adoption        *Adoption     `json:"adoption,omitempty" yaml:"adoption,omitempty"`
 	ReferenceRepo   string        `json:"referenceRepo,omitempty" yaml:"referenceRepo,omitempty"`
-	TagFormat       string        `json:"tagFormat" yaml:"tagFormat"`
+	TagFormat       string        `json:"tagFormat" yaml:"tagFormat,omitempty"`
 	ParallelWarning int           `json:"parallelWarning" yaml:"parallelWarning"`
 	Share           Share         `json:"share" yaml:"share"`
 	Gates           Gates         `json:"gates" yaml:"gates"`
@@ -414,6 +414,13 @@ func ParseSnapshot(data []byte) (Record, error) {
 		return Record{}, fmt.Errorf("parse project snapshot: %w", err)
 	}
 	healMoved(rec.Milestones) // as Load does, for a snapshot an older kit rendered
+	// A live project's snapshot leaves out the defaults it never uses.
+	if rec.Type == "" {
+		rec.Type = "unknown"
+	}
+	if rec.TagFormat == "" {
+		rec.TagFormat = DefaultTagFormat
+	}
 	if err := rec.Validate(); err != nil {
 		return Record{}, err
 	}

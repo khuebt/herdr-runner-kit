@@ -29,8 +29,12 @@ var neutralRules = []struct {
 }{
 	{"names the tool", regexp.MustCompile(`(?i)\b(herdr-runner-kit|herdr|hrk)\b`)},
 	{"names a runner task id", regexp.MustCompile(`\b([Rr]unners?|[Tt]asks?|[Rr]eviews?|[Rr]eviewers?|[Aa]udits?)[\s-]+#?t[0-9]+\b|\(t[0-9]+\)`)},
-	{"holds a home path", regexp.MustCompile(`(^|[\s("'` + "`" + `=:,\[])(~/|/root/|[A-Za-z]:\\Users\\|/(home|Users)/[A-Za-z0-9._-]+/(\.[A-Za-z]|(` + homeFolders + `)\b))`)},
+	{homeWhat, regexp.MustCompile(`(^|[\s("'` + "`" + `=:,\[])(~/|/root/|[A-Za-z]:\\Users\\|/(home|Users)/[A-Za-z0-9._-]+/(\.[A-Za-z]|(` + homeFolders + `)\b))`)},
 }
+
+// homeWhat is the last rule's finding, which a line older than the
+// adoption is spared: a team's runbook may name a path on its server.
+const homeWhat = "holds a home path"
 
 // homeFolders are the folders under a home that a path into it usually
 // starts with.
@@ -82,8 +86,11 @@ const NeutralScope = "handbook"
 
 // CheckNeutral lists the lines of the handbook committed at HEAD of root
 // that name the tool, a runner task id or a home path. It is a warning:
-// a project's own handbook text may have a reason to.
-func CheckNeutral(ctx context.Context, root string) ([]NeutralFinding, error) {
+// a project's own handbook text may have a reason to. A line the same file
+// held at since, the commit an adoption started from, is not taken for a
+// home path: it was the team's before the kit wrote anything, such as a
+// server path in a runbook. since "" checks every line.
+func CheckNeutral(ctx context.Context, root, since string) ([]NeutralFinding, error) {
 	// git grep narrows the files; the rules above decide each line. -z
 	// keeps a path that holds a colon or a non-ASCII letter as it is.
 	cmd := exec.CommandContext(ctx, "git", "-C", root, "grep", "-z", "-I", "-n", "-i", "-E", "--full-name",
@@ -95,15 +102,30 @@ func CheckNeutral(ctx context.Context, root string) ([]NeutralFinding, error) {
 		return nil, fmt.Errorf("search %s for tool names: %w", NeutralScope, err)
 	}
 	var found []NeutralFinding
+	older := map[string]map[string]bool{} // the lines of each file at since
 	for line := range strings.SplitSeq(string(out), "\n") {
 		// HEAD:<path> NUL <line> NUL <text>
 		f := strings.SplitN(line, "\x00", 3)
 		if len(f) < 3 {
 			continue
 		}
-		if what := neutralWhat(f[2]); what != "" {
+		path := strings.TrimPrefix(f[0], "HEAD:")
+		what := neutralWhat(f[2])
+		if since != "" && strings.HasSuffix(what, homeWhat) {
+			if older[path] == nil {
+				older[path] = map[string]bool{}
+				text, _ := git(ctx, root, "show", since+":"+path) // a file the adoption added has none
+				for l := range strings.SplitSeq(text, "\n") {
+					older[path][l] = true
+				}
+			}
+			if older[path][f[2]] {
+				what = strings.TrimSuffix(strings.TrimSuffix(what, homeWhat), ", ")
+			}
+		}
+		if what != "" {
 			n, _ := strconv.Atoi(f[1])
-			found = append(found, NeutralFinding{Path: strings.TrimPrefix(f[0], "HEAD:"), Line: n, What: what})
+			found = append(found, NeutralFinding{Path: path, Line: n, What: what})
 		}
 	}
 	return found, nil
@@ -198,4 +220,18 @@ func neutralRecord(rec Record) Record {
 		rec.Adoption = &a
 	}
 	return rec
+}
+
+// AdoptionBase is the commit rec's adoption started from: the adoption
+// commit once it went live, else the merge base of HEAD with the base's
+// remote ref while it is under way; "" for a project with no adoption.
+func AdoptionBase(ctx context.Context, root string, rec Record) string {
+	switch {
+	case rec.Adoption == nil:
+		return ""
+	case rec.Adoption.Commit != "":
+		return rec.Adoption.Commit
+	}
+	values, _ := CommittedProcess(ctx, root)
+	return ReadBase(ctx, root, values).MergeBase(ctx, root)
 }

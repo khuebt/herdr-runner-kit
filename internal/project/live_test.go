@@ -254,6 +254,32 @@ func TestAdoptFinishRetriesTheRecordsCommit(t *testing.T) {
 	}
 }
 
+// The adoption's records commit takes the ticket key from the branch
+// name, as commit.format places it.
+func TestAdoptFinishCommitCarriesTheBranchTicket(t *testing.T) {
+	s, dir := adoptRepo(t)
+	commitChecklistFiles(t, dir, TeamSolo)
+	values, err := CommittedProcess(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values["commit.format"] = "ABC-<n>: <type>(<scope>): <subject>"
+	data, err := RenderProcess(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, ProcessPath, string(data))
+	run(t, dir, "add", ProcessPath)
+	commitAt(t, dir, "docs: commit format", adoptedAt)
+	run(t, dir, "switch", "-q", "-c", "feat/ABC-7-adopt-delivery-process")
+	if _, err := adoptFinish(s); err != nil {
+		t.Fatal(err)
+	}
+	if msg := run(t, dir, "log", "-1", "--format=%s"); msg != "ABC-7: docs(project): adopt as a live project" {
+		t.Errorf("commit message %q", msg)
+	}
+}
+
 func TestAdoptFinishOnABranchCutBeforeTheAdoption(t *testing.T) {
 	s, dir := adoptRepo(t)
 	commitChecklistFiles(t, dir, TeamSolo)

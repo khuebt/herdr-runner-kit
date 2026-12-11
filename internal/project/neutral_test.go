@@ -196,7 +196,7 @@ func TestCommittedTextIsToolNeutral(t *testing.T) {
 func TestCheckNeutral(t *testing.T) {
 	dir := newRepo(t)
 	ctx := context.Background()
-	if found, err := CheckNeutral(ctx, dir); err != nil || len(found) != 0 {
+	if found, err := CheckNeutral(ctx, dir, ""); err != nil || len(found) != 0 {
 		t.Fatalf("no handbook: %v %v", found, err)
 	}
 	writeFile(t, dir, "handbook/product/adoption.md", "# Adoption\n\nChecks ran with herdr-runner-kit heavy -- pnpm lint.\nSource: audit t2083, out folder ~/.local/state/x.\nT-shirt t2 sizes.\n")
@@ -206,7 +206,7 @@ func TestCheckNeutral(t *testing.T) {
 	writeFile(t, dir, "handbook/product/thiết-kế.md", "# Thiết kế\n\nherdr\n")
 	run(t, dir, "add", ".")
 	run(t, dir, "commit", "-q", "-m", "docs: handbook")
-	found, err := CheckNeutral(ctx, dir)
+	found, err := CheckNeutral(ctx, dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,6 +216,34 @@ func TestCheckNeutral(t *testing.T) {
 	}
 	want := "handbook/product/a:b.md:3 names the tool|handbook/product/adoption.md:3 names the tool|" +
 		"handbook/product/adoption.md:4 names a runner task id, holds a home path|handbook/product/thiết-kế.md:3 names the tool"
+	if strings.Join(got, "|") != want {
+		t.Errorf("findings = %q, want %q", strings.Join(got, "|"), want)
+	}
+}
+
+// A server path in a runbook the team wrote before the adoption is not
+// taken for a home path; the same path added later is, and so is a tool
+// name on an old line.
+func TestCheckNeutralSparesHomePathsOlderThanTheAdoption(t *testing.T) {
+	dir := newRepo(t)
+	ctx := context.Background()
+	writeFile(t, dir, "handbook/runbooks/deployment.md", "# Deploy\n\nTail ~/.pm2/pm2.log on the server.\nRun by hrk ~/.htpasswd-staging\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-q", "-m", "docs: runbook")
+	since := strings.TrimSpace(run(t, dir, "rev-parse", "HEAD"))
+	writeFile(t, dir, "handbook/runbooks/deployment.md", "# Deploy\n\nTail ~/.pm2/pm2.log on the server.\nRun by hrk ~/.htpasswd-staging\nOut folder ~/.local/state/x.\n")
+	writeFile(t, dir, "handbook/product/adoption.md", "# Adoption\n\nTail ~/.pm2/pm2.log on the server.\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-q", "-m", "docs: adoption")
+	found, err := CheckNeutral(ctx, dir, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range found {
+		got = append(got, f.String())
+	}
+	want := "handbook/product/adoption.md:3 holds a home path|handbook/runbooks/deployment.md:4 names the tool|handbook/runbooks/deployment.md:5 holds a home path"
 	if strings.Join(got, "|") != want {
 		t.Errorf("findings = %q, want %q", strings.Join(got, "|"), want)
 	}
@@ -322,7 +350,7 @@ func TestRecordsCommitRefreshesAnOldProcessHeader(t *testing.T) {
 	if files := run(t, dir, "show", "--name-only", "--format=", "HEAD"); !strings.Contains(files, ProcessPath) || !strings.Contains(files, DecisionsPath) {
 		t.Errorf("records commit holds %q", files)
 	}
-	if found, err := CheckNeutral(ctx, dir); err != nil || len(found) != 0 {
+	if found, err := CheckNeutral(ctx, dir, ""); err != nil || len(found) != 0 {
 		t.Errorf("handbook after the refresh: %v %v", found, err)
 	}
 }

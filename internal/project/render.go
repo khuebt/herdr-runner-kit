@@ -76,6 +76,14 @@ func PortableReference(ref string) string {
 func renderSnapshot(rec Record) ([]byte, error) {
 	rec.ManifestVersion = ManifestVersion
 	rec.ReferenceRepo = PortableReference(rec.ReferenceRepo)
+	if rec.Live() {
+		// A live project neither tags milestones nor names a type it never
+		// set; ParseSnapshot fills the defaults back.
+		rec.TagFormat = ""
+		if rec.Type == "unknown" {
+			rec.Type = ""
+		}
+	}
 	var b bytes.Buffer
 	b.WriteString("---\n")
 	enc := yaml.NewEncoder(&b)
@@ -89,7 +97,10 @@ func renderSnapshot(rec Record) ([]byte, error) {
 	b.WriteString("---\n\n")
 	b.WriteString(header)
 	fmt.Fprintf(&b, "\n# %s\n\n", rec.Name)
-	fmt.Fprintf(&b, "- Type: %s\n- Track: %s\n", rec.Type, rec.Track)
+	if rec.Type != "" {
+		fmt.Fprintf(&b, "- Type: %s\n", rec.Type)
+	}
+	fmt.Fprintf(&b, "- Track: %s\n", rec.Track)
 	if rec.ReferenceRepo != "" {
 		fmt.Fprintf(&b, "- Reference: %s\n", oneLine(rec.ReferenceRepo))
 	}

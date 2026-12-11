@@ -1,7 +1,6 @@
 ---
 manifestVersion: 9
 name: demo-app
-type: unknown
 track: standard
 team: small
 handbook: 1
@@ -27,7 +26,6 @@ adoption:
       recommended: skip
       choice: skip
       at: 2026-12-11T04:48:00Z
-tagFormat: v0.{N}.0
 parallelWarning: 3
 share:
   stitch: false
@@ -76,7 +74,6 @@ requests:
 
 # demo-app
 
-- Type: unknown
 - Track: standard
 - Mode: live, adopted at 0123456789ab on 2026-12-11
 

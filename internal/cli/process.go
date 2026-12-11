@@ -46,16 +46,17 @@ func newProjectCheckCommand() *cobra.Command {
 				return fmt.Errorf("read the process standard: %w", err)
 			}
 			printProcess(cmd.OutOrStdout(), c)
-			printNeutral(cmd.Context(), cmd.OutOrStdout(), p.Path)
+			printNeutral(cmd.Context(), cmd.OutOrStdout(), p.Path, project.AdoptionBase(cmd.Context(), p.Path, rec))
 			return c.Err()
 		},
 	}
 }
 
 // printNeutral warns about the committed handbook lines at root that are
-// not tool-neutral.
-func printNeutral(ctx context.Context, out io.Writer, root string) {
-	found, err := project.CheckNeutral(ctx, root)
+// not tool-neutral; a home path on a line the handbook held at since, the
+// commit an adoption started from, is the team's own.
+func printNeutral(ctx context.Context, out io.Writer, root, since string) {
+	found, err := project.CheckNeutral(ctx, root, since)
 	if err != nil {
 		fmt.Fprintf(out, "warning: could not check the handbook for tool names: %v\n", err)
 		return
