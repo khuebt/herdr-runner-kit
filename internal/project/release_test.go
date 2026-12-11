@@ -444,3 +444,58 @@ func readFile(t *testing.T, dir, rel string) string {
 	}
 	return string(data)
 }
+
+func TestSyncRequestsAndStartAvoidAnAddAddConflictOnTheCard(t *testing.T) {
+	s, p, dir := requestProject(t)
+	ctx := context.Background()
+	for _, key := range []string{"GCD-40", "GCD-41", "GCD-42"} {
+		if _, err := openRequest(s, p, key); err != nil {
+			t.Fatal(err)
+		}
+		tk := requestRunner(t, s, key, "class -> small", "route -> fix")
+		writeFile(t, filepath.Join(s.TaskDir(tk.ID), "out"), key+".md", cardText(key, "internal"))
+		if _, err := SetRequest(s, "demo-app", RequestMove{Key: key, Status: RequestBacklog, By: "Lan", Now: requestAt}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// GCD-41's card reached main already, and GCD-42 is being started.
+	commitCard(t, dir, "GCD-41", "internal")
+	if _, err := Update(s, "demo-app", func(r *Record) error {
+		q, err := findRequest(r, "GCD-42")
+		q.Starting = "token"
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "switch", "-q", "-c", "chore/GCD-40-backlog", "HEAD~1")
+	synced, err := SyncRequests(ctx, s, "demo-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(synced.Copied, []string{"GCD-40"}) || !slices.Equal(synced.Skipped, []string{
+		"GCD-41: main holds its card already; merge main into this branch to get it",
+		"GCD-42: being started, so its runner commits its card",
+	}) {
+		t.Fatalf("synced %+v", synced)
+	}
+
+	// Starting GCD-40 while only the side branch commits its card warns
+	// how the add/add conflict comes and how to resolve it.
+	if _, err := SetRequest(s, "demo-app", RequestMove{Key: "GCD-40", Status: RequestReady, By: "Lan", Now: requestAt}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := startRequest(s, p, "GCD-40")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(st.Notes, func(n string) bool {
+		return strings.HasPrefix(n, "warning: branch chore/GCD-40-backlog commits handbook/product/requests/GCD-40.md, as request sync does, and main does not hold it yet") &&
+			strings.Contains(n, "git checkout main -- handbook/product/requests/GCD-40.md")
+	}) {
+		t.Errorf("notes %q", st.Notes)
+	}
+	// Once main holds the card, nothing is said.
+	if w := unmergedCard(ctx, dir, "main", "GCD-41"); w != "" {
+		t.Errorf("card on main: %q", w)
+	}
+}

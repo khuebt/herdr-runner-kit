@@ -177,6 +177,8 @@ type RequestsSynced struct {
 	// Copied the keys whose card was copied from its request runner's
 	// draft.
 	Cards, Copied []string
+	// Skipped says, one line each, which cards sync left out and why.
+	Skipped []string
 	// Commit is the new commit, "" when everything was up to date.
 	Commit string
 }
@@ -212,11 +214,16 @@ func SyncRequests(ctx context.Context, s *state.Store, name string) (RequestsSyn
 	}
 	var cards []card
 	var missing []string
+	base, _ := committedBase(ctx, p.Path, name)
 	for _, q := range sortedRequests(rec.Requests) {
 		if q.Status != RequestBacklog && q.Status != RequestRejected {
 			continue
 		}
 		rel := RequestCardPath(q.Key)
+		if q.Starting != "" {
+			out.Skipped = append(out.Skipped, fmt.Sprintf("%s: being started, so its runner commits its card", q.Key))
+			continue
+		}
 		if data, found, err := readRepoFile(p.Path, rel); err != nil {
 			return RequestsSynced{}, err
 		} else if found {
@@ -224,6 +231,12 @@ func SyncRequests(ctx context.Context, s *state.Store, name string) (RequestsSyn
 				return RequestsSynced{}, fmt.Errorf("%w; fix it, then retry", err)
 			}
 			cards = append(cards, card{key: q.Key, rel: rel})
+			continue
+		}
+		// A copy of a card the base holds would meet it in an add/add
+		// conflict.
+		if ref := refHolding(ctx, p.Path, rel, base, "origin/"+base); base != "" && ref != "" {
+			out.Skipped = append(out.Skipped, fmt.Sprintf("%s: %s holds its card already; merge %s into this branch to get it", q.Key, ref, ref))
 			continue
 		}
 		draft, err := syncDraft(s, q)
