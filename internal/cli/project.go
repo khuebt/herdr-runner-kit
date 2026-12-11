@@ -482,11 +482,15 @@ func newProjectRunCommand() *cobra.Command {
 	f.StringVar(&o.Language, "language", "", "language of the runner's report summaries and questions")
 	f.BoolVar(&o.Docx, "docx", false, "pack stage only: export the pack as DOCX too, with LibreOffice")
 	f.StringVar(&o.Gate, "gate", "", "auto starts on its own; human waits for `release` (default: human for the pack stage given --after, else auto)")
+	f.BoolVar(&o.AllowStale, "allow-stale-refs", false, "adopt-docs and adopt-baseline only: start even though the fetch of the base branch's remote failed, on the refs as they are")
 	return cmd
 }
 
 // stageRun is the input of one project stage run.
 type stageRun struct {
+	// AllowStale lets an adoption stage that commits start on the refs a
+	// failed fetch left as they were.
+	AllowStale   bool
 	Project      string
 	Stage        string
 	Notes        string
@@ -564,7 +568,7 @@ func runStage(ctx context.Context, r *runner.Runner, o stageRun) (*task.Task, er
 			return nil, err
 		}
 	case project.AdoptDocsStage, project.AdoptBaselineStage:
-		if err := project.AdoptStageData(ctx, r.Store, &data, stage.Name); err != nil {
+		if err := project.AdoptStageData(ctx, r.Store, &data, stage.Name, o.AllowStale); err != nil {
 			return nil, err
 		}
 	}
@@ -588,6 +592,11 @@ func runStage(ctx context.Context, r *runner.Runner, o stageRun) (*task.Task, er
 		title = p.Name + " " + change.ID + ": " + change.Title
 	}
 	t, err := spawnStage(ctx, r, o, p, stage, h, data, title)
+	if err == nil && stage.Name == project.AdoptAuditStage {
+		if nerr := project.NoteAdoptionAudit(r.Store, p.Name, data.Fresh, time.Now()); nerr != nil {
+			return t, fmt.Errorf("%s started, but the record does not name the base it audits: %w", t.ID, nerr)
+		}
+	}
 	if change.ID == "" {
 		return t, err
 	}

@@ -303,10 +303,10 @@ func TestPreambleOfAnAdoptionTakesTheBranchTicket(t *testing.T) {
 	if err != nil || strings.Contains(got, "carries the ticket") {
 		t.Errorf("on a branch the pattern does not name: %v\n%s", err, got)
 	}
-	run(t, dir, "switch", "-q", "-c", "ABC-30-adopt-hrk")
+	run(t, dir, "switch", "-q", "-c", "ABC-30-adopt-delivery-process")
 	got, err = Preamble(task.Claude, rec, dir, AdoptDocsStage, "", false)
 	if err != nil || !strings.Contains(got, "carries the ticket ABC-30") || !strings.Contains(got, `such as "ABC-30: docs(project): approve spec v2"`) {
-		t.Errorf("on ABC-30-adopt-hrk: %v\n%s", err, got)
+		t.Errorf("on ABC-30-adopt-delivery-process: %v\n%s", err, got)
 	}
 }
 

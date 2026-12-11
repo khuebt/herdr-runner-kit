@@ -59,7 +59,7 @@ func TestProjectAdoptFinish(t *testing.T) {
 	commitFiles(t, dir, files)
 
 	if _, err := runCLI("project", "adopt", "finish", "demo-app"); err == nil || !strings.Contains(err.Error(), "on the base branch main") ||
-		!strings.Contains(err.Error(), "switch -c ") {
+		!strings.Contains(err.Error(), "-c ") {
 		t.Fatalf("finish on the base branch: %v", err)
 	}
 	gitIn(t, dir, "switch", "-q", "-c", "chore/adopt")

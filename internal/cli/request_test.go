@@ -190,7 +190,7 @@ func TestProjectInitiative(t *testing.T) {
 	folder := project.InitiativePackDir("ai-agent", 1)
 	if !strings.Contains(out.String(), "initiative ai-agent recorded for request GCD-19 of demo-app") ||
 		!strings.Contains(out.String(), "it writes "+folder+"/ and commits it on chore/adopt, the main checkout's branch") ||
-		!strings.Contains(out.String(), "note: merge that branch into the base before initiative run") || !strings.Contains(out.String(), "switch -c feat/GCD-19-ai-agent-pack") {
+		!strings.Contains(out.String(), "note: merge that branch into the base before initiative run") || !strings.Contains(out.String(), "-c feat/GCD-19-ai-agent-pack") {
 		t.Errorf("output:\n%s", out.String())
 	}
 	if tasks, err = r.Store.List(); err != nil {

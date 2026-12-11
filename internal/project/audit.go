@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/khuebt/herdr-runner-kit/internal/redact"
 )
@@ -52,6 +53,9 @@ type Facts struct {
 	// Warnings are facts that could not be read, such as a package.json
 	// that is not valid JSON.
 	Warnings []string `json:"warnings,omitempty"`
+	// Base is the base branch as the kit read it after fetching: the
+	// commit the history facts describe.
+	Base *Freshness `json:"base,omitempty"`
 }
 
 // BranchGroup is the local and remote branches that share a prefix: the
@@ -180,6 +184,12 @@ var squashRe = regexp.MustCompile(`(?i)(\(#[0-9]+\)|pull request #[0-9]+)`)
 // It reads file names only, plus the committed process standard and root
 // package.json, and never a file whose name looks like a secret.
 func ReadFacts(ctx context.Context, dir string, commits int) (Facts, error) {
+	return readFacts(ctx, dir, commits, nil)
+}
+
+// readFacts is ReadFacts with the base read already, nil to fetch and
+// read it here.
+func readFacts(ctx context.Context, dir string, commits int, fresh *Freshness) (Facts, error) {
 	if commits <= 0 {
 		return Facts{}, fmt.Errorf("commits must be at least 1, got %d", commits)
 	}
@@ -193,6 +203,11 @@ func ReadFacts(ctx context.Context, dir string, commits int) (Facts, error) {
 		f.Warnings = append(f.Warnings, fmt.Sprintf("process standard: %v; jira.key and recorded paths are not used", err))
 		values = map[string]string{}
 	}
+	if fresh == nil {
+		r := Refresh(ctx, root, values)
+		fresh = &r
+	}
+	f.Base = fresh
 	tracked, err := trackedFiles(ctx, root)
 	if err != nil {
 		return f, err
@@ -276,7 +291,11 @@ func (f *Facts) readBranches(ctx context.Context) error {
 			}
 		}
 	}
-	for _, ref := range []string{f.OriginHead, f.DefaultBranch, "HEAD"} {
+	fresh := ""
+	if f.Base != nil {
+		fresh = f.Base.Ref
+	}
+	for _, ref := range []string{fresh, f.OriginHead, f.DefaultBranch, "HEAD"} {
 		if ref == "" {
 			continue
 		}
@@ -640,6 +659,19 @@ func (f Facts) Text() string {
 		b.WriteString("history: none, the repository has no commit\n")
 	} else {
 		fmt.Fprintf(&b, "history read from: %s\n", f.History)
+	}
+	if f.Base != nil {
+		fmt.Fprintf(&b, "base: %s\n", f.Base.Line())
+		if f.Base.Head != "" && f.Base.Commit != "" {
+			head := "the same commit"
+			if f.Base.Head != f.Base.Commit {
+				head = "a different commit: read the base at " + shortSHA(f.Base.Commit) + ", such as with git show " + shortSHA(f.Base.Commit) + ":<path>"
+			}
+			fmt.Fprintf(&b, "checkout: HEAD %s, %s\n", shortSHA(f.Base.Head), head)
+		}
+		for _, w := range f.Base.Warnings(f.Root, time.Now()) {
+			fmt.Fprintln(&b, w)
+		}
 	}
 	f.writeBranches(&b)
 	f.writeHistory(&b)

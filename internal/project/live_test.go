@@ -36,10 +36,12 @@ func adoptRepo(t *testing.T) (*state.Store, string) {
 }
 
 // commitChecklistFiles commits a file at the first usual path of every
-// file item of team's checklist, and the adoption baseline adopt finish
-// waits for.
+// file item of team's checklist, the adoption baseline adopt finish
+// waits for and branch.base main, which an adoption records rather than
+// guesses.
 func commitChecklistFiles(t *testing.T, dir, team string) {
 	t.Helper()
+	recordBase(t, dir)
 	writeFile(t, dir, AdoptionPath, baselineDoc(t, dir))
 	run(t, dir, "add", AdoptionPath)
 	for _, it := range Checklist {
@@ -54,6 +56,27 @@ func commitChecklistFiles(t *testing.T, dir, team string) {
 		run(t, dir, "add", rel)
 	}
 	commitAt(t, dir, "docs: checklist files", adoptedAt.Add(time.Minute))
+}
+
+// recordBase records branch.base main in the process standard of dir,
+// unless it holds one, as a commit of its own.
+func recordBase(t *testing.T, dir string) {
+	t.Helper()
+	values, err := CommittedProcess(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if values[baseBranchKey] != "" {
+		return
+	}
+	values[baseBranchKey] = "main"
+	data, err := RenderProcess(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, ProcessPath, string(data))
+	run(t, dir, "add", ProcessPath)
+	commitAt(t, dir, "docs: base branch", adoptedAt)
 }
 
 // baselineDoc is an adoption baseline adopted at HEAD of dir.
@@ -135,12 +158,12 @@ func TestAdoptFinish(t *testing.T) {
 	before := recordJSON(t, s)
 	// The project is not live yet, and the refusals say so.
 	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "demo-app is going live and its main checkout "+dir+" is on the base branch main") ||
-		!strings.Contains(err.Error(), "git -C "+dir+" switch -c 'feat/ABC-<ticket number>-adopt-hrk' (as branch.pattern names branches, with the ticket of this work)") {
+		!strings.Contains(err.Error(), "git -C "+dir+" switch --no-track -c 'feat/ABC-<ticket number>-adopt-delivery-process' origin/main (as branch.pattern names branches, with the ticket of this work)") {
 		t.Fatalf("finish on the base branch: %v", err)
 	}
 	run(t, dir, "switch", "-q", "--detach", "HEAD")
 	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "demo-app is going live and its main checkout "+dir+" is on a detached HEAD") ||
-		!strings.Contains(err.Error(), "switch -c ") {
+		!strings.Contains(err.Error(), "-c ") {
 		t.Fatalf("finish on a detached HEAD: %v", err)
 	}
 	if recordJSON(t, s) != before {
@@ -288,7 +311,7 @@ func TestLiveProjectCommitPointsRefuseTheBaseBranch(t *testing.T) {
 	ctx := context.Background()
 	refused := func(what, want string, err error) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "switch -c ") {
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "-c ") {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
@@ -353,7 +376,7 @@ func TestLiveProcessSetRefusesTheCurrentBase(t *testing.T) {
 	before := run(t, dir, "rev-parse", "HEAD")
 	_, err := SetProcess(ctx, s, "demo-app", map[string]string{baseBranchKey: "feat/setup"})
 	if err == nil || !strings.Contains(err.Error(), "demo-app is a live project and its main checkout "+dir+" is on the base branch main") ||
-		!strings.Contains(err.Error(), "switch -c ") {
+		!strings.Contains(err.Error(), "-c ") {
 		t.Fatalf("process set branch.base=feat/setup on main: %v", err)
 	}
 	if after := run(t, dir, "rev-parse", "HEAD"); after != before {
@@ -620,5 +643,48 @@ func TestAdoptionUnmergedIgnoresAProjectLiveWithoutBaseline(t *testing.T) {
 	r := Report{Name: "demo-app", Record: &rec}
 	if next := r.liveNext(); strings.HasPrefix(next, "merge ") {
 		t.Errorf("next = %q", next)
+	}
+}
+
+// Every shared branch refuses a commit point, not the base alone:
+// develop, release branches and the branches branch.protection names.
+func TestSharedBranchesRefuseCommits(t *testing.T) {
+	s, dir := liveProject(t)
+	ctx := context.Background()
+	run(t, dir, "switch", "-q", "-c", "chore/protection")
+	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{"branch.protection": "main and staging take no direct pushes; hotfix/<ticket> too"}); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "switch", "-q", "main")
+	run(t, dir, "merge", "-q", "--ff-only", "chore/protection")
+	for branch, why := range map[string]string{
+		"develop":      "every team shares develop",
+		"release/1.2":  "every team shares release/*",
+		"staging":      "named by branch.protection",
+		"hotfix/ABC-1": "named by branch.protection as hotfix/*",
+	} {
+		run(t, dir, "switch", "-q", "-c", branch, "main")
+		_, err := SetProcess(ctx, s, "demo-app", map[string]string{"hooks": "none"})
+		if err == nil || !strings.Contains(err.Error(), "is on "+branch+", a shared branch ("+why+")") ||
+			!strings.Contains(err.Error(), "switch --no-track -c ") || !strings.Contains(err.Error(), " origin/main") {
+			t.Errorf("process set on %s: %v", branch, err)
+		}
+		addDecision(t, s, "use SQLite on "+branch)
+		if _, err := Commit(ctx, s, "demo-app", "docs(project): records"); err == nil || !strings.Contains(err.Error(), "a shared branch") {
+			t.Errorf("records commit on %s: %v", branch, err)
+		}
+		run(t, dir, "switch", "-q", "main")
+	}
+	run(t, dir, "switch", "-q", "-c", "feat/ABC-2-hooks")
+	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{"hooks": "none"}); err != nil {
+		t.Errorf("process set on a work branch: %v", err)
+	}
+}
+
+func TestBranchWords(t *testing.T) {
+	got := branchWords("master and develop take no direct pushes; release/<version>, (hotfix/*).")
+	want := []string{"master", "and", "develop", "take", "no", "direct", "pushes", "release/*", "hotfix/*"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("branchWords = %q, want %q", got, want)
 	}
 }

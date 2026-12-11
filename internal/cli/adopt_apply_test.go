@@ -72,9 +72,18 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A value set after the decision is replaced, and apply says so.
-	if _, err := runCLI("project", "process", "set", "--project", "demo-app", "release.process=human set value"); err != nil {
+	// During an adoption process set refuses the base branch, and records
+	// branch.base before anything else; here it lands through a merge.
+	gitIn(t, dir, "switch", "-q", "-c", "chore/process")
+	if _, err := runCLI("project", "process", "set", "--project", "demo-app", "release.process=human set value"); err == nil ||
+		!strings.Contains(err.Error(), "does not guess it during an adoption") {
+		t.Fatalf("process set without branch.base during the adoption: %v", err)
+	}
+	if _, err := runCLI("project", "process", "set", "--project", "demo-app", "release.process=human set value", "branch.base=main"); err != nil {
 		t.Fatal(err)
 	}
+	gitIn(t, dir, "switch", "-q", "main")
+	gitIn(t, dir, "merge", "-q", "--ff-only", "chore/process")
 	head := gitIn(t, dir, "rev-parse", "HEAD")
 
 	out, err := runCLI("project", "adopt", "apply", "demo-app", "--dry-run")
@@ -82,9 +91,9 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"would record branch.base=main\nwould record release.process: human set value -> PR into main, deploy with deploy.sh\n",
+		"would record release.process: human set value -> PR into main, deploy with deploy.sh\n",
 		"note: A3 deploy is not a process key; the baseline lists it\n", "add    handbook/foundation/architecture.md\n",
-		"dry run: would record 2 value(s) and change ", "note: apply would refuse now: demo-app is going live and its main checkout " + dir + " is on the base branch main",
+		"dry run: would record 1 value(s) and change ", "note: apply would refuse now: demo-app is going live and its main checkout " + dir + " is on the base branch main",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("dry run lacks %q:\n%s", want, out)
@@ -94,10 +103,10 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 		t.Fatal("a dry run committed")
 	}
 	if out, err := runCLI("project", "adopt", "apply", "demo-app"); err == nil || !strings.Contains(err.Error(), "on the base branch main") ||
-		!strings.Contains(err.Error(), "switch -c ") || strings.Contains(out, "recorded") || strings.Contains(out, "note:") {
+		!strings.Contains(err.Error(), "-c ") || strings.Contains(out, "recorded") || strings.Contains(out, "note:") {
 		t.Fatalf("apply on the base branch: %q %v", out, err)
 	}
-	if out, err := runCLI("project", "status", "demo-app"); err != nil || !strings.Contains(out, "next: apply the decided values of branch.base, release.process and the handbook layout") {
+	if out, err := runCLI("project", "status", "demo-app"); err != nil || !strings.Contains(out, "next: apply the decided values of release.process and the handbook layout") {
 		t.Fatalf("status before apply: %q %v", out, err)
 	}
 
@@ -113,8 +122,8 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"recorded branch.base=main\n", "recorded release.process: human set value -> PR into main, deploy with deploy.sh\n",
-		"committed 2 value(s) in handbook/foundation/process.md: ",
+		"recorded release.process: human set value -> PR into main, deploy with deploy.sh\n",
+		"committed 1 value(s) in handbook/foundation/process.md: ",
 		"handbook file(s); committed in ", "process of demo-app: ",
 		"next: write the reverse docs, then the baseline, on this branch: hrk project run adopt-docs --project demo-app, then hrk project run adopt-baseline --project demo-app\n",
 	} {

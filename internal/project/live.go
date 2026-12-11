@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/khuebt/herdr-runner-kit/internal/state"
 )
@@ -171,7 +174,7 @@ func AdoptionUnmerged(ctx context.Context, root string, rec Record) string {
 // create a branch for the commit. It also refuses while the kit cannot
 // tell the base branch. A project that is not live passes.
 func checkLiveBase(ctx context.Context, root string, rec Record, hint ...branchHint) error {
-	if !rec.Live() {
+	if !guarded(rec) {
 		return nil
 	}
 	values, err := CommittedProcess(ctx, root)
@@ -185,28 +188,132 @@ func checkLiveBase(ctx context.Context, root string, rec Record, hint ...branchH
 // checkLiveBaseWith is checkLiveBase with the process values given, such
 // as the ones process set is about to record.
 func checkLiveBaseWith(ctx context.Context, root string, rec Record, values map[string]string, hint ...branchHint) error {
-	if !rec.Live() {
+	if !guarded(rec) {
 		return nil
 	}
 	var h branchHint
 	if len(hint) > 0 {
 		h = hint[0]
 	}
-	branchCmd := h.command(root, values)
 	head, err := git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+	base, berr := liveBase(ctx, root, rec.Name, values)
+	if berr == nil {
+		h.from = startPoint(ctx, root, base)
+	}
+	branchCmd := h.command(root, values)
 	if err != nil || head == "" {
 		return fmt.Errorf("%s and its main checkout %s is on a detached HEAD, where a commit lands on no branch; create a branch for this commit first: %s, then retry",
 			liveSubject(rec), root, branchCmd)
 	}
-	base, err := liveBase(ctx, root, rec.Name, values)
-	if err != nil {
-		return fmt.Errorf("%s and the kit does not know the base branch it must not commit to: %w", liveSubject(rec), err)
+	if !wentLive(rec) && strings.TrimSpace(values[baseBranchKey]) == "" {
+		// An adoption records its base before its first commit: a guess,
+		// such as a stale local master, let a commit land on develop.
+		return fmt.Errorf("%s and no %s is recorded, so the kit does not know the base branch it must not commit to and does not guess it during an adoption; record it from a branch other than the base: hrk project process set --project %s %s=<branch>, or decide the audit's gap that names it, then retry",
+			liveSubject(rec), baseBranchKey, rec.Name, baseBranchKey)
 	}
-	if head != base {
-		return nil
+	if berr != nil {
+		return fmt.Errorf("%s and the kit does not know the base branch it must not commit to: %w", liveSubject(rec), berr)
 	}
-	return fmt.Errorf("%s and its main checkout %s is on the base branch %s, which takes merged work only; create a branch for this commit first: %s, then retry",
-		liveSubject(rec), root, base, branchCmd)
+	if head == base {
+		return fmt.Errorf("%s and its main checkout %s is on the base branch %s, which takes merged work only; create a branch for this commit first: %s, then retry",
+			liveSubject(rec), root, base, branchCmd)
+	}
+	if why := sharedBranch(ctx, root, head, values); why != "" && !(h.release && releaseBranch(head, values)) {
+		return fmt.Errorf("%s and its main checkout %s is on %s, a shared branch (%s) that takes merged work only; create a branch for this commit first: %s, then retry",
+			liveSubject(rec), root, head, why, branchCmd)
+	}
+	return nil
+}
+
+// guarded reports whether the commit points of rec's project refuse the
+// shared branches: a live project, and one whose adoption is under way,
+// since its commits are about to become a live project's.
+func guarded(rec Record) bool {
+	return rec.Live() || rec.Adoption != nil && rec.Graduated == nil
+}
+
+// wentLive reports whether rec went live with adopt finish, as opposed
+// to a project whose adoption is under way, or the copy of one about to
+// go live, whose base branch must be recorded rather than guessed.
+func wentLive(rec Record) bool {
+	return rec.Live() && rec.Adoption != nil && rec.Adoption.Commit != ""
+}
+
+// sharedBranches are the branches every team shares, whatever the process
+// standard says: production and integration branches and release
+// branches.
+var sharedBranches = []string{"main", "master", "develop", "development", "release/*", "release"}
+
+// sharedBranch says why branch, which is not the base, is a shared branch
+// that takes merged work only, "" when it is not: one of sharedBranches,
+// or a branch the process values branch.protection, branch.model or
+// release.branch-pattern name, as a word that names a branch of root, a
+// glob such as release/*, or a pattern such as release/<version>. A
+// shared branch that is the user's own work branch is unlikely; a commit
+// it refuses goes on a new branch.
+func sharedBranch(ctx context.Context, root, branch string, values map[string]string) string {
+	for _, p := range sharedBranches {
+		if ok, _ := path.Match(p, branch); ok {
+			return "every team shares " + p
+		}
+	}
+	for _, key := range []string{"branch.protection", "branch.model", "release.branch-pattern"} {
+		for _, word := range branchWords(values[key]) {
+			switch {
+			case word == branch:
+				return "named by " + key
+			case strings.Contains(word, "*"):
+				if ok, _ := path.Match(word, branch); ok {
+					return "named by " + key + " as " + word
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// releaseBranch reports whether branch is a release branch: release/*
+// or one release.branch-pattern names.
+func releaseBranch(branch string, values map[string]string) bool {
+	if ok, _ := path.Match("release/*", branch); ok || branch == "release" {
+		return true
+	}
+	for _, word := range branchWords(values["release.branch-pattern"]) {
+		if ok, _ := path.Match(word, branch); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// branchWords are the words of a process value that may name a branch:
+// runs of branch name characters, a <placeholder> made a * glob, with
+// trailing punctuation cut.
+func branchWords(v string) []string {
+	v = placeholder.ReplaceAllString(v, "*")
+	var out []string
+	for _, w := range strings.FieldsFunc(v, func(r rune) bool {
+		return !(r == '/' || r == '*' || r == '-' || r == '_' || r == '.' || unicode.IsLetter(r) || unicode.IsDigit(r))
+	}) {
+		if w = strings.Trim(w, "./-"); w != "" && w != "*" {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// placeholder is a <part> of a branch pattern, such as <version>.
+var placeholder = regexp.MustCompile(`<[^<>\s]*>`)
+
+// startPoint is the ref a branch for new work is cut from: the base as
+// the remote holds it, origin/<base>, when that ref exists, else "" for
+// the checkout's HEAD.
+func startPoint(ctx context.Context, root, base string) string {
+	remote := baseRemote(ctx, root, base)
+	if _, err := git(ctx, root, "rev-parse", "--verify", "--quiet", "refs/remotes/"+remote+"/"+base+"^{commit}"); err == nil {
+		return remote + "/" + base
+	}
+	return ""
 }
 
 // branchHint is what a refusal on the base branch suggests naming the new
@@ -216,6 +323,10 @@ func checkLiveBaseWith(ctx context.Context, root string, rec Record, values map[
 type branchHint struct {
 	ticket, slug string
 	records      bool
+	// from is the ref the branch is cut from, "" for HEAD.
+	from string
+	// release marks the release notes, which a release branch takes.
+	release bool
 }
 
 // command is the command that creates the branch h suggests: the
@@ -243,6 +354,10 @@ func (h branchHint) command(root string, values map[string]string) string {
 		name = name[:loc[0]] + fill + name[loc[1]:]
 	}
 	cmd := fmt.Sprintf("git -C %s switch -c %s", shellCommand([]string{root}), shellCommand([]string{name}))
+	if h.from != "" {
+		// --no-track: the new branch must not push to the base.
+		cmd = fmt.Sprintf("git -C %s switch --no-track -c %s %s", shellCommand([]string{root}), shellCommand([]string{name}), shellCommand([]string{h.from}))
+	}
 	switch {
 	case needsTicket && h.records:
 		cmd += " (as branch.pattern names branches: this commit holds the kit's records only, so put in the ticket of the release or of a chore ticket the team uses for such commits)"
@@ -284,10 +399,10 @@ func liveSubject(rec Record) string {
 // protects now. A committed base the kit cannot tell or use is skipped,
 // so that a broken one can be put right.
 func checkLiveOldBase(ctx context.Context, root string, rec Record, committed map[string]string, hint ...branchHint) error {
-	if !rec.Live() {
+	if !guarded(rec) {
 		return nil
 	}
-	if _, err := liveBase(ctx, root, rec.Name, committed); err != nil {
+	if _, err := liveBase(ctx, root, rec.Name, committed); err != nil || !wentLive(rec) && strings.TrimSpace(committed[baseBranchKey]) == "" {
 		return nil
 	}
 	return checkLiveBaseWith(ctx, root, rec, committed, hint...)
@@ -397,7 +512,7 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return AdoptFinished{}, err
 	}
-	if err := checkLiveBase(ctx, p.Path, live, branchHint{slug: "adopt-hrk"}); err != nil {
+	if err := checkLiveBase(ctx, p.Path, live, branchHint{slug: "adopt-delivery-process"}); err != nil {
 		return AdoptFinished{}, err
 	}
 	at := stamp(now)

@@ -249,7 +249,7 @@ func adoptionProject(ctx context.Context, s *state.Store, name string) (state.Pr
 func goingLiveBase(ctx context.Context, root string, rec Record, committed, next map[string]string) error {
 	live := rec
 	live.Mode = ModeLive
-	hint := branchHint{slug: "adopt-hrk"}
+	hint := branchHint{slug: "adopt-delivery-process"}
 	if err := checkLiveOldBase(ctx, root, live, committed, hint); err != nil {
 		return err
 	}
@@ -263,7 +263,7 @@ func goingLiveBase(ctx context.Context, root string, rec Record, committed, next
 // it refuses as adopt apply does: before the gaps are imported and
 // decided, and while the checkout is on the base branch, on a detached
 // HEAD or the base branch is unknown.
-func AdoptStageData(ctx context.Context, s *state.Store, d *StageData, stage string) error {
+func AdoptStageData(ctx context.Context, s *state.Store, d *StageData, stage string, allowStale bool) error {
 	p, rec, err := adoptionProject(ctx, s, d.Project)
 	if err != nil {
 		return err
@@ -279,8 +279,28 @@ func AdoptStageData(ctx context.Context, s *state.Store, d *StageData, stage str
 	if err != nil {
 		return err
 	}
+	fresh := Refresh(ctx, p.Path, committed)
+	now := time.Now()
+	for _, w := range fresh.Warnings(p.Path, now) {
+		fmt.Fprintln(noKeyOut, w)
+	}
+	if err := fresh.Refusal(p.Path, allowStale, now); err != nil {
+		return fmt.Errorf("the %s runner commits in the main checkout: %w", stage, err)
+	}
+	if moved := MovedSince(ctx, p.Path, rec, fresh); moved != "" {
+		fmt.Fprintln(noKeyOut, "note: "+moved)
+	}
 	d.DefaultBranch = base
-	f, err := ReadFacts(ctx, p.Path, DefaultFactsCommits)
+	d.setBase(fresh, firstOf(fresh.MergeBase(ctx, p.Path), fresh.Commit))
+	if d.MergeBase != "" && fresh.Commit != "" && d.MergeBase != fresh.Commit {
+		n, _ := git(ctx, p.Path, "rev-list", "--count", d.MergeBase+".."+fresh.Commit)
+		d.BaseMoved = fmt.Sprintf("%s is %s commit(s) past %s, where this branch left it", fresh.Ref, n, shortSHA(d.MergeBase))
+		fmt.Fprintf(noKeyOut, "note: %s; the %s runner describes %s: rebase this branch onto %s first to describe the latest code\n", d.BaseMoved, stage, shortSHA(d.MergeBase), fresh.Ref)
+	}
+	if stage == AdoptBaselineStage {
+		d.Counts = adoptionCounts(ctx, p.Path, d.MergeBase)
+	}
+	f, err := readFacts(ctx, p.Path, DefaultFactsCommits, &fresh)
 	if err != nil {
 		return err
 	}
@@ -434,4 +454,47 @@ func AsBuiltWarning(ctx context.Context, root, name string) string {
 		parts = append(parts, fmt.Sprintf("%s cites more than %d evidence files; unchecked past them: %s", AsBuiltPath, MaxEvidenceFiles, capped(st.Cut)))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// ToFill is what the handbook writes where the repository does not tell.
+const ToFill = "Cần bổ sung"
+
+// adoptionCounts is what the baseline states as counts, counted by the
+// kit at HEAD of root so that no runner counts them by hand: the places
+// the handbook marks "Cần bổ sung", per file, and the commits and files
+// of this branch since mergeBase.
+func adoptionCounts(ctx context.Context, root, mergeBase string) string {
+	head, _ := git(ctx, root, "rev-parse", "--short=12", "HEAD")
+	var lines []string
+	out, _ := git(ctx, root, "grep", "-c", "-F", ToFill, "HEAD", "--", "handbook")
+	total, files := 0, []string{}
+	for line := range strings.Lines(out) {
+		// HEAD:<path>:<count>
+		rest := strings.TrimPrefix(strings.TrimSpace(line), "HEAD:")
+		i := strings.LastIndex(rest, ":")
+		if i < 0 {
+			continue
+		}
+		n, err := strconv.Atoi(rest[i+1:])
+		if err != nil {
+			continue
+		}
+		total += n
+		files = append(files, fmt.Sprintf("%s (%d)", rest[:i], n))
+	}
+	lines = append(lines, fmt.Sprintf("- %q places in handbook/ at %s: %d in %d file(s)%s", ToFill, head, total, len(files), listedAfter(files)))
+	if mergeBase != "" {
+		commits, _ := git(ctx, root, "rev-list", "--count", mergeBase+"..HEAD")
+		names, _ := gitNames(ctx, root, []string{"diff", "--name-only", "-z", mergeBase, "HEAD"})
+		lines = append(lines, fmt.Sprintf("- this branch at %s: %s commit(s) and %d file(s) changed since %s, before the baseline's own commit", head, commits, len(names), shortSHA(mergeBase)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// listedAfter is ": a, b" for a non-empty list, "" for an empty one.
+func listedAfter(items []string) string {
+	if len(items) == 0 {
+		return ""
+	}
+	return ": " + strings.Join(items, ", ")
 }

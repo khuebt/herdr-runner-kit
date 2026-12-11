@@ -102,7 +102,7 @@ func TestApplyAdoption(t *testing.T) {
 		t.Fatalf("dry run: %+v", a)
 	}
 	if !strings.Contains(a.Refusal, "demo-app is going live and its main checkout "+dir+" is on the base branch main") ||
-		!strings.Contains(a.Refusal, "git -C "+dir+" switch -c 'feat/ABC-<ticket number>-adopt-hrk' (as branch.pattern names branches, with the ticket of this work)") {
+		!strings.Contains(a.Refusal, "git -C "+dir+" switch --no-track -c 'feat/ABC-<ticket number>-adopt-delivery-process' origin/main (as branch.pattern names branches, with the ticket of this work)") {
 		t.Errorf("dry run refusal: %q", a.Refusal)
 	}
 	if run(t, dir, "rev-parse", "HEAD") != head || recordJSON(t, s) != before || run(t, dir, "status", "--porcelain") != "" {
@@ -111,7 +111,7 @@ func TestApplyAdoption(t *testing.T) {
 
 	// The real run refuses on the base branch, before any commit.
 	if _, err := applyAdoption(s, false); err == nil || !strings.Contains(err.Error(), "is on the base branch main") ||
-		!strings.Contains(err.Error(), "switch -c ") {
+		!strings.Contains(err.Error(), "-c ") {
 		t.Fatalf("apply on the base branch: %v", err)
 	}
 	if run(t, dir, "rev-parse", "HEAD") != head || recordJSON(t, s) != before {
@@ -200,12 +200,25 @@ func TestAdoptStagesRender(t *testing.T) {
 		}
 		d := NewStageData(rec, dir, Tools{}, "", time.Now())
 		// Its runner commits in the main checkout, never on the base.
-		if err := AdoptStageData(ctx, s, &d, name); err == nil || !strings.Contains(err.Error(), "the "+name+" runner commits in the main checkout: demo-app is going live") ||
-			!strings.Contains(err.Error(), "on the base branch main") {
-			t.Fatalf("%s on the base branch: %v", name, err)
+		// Before branch.base is recorded, the kit does not guess it.
+		if err := AdoptStageData(ctx, s, &d, name, false); err == nil || !strings.Contains(err.Error(), "the "+name+" runner commits in the main checkout: demo-app is going live") ||
+			!strings.Contains(err.Error(), "does not guess it during an adoption") {
+			t.Fatalf("%s before branch.base: %v", name, err)
 		}
 	}
 	run(t, dir, "switch", "-q", "-c", "chore/adopt")
+	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{baseBranchKey: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "switch", "-q", "main")
+	run(t, dir, "merge", "-q", "--ff-only", "chore/adopt")
+	for _, name := range []string{AdoptDocsStage, AdoptBaselineStage} {
+		d := NewStageData(rec, dir, Tools{}, "", time.Now())
+		if err := AdoptStageData(ctx, s, &d, name, false); err == nil || !strings.Contains(err.Error(), "on the base branch main") {
+			t.Fatalf("%s on the base branch: %v", name, err)
+		}
+	}
+	run(t, dir, "switch", "-q", "chore/adopt")
 	audit := auditTask(t, s, task.Done)
 	auditMD := filepath.Join(s.TaskDir(audit.ID), "out", "audit.md")
 	writeFile(t, filepath.Dir(auditMD), "audit.md", "# Audit\n")
@@ -232,7 +245,7 @@ func TestAdoptStagesRender(t *testing.T) {
 	for _, name := range []string{AdoptDocsStage, AdoptBaselineStage} {
 		stage := mustStage(t, name)
 		d := NewStageData(rec, dir, Tools{}, "", time.Now())
-		if err := AdoptStageData(ctx, s, &d, name); err != nil {
+		if err := AdoptStageData(ctx, s, &d, name, false); err != nil {
 			t.Fatal(err)
 		}
 		for _, h := range harnesses {
@@ -263,7 +276,7 @@ func TestAdoptStagesRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := NewStageData(rec, dir, Tools{}, "", time.Now())
-	if err := AdoptStageData(ctx, s, &d, AdoptDocsStage); err != nil || d.AuditReport != "none" {
+	if err := AdoptStageData(ctx, s, &d, AdoptDocsStage, false); err != nil || d.AuditReport != "none" {
 		t.Errorf("audit report gone: %q %v", d.AuditReport, err)
 	}
 
@@ -724,7 +737,7 @@ func TestPreambleKeepsTheAsBuiltDescription(t *testing.T) {
 	run(t, dir, "add", AsBuiltPath)
 	run(t, dir, "commit", "-q", "-m", "docs: as built")
 	got, err = Preamble(task.Claude, rec, dir, "", "GCD-25", true)
-	if err != nil || !strings.Contains(got, rule) || !strings.Contains(got, "set its front matter built-on to the merge base of your branch with the base branch main (git merge-base HEAD main)") ||
+	if err != nil || !strings.Contains(got, rule) || !strings.Contains(got, "set its front matter built-on to the merge base of your branch with the base branch origin/main (git merge-base HEAD origin/main)") ||
 		!strings.Contains(got, "and commit it last") {
 		t.Fatalf("preamble with the description: %v\n%s", err, got)
 	}
@@ -739,7 +752,7 @@ func TestApplyAdoptionReplacesALaterValue(t *testing.T) {
 	s, dir := decidedAdoption(t)
 	ctx := context.Background()
 	run(t, dir, "switch", "-q", "-c", "chore/adopt")
-	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{"release.process": "human set value"}); err != nil {
+	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{"release.process": "human set value", baseBranchKey: "main"}); err != nil {
 		t.Fatal(err)
 	}
 	decided := "PR into main, deploy with deploy.sh; each deploy is a release"
@@ -748,8 +761,8 @@ func TestApplyAdoptionReplacesALaterValue(t *testing.T) {
 		if err != nil || a.Values["release.process"] != decided || a.Replaced["release.process"] != "human set value" {
 			t.Fatalf("dry run %v: %+v %v", dryRun, a, err)
 		}
-		if _, ok := a.Replaced["branch.base"]; ok {
-			t.Errorf("dry run %v: branch.base held no value: %+v", dryRun, a.Replaced)
+		if _, ok := a.Values["branch.base"]; ok {
+			t.Errorf("dry run %v: branch.base holds the decided value already: %+v", dryRun, a.Values)
 		}
 	}
 	values, err := CommittedProcess(ctx, dir)
@@ -795,7 +808,7 @@ func TestApplyAdoptionRefusals(t *testing.T) {
 	ctx := context.Background()
 	stageData := func(s *state.Store, dir, stage string) error {
 		d := NewStageData(load(t, s), dir, Tools{}, "", time.Now())
-		return AdoptStageData(ctx, s, &d, stage)
+		return AdoptStageData(ctx, s, &d, stage, false)
 	}
 	cases := []struct {
 		name, want string
