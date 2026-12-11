@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.20.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.19.0...v0.20.0) (2026-12-11)
+
+
+### Features
+
+* live mode for projects adopted from a running repository ([#131](https://github.com/khuebt/herdr-runner-kit/issues/131)) ([36fc686](https://github.com/khuebt/herdr-runner-kit/commit/36fc686a944696a9abc37607da1b623b428a9844))
+* process standard items for live projects ([#130](https://github.com/khuebt/herdr-runner-kit/issues/130)) ([a633e35](https://github.com/khuebt/herdr-runner-kit/commit/a633e35c7d1f3f349bc366743f6f0b00df9c1097))
+* project adopt facts, a read-only survey of a repository before adoption ([#129](https://github.com/khuebt/herdr-runner-kit/issues/129)) ([36155f2](https://github.com/khuebt/herdr-runner-kit/commit/36155f21e27092deb0faaa5dfa5f4ddb012bef2b))
+
+
+### Bug Fixes
+
+* a task carries the ticket it was spawned for, and none by default ([#127](https://github.com/khuebt/herdr-runner-kit/issues/127)) ([3963b68](https://github.com/khuebt/herdr-runner-kit/commit/3963b6895361869d383bd9a407610e151e6c4b2f))
+
 ## [0.19.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.18.0...v0.19.0) (2026-12-09)
 
 
