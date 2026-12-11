@@ -841,6 +841,11 @@ func setProcess(ctx context.Context, s *state.Store, name string, values map[str
 	if err := checkLiveBaseWith(ctx, p.Path, guard, current, branchHint{slug: "process-standard"}); err != nil {
 		return ProcessSet{}, err
 	}
+	if v, ok := values["branch.pattern"]; ok {
+		if w := branchPatternWarning(v); w != "" {
+			fmt.Fprintf(noKeyOut, "warning: %s\n", w)
+		}
+	}
 	data, err := RenderProcess(current)
 	if err != nil {
 		return ProcessSet{}, err

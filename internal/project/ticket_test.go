@@ -458,3 +458,69 @@ func TestLiveCommitsCarryTheBranchTicket(t *testing.T) {
 		t.Errorf("warning = %q, want it once: %q", warned.String(), want)
 	}
 }
+
+// annotatedPattern is a branch.pattern recorded with its explanation, as
+// an adoption copied it from the repository's workflow docs.
+const annotatedPattern = "GCD-<n>-<slug> (WORKFLOW.md 7.3); one branch per ticket, cut from develop"
+
+func TestBranchPatternTakesThePatternOfAnAnnotatedValue(t *testing.T) {
+	for _, c := range []struct{ value, want string }{
+		{annotatedPattern, "GCD-<n>-<slug>"},
+		{"GCD-<n>-<slug>", "GCD-<n>-<slug>"},
+		{"`feat/ABC-<n>-<slug>`, from main", "feat/ABC-<n>-<slug>"},
+		{"feature branches named after the ticket", ""},
+		{"", ""},
+	} {
+		if got := BranchPattern(map[string]string{"branch.pattern": c.value}); got != c.want {
+			t.Errorf("BranchPattern(%q) = %q, want %q", c.value, got, c.want)
+		}
+	}
+	if got := BranchTicket(BranchPattern(map[string]string{"branch.pattern": annotatedPattern}), "GCD-25-release-notes"); got != "GCD-25" {
+		t.Errorf("ticket of the annotated pattern = %q", got)
+	}
+}
+
+func TestLiveCommitCarriesTheKeyOfAnAnnotatedBranchPattern(t *testing.T) {
+	s, _, dir := requestProject(t)
+	values, err := CommittedProcess(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values["branch.pattern"] = annotatedPattern
+	values["commit.format"] = "GCD-<n>: <type>(<scope>): <subject>"
+	data, err := RenderProcess(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, ProcessPath, string(data))
+	run(t, dir, "commit", "-q", "-am", "docs: branch pattern")
+	addRequests(t, s, Request{Key: "GCD-31", Title: "Later", Status: RequestBacklog, Opened: requestAt})
+	writeFile(t, dir, RequestCardPath("GCD-31"), cardText("GCD-31", "internal"))
+	run(t, dir, "switch", "-q", "-c", "GCD-25-release-notes")
+	if _, err := SyncRequests(context.Background(), s, "demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, dir, "log", "-1", "--format=%s"); got != "GCD-25: docs(project): sync requests" {
+		t.Errorf("commit with an annotated branch.pattern = %q", got)
+	}
+}
+
+func TestProcessSetWarnsOnAnAnnotatedBranchPattern(t *testing.T) {
+	s, _, _ := teamProject(t, TeamSolo, nil)
+	var warned strings.Builder
+	noKeyOut = &warned
+	t.Cleanup(func() { noKeyOut = os.Stderr })
+	if _, err := SetProcess(context.Background(), s, "demo-app", map[string]string{"branch.pattern": annotatedPattern}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(warned.String(), "warning: branch.pattern holds more than a pattern; branches are named and ticket keys read with GCD-<n>-<slug> alone") {
+		t.Errorf("warning = %q", warned.String())
+	}
+	warned.Reset()
+	if _, err := SetProcess(context.Background(), s, "demo-app", map[string]string{"branch.pattern": "GCD-<n>-<slug>"}); err != nil {
+		t.Fatal(err)
+	}
+	if warned.Len() != 0 {
+		t.Errorf("warned on a bare pattern: %q", warned.String())
+	}
+}
