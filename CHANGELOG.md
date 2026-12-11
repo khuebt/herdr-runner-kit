@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.23.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.22.0...v0.23.0) (2026-12-11)
+
+
+### Features
+
+* configurable initiative pack folder (files.initiatives) ([#151](https://github.com/khuebt/herdr-runner-kit/issues/151)) ([e956d1f](https://github.com/khuebt/herdr-runner-kit/commit/e956d1fed9104c8e40eaa94d408caff1a9e4d14f))
+
+
+### Bug Fixes
+
+* adopt always works on the latest git and fixes from the real runs ([#148](https://github.com/khuebt/herdr-runner-kit/issues/148)) ([cf3aeee](https://github.com/khuebt/herdr-runner-kit/commit/cf3aeee93e7c2dd8728688739cad6cd0e990fecf))
+* keep hand-written handbook files that the kit did not generate ([#150](https://github.com/khuebt/herdr-runner-kit/issues/150)) ([87e22a3](https://github.com/khuebt/herdr-runner-kit/commit/87e22a390b2f1a484a81f22adcf4f8e35d63c2cd))
+
 ## [0.22.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.21.1...v0.22.0) (2026-12-11)
 
 
