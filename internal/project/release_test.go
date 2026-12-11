@@ -499,3 +499,26 @@ func TestSyncRequestsAndStartAvoidAnAddAddConflictOnTheCard(t *testing.T) {
 		t.Errorf("card on main: %q", w)
 	}
 }
+
+// An epic's missing card points at initiative close while the initiative
+// is open, and at a commit by hand, or a copy of its request runner's
+// draft, once it is closed.
+func TestEpicCardNote(t *testing.T) {
+	s := openStore(t)
+	rec := Record{
+		Initiatives: []Initiative{{Slug: "ai-agent", Epic: "GCD-19"}},
+		Requests:    []Request{{Key: "GCD-19", Tasks: []string{"t7"}}},
+	}
+	if got := epicCardNote(s, rec, "GCD-31"); got != "" {
+		t.Errorf("not an epic: %q", got)
+	}
+	if got := epicCardNote(s, rec, "GCD-19"); got != " (it is the epic of initiative ai-agent: initiative close commits its card, from this checkout or from the draft its request runner left)" {
+		t.Errorf("open: %q", got)
+	}
+	rec.Initiatives[0].Closed = initiativeAt
+	want := " (it is the epic of initiative ai-agent, closed already, so no kit command commits its card: commit " + RequestCardPath("GCD-19") +
+		" by hand, or copy it from the request runner's out folder: " + filepath.Join(s.TaskDir("t7"), "out", "GCD-19.md") + ")"
+	if got := epicCardNote(s, rec, "GCD-19"); got != want {
+		t.Errorf("closed: %q", got)
+	}
+}

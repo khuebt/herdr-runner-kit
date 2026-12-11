@@ -394,7 +394,7 @@ func ReleaseNotes(ctx context.Context, s *state.Store, name string, o ReleaseOpt
 	if err != nil {
 		return n, fmt.Errorf("read %s: %w", ProcessPath, err)
 	}
-	if err := collectLines(ctx, p.Path, rec, values, &n); err != nil {
+	if err := collectLines(ctx, s, p.Path, rec, values, &n); err != nil {
 		return n, err
 	}
 	release := func(r *Record) error {
@@ -535,7 +535,7 @@ func restoreHead(ctx context.Context, root string, paths []string) (string, erro
 // committed or has no changelog line, and refuses a line that still holds
 // a ticket key, held nothing but keys, or looks like it holds a secret or
 // contact details.
-func collectLines(ctx context.Context, root string, rec Record, values map[string]string, n *ReleaseNoted) error {
+func collectLines(ctx context.Context, s *state.Store, root string, rec Record, values map[string]string, n *ReleaseNoted) error {
 	keys := ticketKeys(rec, values)
 	var missing, unfilled, empty []string
 	for _, q := range sortedRequests(rec.Requests) {
@@ -591,7 +591,7 @@ func collectLines(ctx context.Context, root string, rec Record, values map[strin
 		return fmt.Errorf("the committed card of merged request(s) %s has no %q section; write the line, \"internal\" when users see no change, in %s, commit it, then retry",
 			strings.Join(empty, ", "), "## "+changelogSection, RequestCardPath(empty[0]))
 	case len(missing) > 0:
-		return missingCards(ctx, root, rec, values, missing)
+		return missingCards(ctx, s, root, rec, values, missing)
 	}
 	return nil
 }
@@ -599,7 +599,7 @@ func collectLines(ctx context.Context, root string, rec Record, values map[strin
 // missingCards refuses the merged requests keys whose card HEAD of the
 // checkout at root lacks, saying for each how to get it: merge the base
 // branch that holds it, or write and commit it.
-func missingCards(ctx context.Context, root string, rec Record, values map[string]string, keys []string) error {
+func missingCards(ctx context.Context, s *state.Store, root string, rec Record, values map[string]string, keys []string) error {
 	base, _ := liveBase(ctx, root, rec.Name, values)
 	var lines []string
 	for _, key := range keys {
@@ -609,9 +609,7 @@ func missingCards(ctx context.Context, root string, rec Record, values map[strin
 			continue
 		}
 		line := fmt.Sprintf("- %s: no branch the kit reads holds %s; write it from the skill's card template %s, with the line for the product's users or \"internal\" under %q, and commit it on this branch", key, card, requestCardTemplate, "## "+changelogSection)
-		if epicOfInitiative(rec, key) {
-			line += " (it is the epic of an initiative: initiative close commits its card when its request runner left a draft)"
-		}
+		line += epicCardNote(s, rec, key)
 		lines = append(lines, line)
 	}
 	return fmt.Errorf("release notes read the changelog line from each merged request's card as this branch commits it, and these cards are missing:\n%s\nthen retry", strings.Join(lines, "\n"))
@@ -628,10 +626,24 @@ func refHolding(ctx context.Context, root, rel string, refs ...string) string {
 	return ""
 }
 
-// epicOfInitiative reports whether request key is the epic of one of
-// rec's initiatives.
-func epicOfInitiative(rec Record, key string) bool {
-	return slices.ContainsFunc(rec.Initiatives, func(in Initiative) bool { return in.Epic == key })
+// epicCardNote is what missingCards adds for request key when it is the
+// epic of one of rec's initiatives: close commits the card of an open
+// one; for a closed one, which close no longer takes, the user commits it
+// by hand, or copies the draft its request runner wrote. "" otherwise.
+func epicCardNote(s *state.Store, rec Record, key string) string {
+	i := slices.IndexFunc(rec.Initiatives, func(in Initiative) bool { return in.Epic == key })
+	if i < 0 {
+		return ""
+	}
+	in := rec.Initiatives[i]
+	if in.Closed.IsZero() {
+		return fmt.Sprintf(" (it is the epic of initiative %s: initiative close commits its card, from this checkout or from the draft its request runner left)", in.Slug)
+	}
+	note := fmt.Sprintf(" (it is the epic of initiative %s, closed already, so no kit command commits its card: commit %s by hand", in.Slug, RequestCardPath(key))
+	if q, err := findRequest(&rec, key); err == nil && q.LastTask() != "" {
+		note += fmt.Sprintf(", or copy it from the request runner's out folder: %s", filepath.Join(s.TaskDir(q.LastTask()), "out", key+".md"))
+	}
+	return note + ")"
 }
 
 // readCommitted reads rel as HEAD of the checkout at root has it; found is
