@@ -912,6 +912,9 @@ type InitiativeStatus struct {
 	// to the status of its request; SetRunners fills them.
 	Runners  map[string]*task.Task
 	Requests map[string]string
+	// Base is the branch the phases are cut from, "" when the kit cannot
+	// tell; PackOffBase is as InitiativeRun's.
+	Base, PackOffBase string
 }
 
 // SetRunners fills the phase runners and their requests' statuses of st,
@@ -970,6 +973,10 @@ func ReadInitiativeStatus(ctx context.Context, root string, rec Record, slug str
 		// A base the kit cannot tell skips that one check: status shows
 		// the base warning on its own.
 		base, _ := liveBase(ctx, root, rec.Name, values)
+		st.Base = base
+		if n := versionNumber(g.Outcome.Version); base != "" && g.Outcome.Status == GateApproved && !g.Changed && n > 0 && in.Closed.IsZero() {
+			st.PackOffBase = packOffBase(ctx, root, base, InitiativePackDir(slug, n)+"/"+DeltaPackFile)
+		}
 		pack, err := ParseDeltaPack(data, slug, in.Epic, g.Committed, values, base)
 		if err != nil {
 			st.PackErr = err.Error()
@@ -1042,6 +1049,9 @@ func (st InitiativeStatus) Text(name string) string {
 			}
 			b.WriteString(line + ")" + st.phaseState(ph, pack.Phases, name) + "\n")
 		}
+		if note := DependentNote(pack.Phases, firstOf(st.Base, "the base branch")); note != "" && in.Closed.IsZero() {
+			b.WriteString(note + "\n")
+		}
 	}
 	fmt.Fprintf(&b, "next: %s\n", st.next(name))
 	return b.String()
@@ -1100,6 +1110,9 @@ func (st InitiativeStatus) runNext(name string) string {
 	run := fmt.Sprintf("hrk project initiative run %s --project %s", slug, name)
 	phases := st.runPhases()
 	if st.Runners == nil || len(phases) == 0 {
+		if st.PackOffBase != "" {
+			return "its pack is approved, but the phases are cut from " + st.Base + ", and " + st.PackOffBase
+		}
 		return "its pack is approved; run its phases: " + run
 	}
 	var never, ended, busy, open []string
@@ -1117,6 +1130,8 @@ func (st InitiativeStatus) runNext(name string) string {
 		}
 	}
 	switch {
+	case st.PackOffBase != "" && (len(ended) > 0 || len(never) > 0):
+		return "its pack is approved, but the phases are cut from " + st.Base + ", and " + st.PackOffBase
 	case len(ended) > 0:
 		return fmt.Sprintf("phase %s ended without done, which blocks the phases after it; run them again: %s", strings.Join(ended, ", "), run)
 	case len(never) == len(phases):

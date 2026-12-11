@@ -65,6 +65,63 @@ type InitiativeRun struct {
 	PackPath, Base string
 	Values         map[string]string
 	Steps          []PhaseStep
+	// PackOffBase says how Base lacks the approved pack as HEAD commits
+	// it, with the step that puts it there; "" when Base holds it.
+	PackOffBase string
+}
+
+// Starts reports whether run would start a runner: a phase with no done
+// or live runner to keep.
+func (run InitiativeRun) Starts() bool {
+	return slices.ContainsFunc(run.Steps, func(st PhaseStep) bool { return st.Done == nil && st.Live == nil })
+}
+
+// PackRefusal refuses a run that would start a phase runner on a branch
+// cut from a base that lacks the approved pack: the runner is told to read
+// it first and would not find it.
+func (run InitiativeRun) PackRefusal() error {
+	if run.PackOffBase == "" || !run.Starts() {
+		return nil
+	}
+	return fmt.Errorf("initiative %s cannot run: each phase is cut from %s, and %s", run.Initiative.Slug, run.Base, run.PackOffBase)
+}
+
+// DependentNote warns that a phase after another is cut from base too and
+// starts once that phase's runner is done, not merged, so it lacks that
+// phase's code; "" when no phase of phases depends on another.
+func DependentNote(phases []Phase, base string) string {
+	var after []string
+	for _, ph := range phases {
+		if len(ph.DependsOn) > 0 {
+			after = append(after, ph.ID+" (after "+strings.Join(ph.DependsOn, ", ")+")")
+		}
+	}
+	if len(after) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("note: phase %s is cut from %s like every phase and starts once the runner of the phase it follows is done, not merged, so its branch lacks that phase's code; when it builds on that code, merge the earlier phase into %s, then have its runner merge %s into its branch (hrk send <task> \"merge %s\")",
+		strings.Join(after, ", "), base, base, base, base)
+}
+
+// packOffBase says how base lacks rel, the approved pack as HEAD of root
+// commits it, and how to put it there; "" when base holds the same file.
+func packOffBase(ctx context.Context, root, base, rel string) string {
+	head, err := git(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD:"+rel)
+	if err != nil || head == "" {
+		return ""
+	}
+	how := "does not hold"
+	if on, err := git(ctx, root, "rev-parse", "--verify", "--quiet", base+":"+rel); err == nil && on == head {
+		return ""
+	} else if err == nil && on != "" {
+		how = "holds another version of"
+	}
+	from := "the branch that commits it"
+	if b, err := git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil && b != "" && b != base {
+		from = b
+	}
+	return fmt.Sprintf("%s %s the approved pack %s, which its runner reads first; merge %s into %s through its pull request, bring the local %s up to date (such as git -C %s fetch origin %s:%s), then run again",
+		base, how, rel, from, base, base, shellCommand([]string{root}), base, base)
 }
 
 // PrepareInitiativeRun checks that the phases of initiative slug of live
@@ -107,6 +164,7 @@ func PrepareInitiativeRun(ctx context.Context, s *state.Store, p state.Project, 
 		}
 	}
 	run.Steps = steps
+	run.PackOffBase = packOffBase(ctx, p.Path, run.Base, run.PackPath)
 	return run, nil
 }
 

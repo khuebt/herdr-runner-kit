@@ -585,7 +585,12 @@ func TestInitiativeStatusShowsThePhases(t *testing.T) {
 		return st.Text("demo-app")
 	}
 	if got := status(); !strings.Contains(got, "(branch GCD-41-ai-shadow-pipeline, migration, flag ai_agent_shadow) · not run\n") ||
-		!strings.Contains(got, "next: its pack is approved; run its phases: hrk project initiative run ai-agent --project demo-app") {
+		!strings.Contains(got, "\nnote: phase P2 (after P1) is cut from main like every phase and starts once the runner of the phase it follows is done, not merged") ||
+		!strings.Contains(got, "next: its pack is approved, but the phases are cut from main, and main does not hold the approved pack handbook/product/initiatives/ai-agent/pack-v1/pack.md, which its runner reads first; merge GCD-19-ai-agent into main through its pull request") {
+		t.Errorf("before run, the pack not on main:\n%s", got)
+	}
+	run(t, dir, "branch", "-f", "main", "HEAD")
+	if got := status(); !strings.Contains(got, "next: its pack is approved; run its phases: hrk project initiative run ai-agent --project demo-app") {
 		t.Errorf("before run:\n%s", got)
 	}
 	run1, err := runPhases(s, p)

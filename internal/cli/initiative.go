@@ -483,6 +483,9 @@ func runInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o stage
 	if dryRun {
 		return printWaves(out, p, run)
 	}
+	if err := run.PackRefusal(); err != nil {
+		return err
+	}
 	if by == "" {
 		by = project.Approver(ctx, p.Path)
 	}
@@ -680,6 +683,12 @@ func printWaves(out io.Writer, p state.Project, run project.InitiativeRun) error
 				fmt.Fprintln(out, "  "+st.Note)
 			}
 		}
+	}
+	if run.PackOffBase != "" && run.Starts() {
+		fmt.Fprintf(out, "warning: run would refuse now: each phase is cut from %s, and %s\n", run.Base, run.PackOffBase)
+	}
+	if note := project.DependentNote(run.Pack.Phases, run.Base); note != "" {
+		fmt.Fprintln(out, note)
 	}
 	_, err := fmt.Fprintln(out, "dry run: nothing was started or recorded")
 	return err
