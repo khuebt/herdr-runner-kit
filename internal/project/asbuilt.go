@@ -350,20 +350,27 @@ func CheckAsBuilt(ctx context.Context, root string) (Staleness, error) {
 		}
 		return st, nil
 	}
-	specs := evidenceSpecs(files)
-	diff, err := gitNames(ctx, root, append([]string{"diff", "--name-only", "-z", "--no-renames", st.Since, "HEAD", "--"}, specs...))
+	// A path that holds [, such as src/app/[locale]/page.tsx, is read
+	// literally, and as a glob only when no file has its literal name; the
+	// whole trees are listed only then, or for a glob.
+	patterned := slices.ContainsFunc(files, func(f string) bool { return isGlob(f) || strings.Contains(f, "[") })
+	diffArgs := []string{"diff", "--name-only", "-z", "--no-renames", st.Since, "HEAD"}
+	if !patterned {
+		diffArgs = append(append(diffArgs, "--"), literalPaths(files)...)
+	}
+	diff, err := gitNames(ctx, root, diffArgs)
 	if err != nil {
 		return st, fmt.Errorf("compare the evidence of %s: %w", AsBuiltPath, err)
 	}
 	touched, held := pathSet(diff), map[string]bool{}
-	var names []string // the files of both trees, read only for a glob
+	var names []string // the files of both trees, read only for a pattern
 	for _, rev := range []string{st.Since, "HEAD"} {
 		listed, err := gitNames(ctx, root, append([]string{"ls-tree", "-r", "-z", "--name-only", rev, "--"}, literalPaths(literalOnly(files))...))
 		if err != nil {
 			return st, fmt.Errorf("list the evidence of %s: %w", AsBuiltPath, err)
 		}
 		maps.Copy(held, pathSet(listed))
-		if len(literalOnly(files)) < len(files) {
+		if patterned {
 			all, err := gitNames(ctx, root, []string{"ls-tree", "-r", "-z", "--name-only", rev})
 			if err != nil {
 				return st, fmt.Errorf("list the files of %s: %w", rev, err)
@@ -371,8 +378,10 @@ func CheckAsBuilt(ctx context.Context, root string) (Staleness, error) {
 			names = append(names, all...)
 		}
 	}
+	globs := map[string]bool{}
 	for _, f := range files {
-		if isGlob(f) {
+		if isGlob(f) || strings.Contains(f, "[") && !held[f] {
+			globs[f] = true
 			held[f] = slices.ContainsFunc(names, func(n string) bool { return matchGlob(f, n) })
 			touched[f] = slices.ContainsFunc(diff, func(n string) bool { return matchGlob(f, n) })
 		}
@@ -399,7 +408,7 @@ func CheckAsBuilt(ctx context.Context, root string) (Staleness, error) {
 			case !seen[f]:
 				continue
 			case !held[f]:
-				if isGlob(f) {
+				if globs[f] {
 					f += " (the glob matches no file)"
 				}
 				missing.Files = append(missing.Files, f)
@@ -411,11 +420,11 @@ func CheckAsBuilt(ctx context.Context, root string) (Staleness, error) {
 				continue
 			}
 			if _, done := commits[f]; !done {
-				spec := ":(literal)" + f
-				if isGlob(f) {
-					spec = ":(glob)" + f
+				specs := literalPaths([]string{f})
+				if globs[f] {
+					specs = literalPaths(slices.DeleteFunc(slices.Clone(diff), func(n string) bool { return !matchGlob(f, n) }))
 				}
-				out, err := git(ctx, root, "log", "--format=%h", fmt.Sprintf("-n%d", maxStaleCommits), st.Since+"..HEAD", "--", spec)
+				out, err := git(ctx, root, append([]string{"log", "--format=%h", fmt.Sprintf("-n%d", maxStaleCommits), st.Since + "..HEAD", "--"}, specs...)...)
 				if err != nil {
 					return st, fmt.Errorf("read the history of %s: %w", f, err)
 				}
@@ -455,8 +464,10 @@ func docFile(f string) bool {
 	return strings.HasPrefix(base, "README") || strings.HasPrefix(base, "CHANGELOG")
 }
 
-// isGlob reports whether evidence f is a glob, such as drizzle/0003_*.sql.
-func isGlob(f string) bool { return strings.ContainsAny(f, "*?[") }
+// isGlob reports whether evidence f is a glob, such as drizzle/0003_*.sql:
+// it holds * or ?. A [ alone is part of a name, as in Next.js or
+// SvelteKit route folders such as [locale].
+func isGlob(f string) bool { return strings.ContainsAny(f, "*?") }
 
 // literalOnly is files without the globs.
 func literalOnly(files []string) []string {
@@ -464,20 +475,6 @@ func literalOnly(files []string) []string {
 	for _, f := range files {
 		if !isGlob(f) {
 			out = append(out, f)
-		}
-	}
-	return out
-}
-
-// evidenceSpecs makes files git pathspecs: a glob as a glob, any other
-// path literally, so no character in it acts as one.
-func evidenceSpecs(files []string) []string {
-	out := make([]string, len(files))
-	for i, f := range files {
-		if isGlob(f) {
-			out[i] = ":(glob)" + f
-		} else {
-			out[i] = ":(literal)" + f
 		}
 	}
 	return out

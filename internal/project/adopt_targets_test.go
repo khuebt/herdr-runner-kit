@@ -155,3 +155,41 @@ func TestCheckAsBuiltGlobsAndSharedDocs(t *testing.T) {
 		t.Errorf("changes on the base are merged already: %+v", st)
 	}
 }
+
+// Route folders such as Next.js's [locale] and SvelteKit's [slug] are
+// names, not glob classes: evidence citing them stales its section, a
+// review glob under them matches, and a [ path no file has literally is
+// read as a glob.
+func TestBracketPathsAreNames(t *testing.T) {
+	dir := newRepo(t)
+	ctx := context.Background()
+	writeFile(t, dir, "src/app/[locale]/page.tsx", "page\n")
+	writeFile(t, dir, "src/routes/[slug]/+page.svelte", "slug\n")
+	writeFile(t, dir, "src/b.ts", "b\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-q", "-m", "routes")
+	writeFile(t, dir, AsBuiltPath, "---\nbuilt-on: "+run(t, dir, "rev-parse", "HEAD")+"\n---\n# As built\n\n"+
+		"## Pages\n- Localised. Evidence: `src/app/[locale]/page.tsx`\n"+
+		"## Posts\n- By slug. Evidence: `src/routes/[slug]/**`\n"+
+		"## Letters\n- One file. Evidence: `src/[ab].ts`\n")
+	run(t, dir, "add", AsBuiltPath)
+	run(t, dir, "commit", "-q", "-m", "docs: as built")
+	if st, err := CheckAsBuilt(ctx, dir); err != nil || len(st.Missing) != 0 || strings.Join(st.Current, ",") != "Pages,Posts,Letters" {
+		t.Fatalf("fresh: %+v %v", st, err)
+	}
+	writeFile(t, dir, "src/app/[locale]/page.tsx", "page 2\n")
+	writeFile(t, dir, "src/routes/[slug]/+page.svelte", "slug 2\n")
+	writeFile(t, dir, "src/b.ts", "b 2\n")
+	run(t, dir, "commit", "-q", "-am", "change the routes")
+	st, err := CheckAsBuilt(ctx, dir)
+	if err != nil || strings.Join(st.StaleTitles(), ",") != "Pages,Posts,Letters" {
+		t.Fatalf("after a change: %v %v", st.Lines(), err)
+	}
+	if lines := strings.Join(st.Lines(), "\n"); !strings.Contains(lines, "src/routes/[slug]/** changed in") || !strings.Contains(lines, "src/app/[locale]/page.tsx changed in") {
+		t.Errorf("lines: %s", lines)
+	}
+	wrong, err := PathMismatches(ctx, dir, map[string]string{"review.paths": "src/app/[locale]/**, src/routes/[slug]/+page.svelte"})
+	if err != nil || len(wrong) != 0 {
+		t.Errorf("review paths under route folders: %v %v", wrong, err)
+	}
+}

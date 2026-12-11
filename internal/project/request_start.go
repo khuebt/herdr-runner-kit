@@ -449,7 +449,8 @@ func cardSection(card, title string) string {
 
 // matchGlob reports whether path p matches glob g, where ** stands for any
 // number of folders, none included, and the other wildcards are
-// path.Match's within one segment. A path names a folder too, so
+// path.Match's within one segment, and a segment equal to the path's,
+// such as [locale], matches as it is. A path names a folder too, so
 // src/auth matches src/auth/**.
 func matchGlob(g, p string) bool {
 	return matchSegments(strings.Split(g, "/"), strings.Split(p, "/"))
@@ -468,7 +469,9 @@ func matchSegments(g, p []string) bool {
 		if len(p) == 0 {
 			return false
 		}
-		if ok, err := path.Match(g[0], p[0]); err != nil || !ok {
+		// A segment equal to the path's is taken as it is, so a folder such
+		// as [locale] matches itself rather than one of its letters.
+		if ok, err := path.Match(g[0], p[0]); g[0] != p[0] && (err != nil || !ok) {
 			return false
 		}
 		g, p = g[1:], p[1:]
