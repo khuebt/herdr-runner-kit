@@ -757,7 +757,7 @@ var legacyProcessLines = [][2]string{
 // refreshProcessHeader replaces the opening lines an earlier release
 // wrote into the process standard committed at root, leaving its values
 // and every other line as they are. It touches the file only while it is
-// unchanged since HEAD, staged or not, so a change of the user's never
+// carries a generated header and is unchanged since HEAD, staged or not, so a change of the user's never
 // joins a kit commit, and reports whether it rewrote it.
 func refreshProcessHeader(ctx context.Context, root string) (bool, error) {
 	committed, ok, err := committedFile(ctx, root, ProcessPath)
@@ -778,6 +778,10 @@ func refreshProcessHeader(ctx context.Context, root string) (bool, error) {
 	}
 	if bytes.Equal(out, committed) {
 		return false, nil
+	}
+	paths, err := writable(root, []string{ProcessPath})
+	if err != nil || len(paths) == 0 {
+		return false, err
 	}
 	if err := fsutil.WriteFileAtomic(full, out, 0o644); err != nil {
 		return false, fmt.Errorf("write %s: %w", ProcessPath, err)

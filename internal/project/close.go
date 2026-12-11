@@ -394,9 +394,14 @@ func undoDone(ctx context.Context, s *state.Store, p state.Project, id string, b
 }
 
 // restoreRendered puts the rendered files of root back as HEAD holds them,
-// in the index and on disk. done checked they had no changes first.
+// in the index and on disk, preserving unmarked files. done checked they
+// had no changes first.
 func restoreRendered(ctx context.Context, root string) error {
-	for _, rel := range RenderedPaths {
+	paths, err := writable(root, RenderedPaths)
+	if err != nil {
+		return err
+	}
+	for _, rel := range paths {
 		if _, err := git(ctx, root, "cat-file", "-e", "HEAD:"+rel); err == nil {
 			if out, err := gitLocked(ctx, root, "restore", "--source=HEAD", "--staged", "--worktree", "--", rel); err != nil {
 				return fmt.Errorf("restore %s: %s", rel, firstLine(out, err))

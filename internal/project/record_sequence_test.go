@@ -458,6 +458,9 @@ func (w *recWorld) adopt() string {
 					rel += "/README.md"
 				}
 				files[rel] = "# " + it.Title + "\n"
+				if slices.Contains(project.RenderedPaths, rel) {
+					files[rel] = "<!-- Generated from the project record. -->\n" + files[rel] // the records commit renders it again
+				}
 			}
 		}
 		w.commit(files, "docs: checklist files")

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +57,11 @@ func commitChecklistFiles(t *testing.T, dir, team string) {
 		if !strings.HasSuffix(rel, ".md") && !strings.Contains(rel, "CODEOWNERS") {
 			rel += "/README.md" // a folder item
 		}
-		writeFile(t, dir, rel, "# "+it.Title+"\n")
+		text := "# " + it.Title + "\n"
+		if slices.Contains(RenderedPaths, rel) {
+			text = header + text // a file of the kit's, which the records commit renders again
+		}
+		writeFile(t, dir, rel, text)
 		run(t, dir, "add", rel)
 	}
 	commitAt(t, dir, "docs: checklist files", adoptedAt.Add(time.Minute))
