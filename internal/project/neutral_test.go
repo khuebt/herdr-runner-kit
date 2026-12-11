@@ -344,9 +344,8 @@ func TestSnapshotLeavesOutTheAuditText(t *testing.T) {
 	}
 }
 
-// A process standard an earlier release wrote opens with lines naming the
-// kit; the next records commit replaces those lines alone, and leaves a
-// file the user is changing as it is.
+// An old process header is refreshed only with the generation marker.
+// A file the user is changing is left alone.
 func TestRecordsCommitRefreshesAnOldProcessHeader(t *testing.T) {
 	values := map[string]string{"branch.base": "main", "repo.host": "github"}
 	s, _, dir := teamProject(t, TeamSolo, values)
@@ -355,7 +354,7 @@ func TestRecordsCommitRefreshesAnOldProcessHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy := string(data)
+	legacy := string(data) + "\n" + header
 	for _, l := range legacyProcessLines {
 		legacy = strings.Replace(legacy, l[1], l[0], 1)
 	}

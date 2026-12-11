@@ -3,7 +3,9 @@ package project
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -23,12 +25,40 @@ const (
 // RenderedPaths lists every rendered file, in commit order.
 var RenderedPaths = []string{SnapshotPath, DecisionsPath, BacklogPath, RoadmapPath}
 
-// header marks a rendered file, so readers know a hand edit is lost at
-// the next render. It names no tool: the committed files are read by a
-// team that need not know the kit. Nothing reads it back, so files
-// rendered with the earlier header need no migration; the next render
-// replaces it.
-const header = "<!-- Generated from the project record. Do not edit by hand. -->\n"
+// header identifies files the records commit may regenerate.
+const (
+	header          = "<!-- Generated from the project record. Do not edit by hand. -->\n"
+	generatedMarker = "Generated from the project record"
+)
+
+// writable keeps existing files without the generation marker out of writes,
+// staging and rollback. The snapshot's marker follows its YAML front matter.
+func writable(root string, paths []string) ([]string, error) {
+	var allowed []string
+	for _, rel := range paths {
+		full := filepath.Join(root, rel)
+		info, err := os.Lstat(full)
+		if errors.Is(err, os.ErrNotExist) {
+			allowed = append(allowed, rel)
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("stat %s: %w", rel, err)
+		}
+		if info.Mode().IsRegular() {
+			data, err := os.ReadFile(full)
+			if err != nil {
+				return nil, fmt.Errorf("read %s: %w", rel, err)
+			}
+			if bytes.Contains(data, []byte(generatedMarker)) {
+				allowed = append(allowed, rel)
+				continue
+			}
+		}
+		fmt.Fprintf(noKeyOut, "warning: %s lacks the %q marker or is not a regular file; left unchanged and out of the records commit\n", rel, generatedMarker)
+	}
+	return allowed, nil
+}
 
 // Render returns the content of the rendered file at path, one of
 // RenderedPaths.

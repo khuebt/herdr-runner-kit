@@ -37,7 +37,8 @@ var CommitHook func() error
 // Commit renders the project's record into its repository and commits the
 // rendered files, and nothing else, as one commit. paths picks some of
 // RenderedPaths; none means all of them. It returns the new commit, or ""
-// when the files were already up to date.
+// when the files were already up to date or skipped. Existing files without
+// the generation marker are preserved with a warning; live roadmaps are skipped.
 //
 // It runs only at commit points: gate outcomes, a milestone done, new,
 // graduation and the adoption of a live project. On a live project it
@@ -107,6 +108,13 @@ func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, me
 			return "", err
 		}
 	}
+	if rec.Live() {
+		paths = slices.DeleteFunc(slices.Clone(paths), func(rel string) bool { return rel == RoadmapPath })
+	}
+	paths, err = writable(p.Path, paths)
+	if err != nil {
+		return "", err
+	}
 	for _, rel := range paths {
 		data, err := Render(rec, rel)
 		if err != nil {
@@ -127,13 +135,18 @@ func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, me
 	} else if refreshed && !slices.Contains(paths, ProcessPath) {
 		paths = append(slices.Clone(paths), ProcessPath)
 	}
-	if out, err := gitLocked(ctx, p.Path, append([]string{"add", "-A", "--"}, paths...)...); err != nil {
-		return "", fmt.Errorf("git add: %s", firstLine(out, err))
+	// An empty path list would stage the entire checkout.
+	if len(paths) > 0 {
+		if out, err := gitLocked(ctx, p.Path, append([]string{"add", "-A", "--"}, paths...)...); err != nil {
+			return "", fmt.Errorf("git add: %s", firstLine(out, err))
+		}
 	}
 	all := append(slices.Clone(paths), extra...)
-	changed, err := staged(ctx, p.Path, all)
-	if err != nil {
-		return "", err
+	changed := false
+	if len(all) > 0 {
+		if changed, err = staged(ctx, p.Path, all); err != nil {
+			return "", err
+		}
 	}
 	sha := ""
 	if changed {

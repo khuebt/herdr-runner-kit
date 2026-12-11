@@ -742,7 +742,9 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 		Long: "finish fetches the base branch's remote, then records that the project is live, with " +
 			"the merge base of HEAD and origin/<base> as the adoption commit, which survives a squash " +
 			"merge, and the time, then commits the kit's rendered records (handbook/product/project.md and " +
-			"the files beside it) alone. It refuses while HEAD holds no adoption baseline (" +
+			"the files beside it) alone. Live projects have no milestones, so roadmap.md is skipped. " +
+			"Existing record files without the \"Generated from the project record\" marker are left unchanged, with a warning. " +
+			"It refuses while HEAD holds no adoption baseline (" +
 			project.AdoptionPath + ", which the adopt-baseline runner writes); while the process standard misses a required " +
 			"item, counting the files a new project's scaffold milestone would write as missing; " +
 			"while the latest adopt-audit runner is done but its gaps are not imported, or an " +

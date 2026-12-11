@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -59,8 +60,13 @@ func TestProjectAdoptFinish(t *testing.T) {
 				rel += "/README.md"
 			}
 			files[rel] = "# " + it.Title + "\n"
+			if slices.Contains(project.RenderedPaths, rel) {
+				files[rel] = "<!-- Generated from the project record. -->\n" + files[rel]
+			}
 		}
 	}
+	const roadmap = "# Delivery roadmap\n\nPhase 1 done; release gate G2 open.\n"
+	files[project.RoadmapPath] = roadmap
 	commitFiles(t, dir, files)
 
 	if _, err := runCLI("project", "adopt", "finish", "demo-app"); err == nil || !strings.Contains(err.Error(), "on the base branch main") ||
@@ -75,6 +81,17 @@ func TestProjectAdoptFinish(t *testing.T) {
 	}
 	if got := gitIn(t, dir, "show", "HEAD:"+project.SnapshotPath); !strings.Contains(got, "mode: live\n") || !strings.Contains(got, "commit: "+head) {
 		t.Errorf("committed snapshot:\n%s", got)
+	}
+	for _, command := range []string{"adopt finish", "request sync"} {
+		if command == "request sync" {
+			if _, err := runCLI("project", "request", "sync", "--project", "demo-app"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := os.ReadFile(filepath.Join(dir, project.RoadmapPath))
+		if err != nil || string(got) != roadmap {
+			t.Fatalf("%s overwrote the handwritten roadmap: %q %v", command, got, err)
+		}
 	}
 	if _, err := runCLI("project", "adopt", "finish", "demo-app"); err == nil || !strings.Contains(err.Error(), "already a live project") {
 		t.Fatalf("finish twice: %v", err)
@@ -168,5 +185,18 @@ func TestProjectAdoptFinish(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "handbook") || !strings.Contains(out, "warning: 1 committed handbook line(s) name the kit, a runner task id or a home path") ||
 		!strings.Contains(out, "  handbook/product/risks.md:3 names the tool\n") || strings.Contains(out, "docs/tools.md") {
 		t.Errorf("check with a tool name in the handbook: %q %v", out, err)
+	}
+}
+
+func TestRecordsCommandsHelpExplainsPreservation(t *testing.T) {
+	t.Setenv("HRK_STATE_DIR", filepath.Join(t.TempDir(), "state"))
+	for _, args := range [][]string{
+		{"project", "adopt", "finish", "--help"},
+		{"project", "request", "sync", "--help"},
+	} {
+		out, err := runCLI(args...)
+		if err != nil || !strings.Contains(out, "Generated from the project record") || !strings.Contains(out, "left unchanged, with a warning") || !strings.Contains(out, "skipped") {
+			t.Errorf("help for %v: %q %v", args, out, err)
+		}
 	}
 }

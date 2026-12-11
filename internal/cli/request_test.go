@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +47,9 @@ func liveRunner(t *testing.T) (*runner.Runner, string) {
 				rel += "/README.md"
 			}
 			files[rel] = "# " + it.Title + "\n"
+			if slices.Contains(project.RenderedPaths, rel) {
+				files[rel] = "<!-- Generated from the project record. -->\n" + files[rel]
+			}
 		}
 	}
 	commitFiles(t, dir, files)

@@ -496,6 +496,19 @@ func ReleaseNotes(ctx context.Context, s *state.Store, name string, o ReleaseOpt
 func restoreHead(ctx context.Context, root string, paths []string) (string, error) {
 	var tracked, added []string
 	for _, rel := range paths {
+		if slices.Contains(RenderedPaths, rel) {
+			// Release notes run only on live projects, whose roadmap is never written.
+			if rel == RoadmapPath {
+				continue
+			}
+			allowed, err := writable(root, []string{rel})
+			if err != nil {
+				return "", err
+			}
+			if len(allowed) == 0 {
+				continue
+			}
+		}
 		if _, err := git(ctx, root, "cat-file", "-e", "HEAD:"+rel); err == nil {
 			tracked = append(tracked, rel)
 		} else {
