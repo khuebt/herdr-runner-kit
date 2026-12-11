@@ -27,7 +27,7 @@ func TestTemplateEveryStageRendersForBothHarnesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"architecture", "change", "design", "graduate", "intake", "pack", "roadmap", "spec", "ux"}
+	want := []string{"adopt-audit", "architecture", "change", "design", "graduate", "intake", "pack", "roadmap", "spec", "ux"}
 	if got := StageNames(); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("stages = %v, want %v", got, want)
 	}
@@ -54,7 +54,8 @@ func TestTemplateEveryStageRendersForBothHarnesses(t *testing.T) {
 			}
 		}
 		outputs, err := s.RenderOutputs(milestoneStageData(rec))
-		if err != nil || len(outputs) == 0 {
+		// The adoption audit is read-only: it writes in its out folder alone.
+		if err != nil || len(outputs) == 0 && s.Name != AdoptAuditStage {
 			t.Errorf("%s outputs = %v, %v", s.Name, outputs, err)
 		}
 		for _, o := range outputs {

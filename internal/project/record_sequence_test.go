@@ -119,6 +119,7 @@ var recordOps = []seqOp{
 	{"register", 1},
 	{"done-race", 3},
 	{"adopt", 1},
+	{"gaps", 1},
 }
 
 func (recordScenario) Generate(rand *rand.Rand, size int) reflect.Value {
@@ -413,6 +414,8 @@ func (w *recWorld) step(s seqStep) string {
 		return w.doneRace(s)
 	case "adopt":
 		return w.adopt()
+	case "gaps":
+		return w.gaps(s)
 	}
 	w.t.Fatalf("unknown step %q", s.Op)
 	return ""
@@ -477,12 +480,47 @@ func (w *recWorld) adopt() string {
 	switch {
 	case err != nil && rec.Live() != was.Live():
 		return desc + "\nLOST: a refused adoption changed the mode"
+	case err == nil && !was.Live() && len(project.UndecidedGaps(was)) > 0:
+		return desc + "\nLOST: the adoption went live with an adoption gap undecided"
 	case err != nil:
 		return desc
 	case !rec.Live() || rec.Adoption.Commit != want || rec.Pending != 0:
 		return desc + fmt.Sprintf("\nLOST: the record after the adoption: %+v %+v", rec, rec.Adoption)
 	case perr != nil || !snap.Live() || snap.Adoption.Commit != want:
 		return desc + fmt.Sprintf("\nLOST: the committed snapshot after the adoption: %+v %v", snap, perr)
+	}
+	return desc
+}
+
+// seqGaps is an audit's gaps file: A1 for the user, A2 not.
+const seqGaps = `gaps:
+  - {id: A1, area: release.process, documented: release branches, actual: deploys from main, evidence: AGENTS.md, options: [keep, move], recommended: keep, value: deploy from main, human: true}
+  - {id: A2, area: deploy, documented: nothing, actual: deploy.sh, evidence: scripts/deploy.sh, options: [keep, skip], recommended: skip}
+`
+
+// gaps imports the audit's gaps, decides the one for the user, or
+// accepts the recommended rest. Each is refused on a live project, and a
+// refused one changes nothing.
+func (w *recWorld) gaps(s seqStep) string {
+	was := w.record()
+	var desc string
+	var err error
+	switch s.R[0] % 3 {
+	case 0:
+		_, err = project.ImportGaps(w.s, "demo-app", []byte(seqGaps), w.now)
+		desc = fmt.Sprintf("import gaps: %v", err)
+	case 1:
+		_, err = project.DecideGaps(w.s, "demo-app", []project.GapDecision{{ID: "A1", Choice: project.GapKeep}}, false, w.now)
+		desc = fmt.Sprintf("decide A1: %v", err)
+	default:
+		_, err = project.DecideGaps(w.s, "demo-app", nil, true, w.now)
+		desc = fmt.Sprintf("accept the recommended gaps: %v", err)
+	}
+	switch rec := w.record(); {
+	case was.Live() && err == nil:
+		return desc + "\nLOST: the gaps of a live project changed"
+	case err != nil && !reflect.DeepEqual(rec.Adoption, was.Adoption):
+		return desc + "\nLOST: a refused gaps step changed the adoption"
 	}
 	return desc
 }

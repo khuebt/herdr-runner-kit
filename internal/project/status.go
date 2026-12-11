@@ -71,7 +71,10 @@ type Report struct {
 	// BaseWarning is BaseWarning for a live project: why the kit does not
 	// know its base branch, "" when it does.
 	BaseWarning string
-	Now         time.Time
+	// Audit is the project's latest adoption audit when it is done and its
+	// gaps were not imported since, as PendingAudit finds it.
+	Audit *task.Task
+	Now   time.Time
 }
 
 // Status builds the report of a registered project from its record (nil
@@ -116,6 +119,9 @@ func Status(rec *Record, reg state.Project, tasks []*task.Task, now time.Time) R
 			}
 		}
 		r.milestoneTasks(*rec, tasks)
+		if !rec.Live() {
+			r.Audit = PendingAudit(*rec, tasks)
+		}
 	}
 	return r
 }
@@ -185,6 +191,7 @@ func (r Report) Text() string {
 		}
 	} else {
 		r.writeLifecycle(&b)
+		r.writeAdoption(&b)
 	}
 	b.WriteString("changes: " + changesLine(rec.Changes) + "\n")
 	b.WriteString("blockers: " + blockersLine(rec.Dependencies) + "\n")
@@ -231,6 +238,43 @@ func (r Report) writeLifecycle(b *strings.Builder) {
 		}
 		b.WriteString("features: " + strings.Join(parts, " · ") + "\n")
 	}
+}
+
+// writeAdoption writes the adoption under way of a project that is not
+// live yet: an audit whose gaps are not imported, and the gaps, those not
+// decided first.
+func (r Report) writeAdoption(b *strings.Builder) {
+	if r.Audit != nil {
+		fmt.Fprintf(b, "adoption audit: %s is done; its gaps are not imported yet\n", r.Audit.ID)
+	}
+	a := r.Record.Adoption
+	if a == nil {
+		return
+	}
+	open := UndecidedGaps(*r.Record)
+	parts := make([]string, 0, len(open))
+	for _, g := range open {
+		part := fmt.Sprintf("%s %s (recommended %s", g.ID, g.Area, g.Recommended)
+		if g.Human {
+			part += ", for the user"
+		}
+		parts = append(parts, part+")")
+	}
+	if len(parts) == 0 {
+		fmt.Fprintf(b, "adoption gaps: %d, all decided\n", len(a.Gaps))
+		return
+	}
+	fmt.Fprintf(b, "adoption gaps: %d, %d undecided: %s\n", len(a.Gaps), len(open), capped(parts))
+}
+
+// adoptNext is the next step of a project whose adoption is under way,
+// with every imported gap decided: the process standard, then finish.
+func (r Report) adoptNext() string {
+	if next := r.processNext(); next != "" {
+		return next
+	}
+	return fmt.Sprintf("once hrk project check %s lists no missing required item and no required file that M0 writes, make it live on a branch other than the base: hrk project adopt finish %s",
+		r.Name, r.Name)
 }
 
 // writeProcess writes the process checklist: a summary line, then each
@@ -413,6 +457,12 @@ func (r Report) Next() string {
 		return fmt.Sprintf("wait for the %d runner(s) at work: hrk wait", len(r.Runners))
 	case rec.Live():
 		return r.liveNext()
+	case r.Audit != nil:
+		return fmt.Sprintf("read the audit.md %s wrote, then import its gaps: %s", r.Audit.ID, ImportGapsCommand(r.Name, AuditGapsPath(r.Audit)))
+	case len(UndecidedGaps(*rec)) > 0:
+		return GapsNext(*rec)
+	case rec.Adoption != nil:
+		return r.adoptNext()
 	case rec.Gates.Spec.Status != GateApproved:
 		return r.specNext()
 	case rec.Gates.Pack.Status != GateApproved && !rec.Gates.Pack.Waived:

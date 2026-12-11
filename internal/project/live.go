@@ -21,9 +21,10 @@ var DiscoveryStages = []string{"intake", "spec", "ux", "design", "architecture",
 func IsDiscoveryStage(stage string) bool { return slices.Contains(DiscoveryStages, stage) }
 
 // LiveRefusedStage reports whether project run refuses stage on a live
-// project: a discovery stage, the change request stage or graduation.
+// project: a discovery stage, the change request stage, graduation or the
+// adoption audit, whose gaps are decided before the project goes live.
 func LiveRefusedStage(stage string) bool {
-	return IsDiscoveryStage(stage) || stage == "change" || stage == GraduateStage
+	return IsDiscoveryStage(stage) || stage == "change" || stage == GraduateStage || stage == AdoptAuditStage
 }
 
 // baseBranchKey is the process value naming the branch merged work lands
@@ -166,9 +167,9 @@ func checkLiveBaseWith(ctx context.Context, root string, rec Record, values map[
 
 // liveSubject opens a refusal of checkLiveBaseWith: rec is a live project,
 // or one adopt finish is about to make live, whose copy carries the mode
-// but no adoption yet.
+// but no adoption commit yet.
 func liveSubject(rec Record) string {
-	if rec.Adoption == nil {
+	if rec.Adoption == nil || rec.Adoption.Commit == "" {
 		return rec.Name + " is going live"
 	}
 	return rec.Name + " is a live project"
@@ -224,8 +225,9 @@ type AdoptFinished struct {
 // AdoptFinish turns registered project name into a live project: it
 // records the mode and the commit and time of the adoption, then commits
 // the rendered records, at a commit point like a gate outcome. It refuses
-// while the process standard, read as a live project reads it, misses a
-// required item; while a milestone is in progress, or a runner of a stage
+// while the latest adoption audit's gaps are not imported or a gap is
+// undecided; while the process standard, read as a live project reads it,
+// misses a required item; while a milestone is in progress, or a runner of a stage
 // project run refuses on a live project has not ended; and while the main
 // checkout is busy, on the base branch or on a detached HEAD. Planned
 // milestones stay in the record and are not run.
@@ -269,6 +271,9 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 				t.ID, t.Stage, name, t.Status, t.Stage, t.ID)
 		}
 	}
+	if err := gapsFinishError(rec, tasks); err != nil {
+		return AdoptFinished{}, err
+	}
 	head, err := git(ctx, p.Path, "rev-parse", "--verify", "-q", "HEAD")
 	if err != nil || head == "" {
 		return AdoptFinished{}, fmt.Errorf("%s has no commit yet; a live project is adopted at a commit", p.Path)
@@ -292,7 +297,15 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 		if r.Live() {
 			return fmt.Errorf("%s is already a live project", name)
 		}
-		r.Mode, r.Adoption = ModeLive, &Adoption{Commit: head, At: at}
+		if err := undecidedError(*r); err != nil {
+			return err
+		}
+		a := Adoption{}
+		if r.Adoption != nil {
+			a = *r.Adoption // the audit's gaps and their decisions stay
+		}
+		a.Commit, a.At = head, at
+		r.Mode, r.Adoption = ModeLive, &a
 		text := fmt.Sprintf("adopted as a live project at %s (hrk project adopt finish)", shortSHA(head))
 		if len(planned) > 0 {
 			text += fmt.Sprintf("; planned milestones %s stay in the record and are not run", strings.Join(planned, ", "))

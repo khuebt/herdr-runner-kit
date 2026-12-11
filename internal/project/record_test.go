@@ -76,7 +76,21 @@ func TestRecordSnapshotRoundTrip(t *testing.T) {
 func liveRecord() Record {
 	rec := fullRecord()
 	rec.Mode = ModeLive
-	rec.Adoption = &Adoption{Commit: "c920f4b0d2a0b0f6f2f4c7e1a9d3b5c7e9f1a2b3", At: time.Date(2026, 12, 11, 4, 48, 0, 0, time.UTC)}
+	at := time.Date(2026, 12, 11, 4, 48, 0, 0, time.UTC)
+	rec.Adoption = &Adoption{
+		Commit: "c920f4b0d2a0b0f6f2f4c7e1a9d3b5c7e9f1a2b3", At: at, Imported: at.Add(-time.Hour),
+		Gaps: []Gap{
+			{
+				ID: "A1", Area: "release.process", Documented: "release/M<n> branches", Actual: "PRs into master, deployed by deploy-live.sh",
+				Evidence: "handbook/foundation/process.md:12; git tag -l is empty", Options: []string{GapKeep, GapMove}, Recommended: GapKeep,
+				Choice: GapKeep, Value: "PR into master; each deploy is a release", Human: true, At: at.Add(-time.Minute),
+			},
+			{
+				ID: "A8", Area: "files.pr-template", Documented: "nothing", Actual: "no PR template",
+				Evidence: "facts: docs", Options: []string{GapMove, GapSkip}, Recommended: GapSkip, Choice: GapSkip, At: at.Add(-time.Minute),
+			},
+		},
+	}
 	return rec
 }
 
@@ -86,7 +100,10 @@ func TestRecordLiveSnapshotRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"manifestVersion: 5\n", "mode: live\n", "adoption:\n", "commit: c920f4b0d2a0"} {
+	for _, want := range []string{
+		"manifestVersion: 6\n", "mode: live\n", "adoption:\n", "commit: c920f4b0d2a0", "  gaps:\n", "choice: keep\n",
+		"## Adoption gaps\n\n- A1 release.process: keep, PR into master; each deploy is a release\n- A8 files.pr-template: skip\n",
+	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("snapshot lacks %q:\n%s", want, data)
 		}
@@ -128,7 +145,7 @@ func TestRecordReadsVersion4And5(t *testing.T) {
 	if _, err := Update(s, "demo-app", func(*Record) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if got := load(t, s); got.ManifestVersion != 5 || got.Live() || got.Team != TeamSmall {
+	if got := load(t, s); got.ManifestVersion != ManifestVersion || got.Live() || got.Team != TeamSmall {
 		t.Fatalf("version 4 record after an update: %+v", got)
 	}
 	live := `{"manifestVersion": 5, "name": "demo-app", "type": "cli", "track": "standard", "tagFormat": "v0.{N}.0", "parallelWarning": 3,` +
@@ -168,7 +185,7 @@ func TestRecordStrictParse(t *testing.T) {
 	}
 	for _, c := range []struct{ name, doc, want string }{
 		{"unknown field", strings.Replace(valid, "track: standard\n", "track: standard\nextra: 1\n", 1), "field extra not found"},
-		{"newer manifest", strings.Replace(valid, "manifestVersion: 1\n", "manifestVersion: 6\nfuture: x\n", 1), "upgrade herdr-runner-kit"},
+		{"newer manifest", strings.Replace(valid, "manifestVersion: 1\n", "manifestVersion: 7\nfuture: x\n", 1), "upgrade herdr-runner-kit"},
 		{"no manifest", strings.Replace(valid, "manifestVersion: 1\n", "", 1), "no manifestVersion"},
 		{"bad type", strings.Replace(valid, "type: cli", "type: game", 1), "project type"},
 		{"bad name", strings.Replace(valid, "name: demo-app", "name: Demo", 1), "invalid project name"},
@@ -222,7 +239,7 @@ func TestRecordLoadSaveUpdate(t *testing.T) {
 	if got := load(t, s); got.ManifestVersion != ManifestVersion || got.Type != "cli" {
 		t.Fatalf("older record after an update: %+v", got)
 	}
-	newer := `{"manifestVersion": 6, "name": "demo-app"}`
+	newer := `{"manifestVersion": 7, "name": "demo-app"}`
 	if err := os.WriteFile(filepath.Join(s.ProjectDir("demo-app"), "record.json"), []byte(newer), 0o600); err != nil {
 		t.Fatal(err)
 	}

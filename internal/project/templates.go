@@ -163,6 +163,9 @@ type StageData struct {
 	NewApprovalDir string
 	ArchiveTag     string
 	SpecVersion    string
+	// Facts is the adopt-audit runner's input: the facts survey of the
+	// repository, already fenced as untrusted data.
+	Facts string
 }
 
 // NewStageData builds the template data of rec's project in root.
