@@ -125,6 +125,10 @@ type Request struct {
 	Source     string    `json:"source,omitempty" yaml:"source,omitempty"`
 	Opened     time.Time `json:"opened,omitzero" yaml:"opened,omitempty"`
 	Branch     string    `json:"branch,omitempty" yaml:"branch,omitempty"`
+	// Release is the release that shipped the request, as release notes
+	// recorded it; nil for a request not released, or released before the
+	// kit recorded it.
+	Release *RequestRelease `json:"release,omitempty" yaml:"release,omitempty"`
 	// Tasks are the runners started for the request, oldest first. Task
 	// ids are local to this machine, so they live only in kit state.
 	Tasks []string `json:"tasks,omitempty" yaml:"-"`
@@ -141,6 +145,13 @@ type Request struct {
 	// claim back, or when the user moves the request. Another start is
 	// refused while it is held. It lives only in kit state.
 	Starting string `json:"starting,omitempty" yaml:"-"`
+}
+
+// RequestRelease is the version and the day of the release that shipped a
+// request.
+type RequestRelease struct {
+	Version string `json:"version" yaml:"version"`
+	Date    string `json:"date" yaml:"date"`
 }
 
 // LastTask is the latest runner started for the request, or "".
@@ -219,6 +230,9 @@ func checkRequests(reqs []Request) error {
 			if err := CheckInitiativeSlug(q.Initiative); err != nil {
 				return fmt.Errorf("request %s %w", q.Key, err)
 			}
+		}
+		if err := checkRequestRelease(q); err != nil {
+			return err
 		}
 	}
 	return nil

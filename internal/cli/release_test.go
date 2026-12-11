@@ -53,12 +53,7 @@ func TestProjectRequestSyncAndReleaseNotes(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(dir, project.RequestsDir), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, project.RequestCardPath("GCD-27")), []byte(card("GCD-27", "Export chats.")), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	commitFiles(t, dir, map[string]string{project.RequestCardPath("GCD-27"): card("GCD-27", "Export chats.")})
 	for _, args := range [][]string{
 		{"project", "request", "sync", "--project", "demo-app"},
 		{"project", "release", "notes", "--project", "demo-app", "--version", "v1.0.1"},

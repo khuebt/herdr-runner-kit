@@ -50,12 +50,15 @@ func TestRenderBacklogRequests(t *testing.T) {
 	}
 	rec.Requests = []Request{
 		{Key: "GCD-30", Title: "Export chats", Class: "medium", Status: RequestBacklog, Source: "B2", Opened: requestAt},
-		{Key: "GCD-9", Title: "Fix | pipe in title", Class: "small", Route: RouteFix, Status: RequestReleased, Source: "Jira GCD-9", Opened: requestAt},
+		{
+			Key: "GCD-9", Title: "Fix | pipe in title", Class: "small", Route: RouteFix, Status: RequestReleased, Source: "Jira GCD-9", Opened: requestAt,
+			Release: &RequestRelease{Version: "v1.2.0", Date: "2026-12-01"},
+		},
 		{Key: "GCD-10", Title: "Filter chats by agent", Class: "small", Route: RouteFix, Status: RequestMerged, Source: "Jira GCD-10; chat", Opened: requestAt},
 		{Key: "GCD-11", Status: RequestIntake},
 		{Key: "GCD-12", Title: "Old import", Status: RequestReleased, Opened: requestAt},
 	}
-	rec.Decisions = []Decision{{At: requestAt, Text: releasedText("v1.2.0", "2026-12-01", []string{"GCD-9"})}}
+	rec.Decisions = []Decision{{At: requestAt, Text: releasedText("v1.2.0", "2026-12-01", 1)}}
 	golden(t, "backlog-live.golden", render(t, rec, BacklogPath))
 
 	// A live project without requests yet says so; a project made by new
@@ -95,28 +98,47 @@ func TestCardChangelogDropsInternalLinesAndTicketKeys(t *testing.T) {
 	for _, c := range []struct {
 		name, section string
 		want          []string
+		err           string
 	}{
-		{"one sentence", "Filter chats by the agent in charge (GCD-25).", []string{"Filter chats by the agent in charge."}},
-		{"key first", "\"GCD-25: Filter chats.\"", []string{"Filter chats."}},
-		{"bullets", "- [GCD-25] Filter chats.\n- internal: refactor the query\n* Faster search for OPS-3 users,\n  on every page.", []string{"Filter chats.", "Faster search for users, on every page."}},
-		{"internal", "internal", nil},
-		{"internal with a reason", "Internal (refactor only).", nil},
-		{"keys of other trackers stay", "Checksums now use SHA-256.", []string{"Checksums now use SHA-256."}},
-		{"template left as it is", "One sentence for the product's users, or \"internal\" when users see no change.", nil},
-		{"empty", "", nil},
+		{"one sentence", "Filter chats by the agent in charge (GCD-25).", []string{"Filter chats by the agent in charge."}, ""},
+		{"key first", "\"GCD-25: Filter chats.\"", []string{"Filter chats."}, ""},
+		{"bullets", "- [GCD-25] Filter chats.\n- internal: refactor the query\n* Faster search for OPS-3 users,\n  on every page.", []string{"Filter chats.", "Faster search for users, on every page."}, ""},
+		{"internal", "internal", nil, ""},
+		{"internal with a reason", "Internal (refactor only).", nil, ""},
+		{"names shaped like keys stay", "Checksums now use SHA-256, UTF-8 and ISO-8601 days; fixes CVE-2026-1234.", []string{"Checksums now use SHA-256, UTF-8 and ISO-8601 days; fixes CVE-2026-1234."}, ""},
+		{"template left as it is", "One sentence for the product's users, or \"internal\" when users see no change.", nil, ""},
+		{"empty", "", nil, ""},
+		{"lower case key", "Fixes gcd-25 filter.", []string{"Fixes filter."}, ""},
+		{"key inside a bracket", "Filter chats (see GCD-25).", []string{"Filter chats (see)."}, ""},
+		{"list of keys", "Filter chats (GCD-25, GCD-26 and OPS-3).", []string{"Filter chats."}, ""},
+		{"one bracket only", "Filter chats GCD-25) now.", []string{"Filter chats) now."}, ""},
+		{"tracker address", "See https://x.atlassian.net/browse/GCD-25 for details.", []string{"See for details."}, ""},
+		{"tracker link", "Filter chats ([ticket](https://jira.example.com/browse/ABC-9)).", []string{"Filter chats (ticket)."}, ""},
+		{"other address stays", "Read https://example.com/guide first.", []string{"Read https://example.com/guide first."}, ""},
+		{"key of another project", "Related to PROJ-77 and EASY-5.", nil, "still holds PROJ-77, which reads as a ticket key"},
+		{"nothing but a key", "GCD-25", nil, "holds nothing but ticket keys"},
 	} {
 		card := "---\nkey: GCD-25\n---\n## Request\nWhy.\n\n## Changelog line\n" + c.section + "\n\n## Verification\ngo test ./...\n"
 		var got []string
+		var err error
 		for _, e := range cardChangelog([]byte(card)) {
 			if internalLine(e) {
 				continue
 			}
-			if line := stripTicketKeys(e, keys); line != "" {
-				got = append(got, line)
+			var line string
+			if line, err = userLine("the line", e, keys); err != nil {
+				break
 			}
+			got = append(got, line)
 		}
-		if !slices.Equal(got, c.want) {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		if c.err != "" {
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Errorf("%s: %q, %v; want an error with %q", c.name, got, err, c.err)
+			}
+			continue
+		}
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
 		}
 	}
 	if got := cardChangelog([]byte("## Request\nno changelog section\n")); got != nil {
@@ -216,7 +238,8 @@ func TestReleaseNotes(t *testing.T) {
 	}
 
 	// Nothing is left to release, and a version is released once.
-	if _, err := releaseNotes(s, "v1.3.1"); err == nil || !strings.Contains(err.Error(), "no merged request") {
+	if _, err := releaseNotes(s, "v1.3.1"); err == nil || !strings.Contains(err.Error(), "no merged request") ||
+		!strings.Contains(err.Error(), "becomes merged once the cleanup check of hrk wait or hrk cleanup finds its work branch merged, or, when it was merged where cleanup does not look, with: hrk project request set <KEY> merged --project demo-app") {
 		t.Errorf("second release: %v", err)
 	}
 	addRequests(t, s, Request{Key: "GCD-13", Status: RequestMerged})
@@ -255,12 +278,16 @@ func TestReleaseNotesRefusals(t *testing.T) {
 		}
 	}
 
-	// A merged request whose card this branch lacks, or whose card has no
-	// line, is named.
+	// A merged request whose card this branch has not committed, even with
+	// a line in the working tree, or whose committed card has no line, is
+	// named.
 	addRequests(t, s, Request{Key: "GCD-20", Status: RequestMerged})
+	writeFile(t, dir, RequestCardPath("GCD-20"), cardText("GCD-20", "Not committed yet."))
 	writeFile(t, dir, RequestCardPath("GCD-21"), "---\nkey: GCD-21\n---\n## Request\nNo line.\n")
+	run(t, dir, "add", RequestCardPath("GCD-21"))
+	run(t, dir, "commit", "-q", "-m", "docs: card of GCD-21")
 	addRequests(t, s, Request{Key: "GCD-21", Status: RequestMerged})
-	refused("without cards", "merged request(s) GCD-20, GCD-21 is not in this checkout")
+	refused("without cards", "merged request(s) GCD-20, GCD-21 is not committed on this branch")
 }
 
 func TestReleaseNotesWithTheRepositorysOwnTool(t *testing.T) {
@@ -332,16 +359,27 @@ func TestSyncRequests(t *testing.T) {
 	}
 
 	run(t, dir, "switch", "-q", "-c", "chore/GCD-31-backlog")
+	// GCD-32 has no card and no draft, so the backlog would link to none.
+	if _, err := SyncRequests(ctx, s, "demo-app"); err == nil || !strings.Contains(err.Error(), "request(s) GCD-32 in backlog or rejected have no card") {
+		t.Errorf("sync without a card: %v", err)
+	}
+	if run(t, dir, "rev-parse", "HEAD") != head || recordJSON(t, s) != before {
+		t.Error("a sync refused for a missing card changed HEAD or the record")
+	}
+	if _, err := os.Stat(filepath.Join(dir, RequestCardPath("GCD-31"))); err == nil {
+		t.Error("a sync refused for a missing card copied a draft card")
+	}
+	writeFile(t, dir, RequestCardPath("GCD-32"), cardText("GCD-32", "internal"))
 	synced, err := SyncRequests(ctx, s, "demo-app")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(synced.Cards, []string{RequestCardPath("GCD-30"), RequestCardPath("GCD-31")}) ||
-		!slices.Equal(synced.Copied, []string{"GCD-31"}) || !slices.Equal(synced.Missing, []string{"GCD-32"}) || synced.Commit == "" {
+	if !slices.Equal(synced.Cards, []string{RequestCardPath("GCD-30"), RequestCardPath("GCD-31"), RequestCardPath("GCD-32")}) ||
+		!slices.Equal(synced.Copied, []string{"GCD-31"}) || synced.Commit == "" {
 		t.Fatalf("synced %+v", synced)
 	}
 	files := run(t, dir, "show", "--name-only", "--format=%s", "HEAD")
-	for _, want := range []string{"docs(project): sync requests", RequestCardPath("GCD-30"), RequestCardPath("GCD-31"), BacklogPath, SnapshotPath} {
+	for _, want := range []string{"docs(project): sync requests", RequestCardPath("GCD-30"), RequestCardPath("GCD-31"), RequestCardPath("GCD-32"), BacklogPath, SnapshotPath} {
 		if !strings.Contains(files, want) {
 			t.Errorf("sync commit lacks %s:\n%s", want, files)
 		}

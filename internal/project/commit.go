@@ -73,6 +73,15 @@ func Commit(ctx context.Context, s *state.Store, name, message string, paths ...
 // already staged under extra, such as a folder removed with git rm; they
 // are never passed to git add, which refuses a path that no longer exists.
 func commitRendered(ctx context.Context, s *state.Store, p state.Project, message string, paths []string, extra ...string) (string, error) {
+	return commitRenderedWith(ctx, s, p, message, paths, nil, extra...)
+}
+
+// commitRenderedWith is commitRendered that applies change, when not nil,
+// to the record it renders, and records the change only once the commit
+// is made: a refused or failed commit leaves the record as it was. A
+// commit made whose change could not be recorded returns the commit with
+// the error.
+func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, message string, paths []string, change func(*Record) error, extra ...string) (string, error) {
 	name := p.Name
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return "", err
@@ -83,6 +92,15 @@ func commitRendered(ctx context.Context, s *state.Store, p state.Project, messag
 	}
 	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
 		return "", err
+	}
+	pending := rec.Pending
+	if change != nil {
+		if err := change(&rec); err != nil {
+			return "", err
+		}
+		if err := rec.Validate(); err != nil {
+			return "", err
+		}
 	}
 	if CommitHook != nil {
 		if err := CommitHook(); err != nil {
@@ -118,7 +136,12 @@ func commitRendered(ctx context.Context, s *state.Store, p state.Project, messag
 	}
 	// The snapshot now holds every change counted when the record was read.
 	if _, err := update(s, name, func(r *Record) error {
-		r.Pending = max(r.Pending-rec.Pending, 0)
+		if change != nil {
+			if err := change(r); err != nil {
+				return err
+			}
+		}
+		r.Pending = max(r.Pending-pending, 0)
 		return nil
 	}); err != nil {
 		return sha, fmt.Errorf("committed %s, but could not update the record: %w", sha, err)

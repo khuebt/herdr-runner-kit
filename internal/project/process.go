@@ -602,6 +602,23 @@ func checkProcessValue(it ProcessItem, v string) error {
 		if path.IsAbs(v) || filepath.IsAbs(v) || clean != v || clean == "." || strings.HasPrefix(clean, "../") || clean == ".." {
 			return fmt.Errorf("%s %q: want a clean path relative to the repository root, such as %s", it.Key, v, it.Paths[0])
 		}
+		if it.Key == "files.changelog" {
+			return checkChangelogPath(it, v)
+		}
+	}
+	return nil
+}
+
+// checkChangelogPath refuses a changelog path release notes must not
+// write: a file that is not markdown, or one the kit writes for another
+// purpose, such as the rendered records, the process standard or a
+// request card.
+func checkChangelogPath(it ProcessItem, v string) error {
+	if ext := strings.ToLower(path.Ext(v)); ext != ".md" && ext != ".markdown" {
+		return fmt.Errorf("%s %q: want a markdown file, such as %s", it.Key, v, it.Paths[0])
+	}
+	if slices.Contains(RenderedPaths, v) || v == ProcessPath || underDir(v, RequestsDir+"/") {
+		return fmt.Errorf("%s %q is a file the kit writes for another purpose; want a changelog of its own, such as %s", it.Key, v, it.Paths[0])
 	}
 	return nil
 }
