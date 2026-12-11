@@ -333,3 +333,61 @@ func TestStatusOfALiveProject(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusOfAnAdoptionUnderWay(t *testing.T) {
+	reg := state.Project{Name: "demo-app", Path: "/work/demo-app"}
+	rec := NewRecord("demo-app")
+	rec.Team = TeamSmall
+	created := time.Date(2026, 12, 11, 4, 0, 0, 0, time.UTC)
+	audit := &task.Task{
+		ID: "t9", Project: "demo-app", Stage: AdoptAuditStage, Status: task.Done, CreatedAt: created,
+		Outputs: []string{"/state/tasks/t9/out/audit.md", "/state/tasks/t9/out/gaps.yaml"},
+	}
+
+	// A done audit whose gaps are not imported: import them.
+	r := Status(&rec, reg, []*task.Task{audit}, time.Now())
+	if next := r.Next(); next != "read the audit.md t9 wrote, then import its gaps: hrk project adopt decide demo-app --import-gaps /state/tasks/t9/out/gaps.yaml" {
+		t.Errorf("next with the audit done = %q", next)
+	}
+	if text := r.Text(); !strings.Contains(text, "adoption audit: t9 is done; its gaps are not imported yet\n") {
+		t.Errorf("status:\n%s", text)
+	}
+
+	gaps, err := ParseGaps([]byte(gapsYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Adoption = &Adoption{Imported: created.Add(time.Minute), AuditTask: "t9", Gaps: gaps}
+	r = Status(&rec, reg, []*task.Task{audit}, time.Now())
+	if r.Audit != nil {
+		t.Errorf("an imported audit is pending: %+v", r.Audit)
+	}
+	text := r.Text()
+	if !strings.Contains(text, "adoption gaps: 3, 3 undecided: A1 release.process (recommended keep, for the user) · A2 branch.base (recommended keep) · A3 files.pr-template (recommended skip)\n") {
+		t.Errorf("status lacks the gaps:\n%s", text)
+	}
+	if next := r.Next(); !strings.Contains(next, "ask the user to decide the gaps that are theirs (A1), at most five per round") ||
+		!strings.Contains(next, "hrk project adopt decide demo-app --stdin") || !strings.Contains(next, "--accept-recommended") {
+		t.Errorf("next with a gap for the user = %q", next)
+	}
+	rec.Adoption.Gaps[0].Choice, rec.Adoption.Gaps[0].At = GapKeep, created
+	r = Status(&rec, reg, nil, time.Now())
+	if next := r.Next(); !strings.HasPrefix(next, "accept the recommended options for the undecided gaps (A2, A3)") {
+		t.Errorf("next with the user's gaps decided = %q", next)
+	}
+	for i := range rec.Adoption.Gaps {
+		rec.Adoption.Gaps[i].Choice, rec.Adoption.Gaps[i].At = rec.Adoption.Gaps[i].Recommended, created
+	}
+	r = Status(&rec, reg, nil, time.Now())
+	if text := r.Text(); !strings.Contains(text, "adoption gaps: 3, all decided\n") {
+		t.Errorf("status with every gap decided:\n%s", text)
+	}
+	if next := r.Next(); !strings.Contains(next, "hrk project adopt finish demo-app") {
+		t.Errorf("next with every gap decided = %q", next)
+	}
+	// A runner at work comes first.
+	running := &task.Task{ID: "t10", Project: "demo-app", Stage: AdoptAuditStage, Status: task.Running, CreatedAt: created.Add(time.Hour)}
+	if next := Status(&rec, reg, []*task.Task{audit, running}, time.Now()).Next(); !strings.HasPrefix(next, "wait for the 1 runner(s)") {
+		t.Errorf("next with an audit at work = %q", next)
+	}
+}

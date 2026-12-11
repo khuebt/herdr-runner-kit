@@ -543,6 +543,11 @@ func runStage(ctx context.Context, r *runner.Runner, o stageRun) (*task.Task, er
 			return nil, err
 		}
 	}
+	if stage.Name == project.AdoptAuditStage {
+		if err := project.AuditData(ctx, r.Store, &data, p.Path); err != nil {
+			return nil, err
+		}
+	}
 	title := p.Name + " " + stage.Name + ": " + stage.Title
 	var change project.Change
 	if stage.Name == changeStage {

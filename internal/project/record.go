@@ -25,8 +25,9 @@ import (
 // request's file, which a version 1 reader refuses as unknown fields, so
 // that reader is told to upgrade instead. Version 3 added the team size,
 // version 4 the handbook layout the project adopted, version 5 the live
-// mode and the adoption of an already-live repository.
-const ManifestVersion = 5
+// mode and the adoption of an already-live repository, version 6 the gaps
+// the adoption audit found and the user's decision on each.
+const ManifestVersion = 6
 
 // Record defaults.
 const (
@@ -62,8 +63,9 @@ type Record struct {
 	// for a project the kit discovers from a brief. A live project has no
 	// spec or pack to approve: its repository's docs stand in for them.
 	Mode string `json:"mode,omitempty" yaml:"mode,omitempty"`
-	// Adoption records when an already-live repository was adopted; nil
-	// unless the project is live.
+	// Adoption records the adoption of an already-live repository: the
+	// audit's gaps and their decisions while it is under way, then the
+	// commit and time it went live. nil when no adoption started.
 	Adoption        *Adoption     `json:"adoption,omitempty" yaml:"adoption,omitempty"`
 	ReferenceRepo   string        `json:"referenceRepo,omitempty" yaml:"referenceRepo,omitempty"`
 	TagFormat       string        `json:"tagFormat" yaml:"tagFormat"`
@@ -197,13 +199,49 @@ type Graduated struct {
 // ModeLive marks a project adopted from an already-live repository.
 const ModeLive = "live"
 
-// Adoption is the adoption of an already-live repository: the commit at
-// HEAD of its main checkout when it went live, and when. A field added
-// here later needs a new manifest version, so an older binary asks for an
-// upgrade instead of failing on an unknown field.
+// Adoption is the adoption of an already-live repository: the gaps its
+// audit found, with the user's decision on each, and once it went live the
+// commit at HEAD of its main checkout and the time. A field added here or
+// to Gap later needs a new manifest version, so an older binary asks for
+// an upgrade instead of failing on an unknown field.
 type Adoption struct {
-	Commit string    `json:"commit" yaml:"commit"`
-	At     time.Time `json:"at" yaml:"at"`
+	Commit string    `json:"commit,omitempty" yaml:"commit,omitempty"`
+	At     time.Time `json:"at,omitzero" yaml:"at,omitempty"`
+	// Imported is when the audit's gaps were last imported.
+	Imported time.Time `json:"imported,omitzero" yaml:"imported,omitempty"`
+	// AuditTask is the adopt-audit task whose gaps file was imported last,
+	// and AuditReport the time of its done report then, "" and zero for a
+	// file from no audit task. A later report of that task, or a newer
+	// audit task, is not imported yet. Task ids are local to this
+	// machine, so both live only in kit state.
+	AuditTask   string    `json:"auditTask,omitempty" yaml:"-"`
+	AuditReport time.Time `json:"auditReport,omitzero" yaml:"-"`
+	Gaps        []Gap     `json:"gaps,omitempty" yaml:"gaps,omitempty"`
+}
+
+// Gap is one difference the adoption audit found between what a
+// repository's docs say and what it does, with the options for it and,
+// once decided, the user's choice and the value to record.
+type Gap struct {
+	ID          string   `json:"id" yaml:"id"`
+	Area        string   `json:"area" yaml:"area"`
+	Documented  string   `json:"documented" yaml:"documented"`
+	Actual      string   `json:"actual" yaml:"actual"`
+	Evidence    string   `json:"evidence" yaml:"evidence"`
+	Options     []string `json:"options" yaml:"options"`
+	Recommended string   `json:"recommended" yaml:"recommended"`
+	// Proposed is the audit's value for the recommended option, as the
+	// gaps file gave it; a decision never changes it.
+	Proposed string `json:"proposed,omitempty" yaml:"proposed,omitempty"`
+	// Choice is the decided option, "" while the gap is undecided.
+	Choice string `json:"choice,omitempty" yaml:"choice,omitempty"`
+	// Value is what the decision records for the gap: "" while undecided,
+	// for a skip, or when the decision gives nothing to record.
+	Value string `json:"value,omitempty" yaml:"value,omitempty"`
+	// Human marks a gap only the user decides: no accept-recommended
+	// takes it.
+	Human bool      `json:"human,omitempty" yaml:"human,omitempty"`
+	At    time.Time `json:"at,omitzero" yaml:"at,omitempty"`
 }
 
 // Live reports whether the project was adopted from an already-live
@@ -257,19 +295,31 @@ func (r *Record) Validate() error {
 }
 
 // checkAdoption checks the mode: a live project records the commit and
-// time of its adoption, and only a live project has an adoption.
+// time of its adoption, and a project that is not live may hold an
+// adoption under way, with gaps but no commit or time yet. Its gaps must
+// be well formed, and a live project's all decided.
 func (r *Record) checkAdoption() error {
+	a := r.Adoption
 	switch r.Mode {
 	case "":
-		if r.Adoption != nil {
-			return errors.New("a project that is not live records no adoption")
+		if a != nil && (a.Commit != "" || !a.At.IsZero()) {
+			return errors.New("a project that is not live records no adoption commit or time")
 		}
 	case ModeLive:
-		if a := r.Adoption; a == nil || a.Commit == "" || a.At.IsZero() {
+		if a == nil || a.Commit == "" || a.At.IsZero() {
 			return errors.New("a live project records the commit and time of its adoption")
 		}
 	default:
 		return fmt.Errorf("project mode %q: want %q or none", r.Mode, ModeLive)
+	}
+	if a == nil {
+		return nil
+	}
+	if err := checkGaps(a.Gaps, true); err != nil {
+		return err
+	}
+	if open := UndecidedGaps(*r); r.Live() && len(open) > 0 {
+		return fmt.Errorf("a live project has no undecided adoption gap, but %s is undecided", open[0].ID)
 	}
 	return nil
 }

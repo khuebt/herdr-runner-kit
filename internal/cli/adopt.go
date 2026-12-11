@@ -1,10 +1,14 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -12,22 +16,314 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/khuebt/herdr-runner-kit/internal/project"
+	"github.com/khuebt/herdr-runner-kit/internal/runner"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
+	"github.com/khuebt/herdr-runner-kit/internal/task"
 )
 
 func newProjectAdoptCommand() *cobra.Command {
+	var o adoptRun
 	cmd := &cobra.Command{
-		Use:   "adopt",
+		Use:   "adopt [<path> --team solo|small|large [--name NAME]]",
 		Short: "Take over a running repository that already has its own way of working, as a live project",
 		Long: "A live project is a repository that already runs in production. It has no spec or " +
 			"pack to approve: its own docs stand in for them, so its gates pass, and discovery " +
-			"stages, change requests, gate outcomes, milestones and graduation do not apply. Survey " +
-			"the repository with facts, register it, record its process standard, then make it " +
-			"live with finish.",
-		Args: cobra.NoArgs,
+			"stages, change requests, gate outcomes, milestones and graduation do not apply.\n\n" +
+			"adopt <path> registers the git repository at path, as project register does, unless it " +
+			"is registered already, and spawns the adopt-audit runner in its main checkout. The " +
+			"runner reads the facts survey and the repository's docs, runs the repository's own " +
+			"checks through hrk heavy when that is safe, commits nothing, and writes audit.md and " +
+			"gaps.yaml in its out folder. Import the gaps and record the user's decisions with " +
+			"decide, record the process standard, then make the project live with finish. A path " +
+			"named like a subcommand (facts, decide, finish) is given as ./<name>.",
+		Example: `  hrk project adopt ~/code/shop --team small
+  hrk project adopt decide shop --import-gaps <out folder>/gaps.yaml
+  printf 'A1 keep "PR into main, deploy with deploy.sh"\n' | hrk project adopt decide shop --stdin
+  hrk project adopt decide shop --accept-recommended`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return cmd.Help()
+			}
+			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+				return err
+			}
+			r, err := openRunner()
+			if err != nil {
+				return err
+			}
+			o.Path = args[0]
+			o.Warn = func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), line) }
+			return adoptRepository(cmd, r, o)
+		},
 	}
-	cmd.AddCommand(newProjectAdoptFactsCommand(), newProjectAdoptFinishCommand())
+	f := cmd.Flags()
+	f.StringVar(&o.Team, "team", "", project.TeamHelp+"; needed unless the registered project records one")
+	f.StringVar(&o.Name, "name", "", "project name of a repository not registered yet (default: the committed record's name, else the folder name)")
+	f.StringVar(&o.Agent, "agent", "", "agent spec harness[:model[:effort]] of the audit runner, overriding its kind's default")
+	f.StringVar(&o.Language, "language", "", "language of the audit runner's report summaries and questions")
+	cmd.AddCommand(newProjectAdoptFactsCommand(), newProjectAdoptDecideCommand(), newProjectAdoptFinishCommand())
 	return cmd
+}
+
+// adoptRun is the input of adopt <path>.
+type adoptRun struct {
+	Path, Name, Team, Agent, Language string
+	Warn                              func(string)
+}
+
+// adoptRepository registers the repository at o.Path unless a project
+// holds it already, then spawns its adoption audit runner. A registered
+// project keeps its name; a team given replaces its team size, and one is
+// needed while it records none. A live or graduated project, a running
+// audit, a bad agent and a separate repository inside a project's folder
+// are refused before anything is registered or changed.
+func adoptRepository(cmd *cobra.Command, r *runner.Runner, o adoptRun) error {
+	ctx, out := cmd.Context(), cmd.OutOrStdout()
+	if o.Team != "" {
+		if err := project.CheckTeam(o.Team); err != nil {
+			return err
+		}
+	}
+	stage, err := project.LoadStage(project.AdoptAuditStage)
+	if err != nil {
+		return err
+	}
+	if _, err := stageHarness(r, stage, o.Agent); err != nil {
+		return err
+	}
+	dir, err := state.CanonicalPath(o.Path)
+	if err != nil {
+		return err
+	}
+	p, registered, err := r.Store.ProjectFor(dir)
+	if err != nil {
+		return err
+	}
+	if registered {
+		if err := adoptRegistered(ctx, r.Store, p, dir, o, out); err != nil {
+			return err
+		}
+	} else {
+		if o.Team == "" {
+			return fmt.Errorf("give the team size with --team: %s", project.TeamHelp)
+		}
+		var rec project.Record
+		if p, rec, err = project.Register(ctx, r.Store, dir, o.Name, "", o.Team); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "registered %s at %s (%s, %s track); its runners report to %s\n",
+			p.Name, p.Path, rec.Type, rec.Track, task.ProjectOwner(p.Name))
+		if err := hintAttach(cmd, r.Store, p.Name); err != nil {
+			return err
+		}
+	}
+	t, err := runStage(ctx, r, stageRun{
+		Project: p.Name, Stage: project.AdoptAuditStage, Cwd: p.Path,
+		Agent: o.Agent, Language: o.Language, Warn: o.Warn,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, spawnLine(t))
+	_, err = fmt.Fprintf(out, "next: when %s reports done, read its audit.md, then import its gaps: %s\n",
+		t.ID, project.ImportGapsCommand(p.Name, filepath.Join(r.OutDir(t.ID), project.GapsFile)))
+	return err
+}
+
+// adoptRegistered checks registered project p, which holds dir, before
+// its audit: dir is in p's own repository, p is set up, not live or
+// graduated and has no audit running, the name given is its own, and its
+// team size is recorded, from o.Team when given, which it records last.
+func adoptRegistered(ctx context.Context, s *state.Store, p state.Project, dir string, o adoptRun, out io.Writer) error {
+	if p.Reserved {
+		return fmt.Errorf("project %s is still being set up", p.Name)
+	}
+	if dir != p.Path {
+		top, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+		if err != nil {
+			return fmt.Errorf("%s is not a git repository", dir)
+		}
+		if canon, err := state.CanonicalPath(strings.TrimSpace(string(top))); err != nil || canon != p.Path {
+			return fmt.Errorf("%s is a git repository of its own inside project %s (%s); the kit registers no repository inside another project's folder", dir, p.Name, p.Path)
+		}
+	}
+	if o.Name != "" && o.Name != p.Name {
+		return fmt.Errorf("%s is registered as %s already; drop --name, or forget it first: hrk project forget %s", p.Path, p.Name, p.Name)
+	}
+	rec, err := project.Load(s, p.Name)
+	if err != nil {
+		return err
+	}
+	if err := project.RefuseAdoptionDone(rec); err != nil {
+		return err
+	}
+	if err := project.CheckNoAudit(s, p.Name); err != nil {
+		return err
+	}
+	switch {
+	case o.Team != "" && o.Team != rec.Team:
+		if _, err := project.SetTeam(s, p.Name, o.Team); err != nil {
+			return err
+		}
+	case o.Team == "" && rec.Team == "":
+		return fmt.Errorf("%s records no team size; give it with --team: %s", p.Name, project.TeamHelp)
+	}
+	_, err = fmt.Fprintf(out, "%s is registered already at %s\n", p.Name, p.Path)
+	return err
+}
+
+func newProjectAdoptDecideCommand() *cobra.Command {
+	var stdin, accept bool
+	var gapsFile string
+	cmd := &cobra.Command{
+		Use:   "decide [name] (--import-gaps FILE | --stdin | --accept-recommended)",
+		Short: "Import the adoption audit's gaps, and record the user's decision on each",
+		Long: "--import-gaps reads the gaps.yaml the adopt-audit runner wrote and records its gaps " +
+			"in the project record, replacing the ones imported before; a decision recorded for a " +
+			"gap the new file holds unchanged is kept. A file in an adopt-audit runner's out folder, or " +
+			"one its report names, counts as that runner's latest report; status and finish ask for " +
+			"a new import after a later report or a newer audit. It takes no other flag, so the gaps " +
+			"are read before they are decided.\n\n" +
+			"--stdin reads one decision per line: `A1 keep|move|skip \"<value>\"`. The value is what " +
+			"to record for the gap; it goes through the checks of process set, so one that looks " +
+			"like a secret is refused, and one for a gap whose area is a process key must suit that " +
+			"key. Without a value, choosing the recommended option records the audit's proposed value, " +
+			"another option none, and an empty value records nothing for the gap; skip takes no value. --accept-recommended records the recommended " +
+			"option and the audit's value for every undecided gap that is not for the user, after " +
+			"the --stdin lines; it is refused while a gap for the user is undecided. Nothing is " +
+			"recorded when a line is refused. The decisions are committed with adopt finish, which " +
+			"refuses while a gap is undecided.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+				return err
+			}
+			if gapsFile != "" && (stdin || accept) {
+				return errors.New("--import-gaps goes alone: import the gaps, read them, then decide them")
+			}
+			if gapsFile == "" && !stdin && !accept {
+				return errors.New("give --import-gaps FILE, --stdin or --accept-recommended")
+			}
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			store, p, err := openProject(name)
+			if err != nil {
+				return err
+			}
+			if gapsFile != "" {
+				return importGaps(cmd, store, p.Name, gapsFile)
+			}
+			var decisions []project.GapDecision
+			if stdin {
+				text, err := promptText(cmd, nil, true)
+				if err != nil {
+					return err
+				}
+				if decisions, err = project.ParseGapDecisions(text); err != nil {
+					return err
+				}
+			}
+			d, err := project.DecideGaps(store, p.Name, decisions, accept, time.Now())
+			if err != nil {
+				return err
+			}
+			return printDecidedGaps(cmd.OutOrStdout(), p.Name, d)
+		},
+	}
+	cmd.Flags().StringVar(&gapsFile, "import-gaps", "", "gaps.yaml written by the adopt-audit runner")
+	cmd.Flags().BoolVar(&stdin, "stdin", false, "read decisions from stdin, one per line: A1 keep|move|skip \"<value>\"")
+	cmd.Flags().BoolVar(&accept, "accept-recommended", false, "record the recommended option of every undecided gap that is not for the user")
+	return cmd
+}
+
+// maxGapsFile bounds the gaps file adopt decide reads.
+const maxGapsFile = 256 << 10
+
+// importGaps records the gaps of file in project name's record and lists
+// them with the next step.
+func importGaps(cmd *cobra.Command, s *state.Store, name, file string) error {
+	f, err := os.Open(file)
+	if err != nil {
+		return fmt.Errorf("read the gaps file: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxGapsFile+1))
+	if err != nil {
+		return fmt.Errorf("read the gaps file: %w", err)
+	}
+	if len(data) > maxGapsFile {
+		return fmt.Errorf("the gaps file is over %d KiB", maxGapsFile>>10)
+	}
+	var from project.AuditSource
+	t, err := project.AuditTaskFor(s, name, file)
+	if err != nil {
+		return err
+	}
+	if t != nil {
+		from = project.AuditSource{Task: t.ID, Report: t.FinishedAt}
+	}
+	done, err := project.ImportGaps(s, name, data, from, time.Now())
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "imported %d adoption gap(s) into %s", len(done.Gaps), name)
+	if t != nil {
+		fmt.Fprintf(out, " from the audit %s", t.ID)
+	}
+	if done.Kept > 0 {
+		fmt.Fprintf(out, "; kept %d decision(s) of unchanged gaps", done.Kept)
+	}
+	fmt.Fprintln(out)
+	for _, g := range done.Gaps {
+		fmt.Fprintln(out, "  "+gapLine(g))
+	}
+	rec, err := project.Load(s, name)
+	if err != nil {
+		return err
+	}
+	next := project.GapsNext(rec)
+	if next == "" {
+		next = "hrk project status " + name
+	}
+	_, err = fmt.Fprintf(out, "next: %s\n", next)
+	return err
+}
+
+// gapLine is one gap as adopt decide lists it.
+func gapLine(g project.Gap) string {
+	line := fmt.Sprintf("%s %s: %s, recommended %s", g.ID, g.Area, strings.Join(g.Options, "|"), g.Recommended)
+	if g.Human {
+		line += ", for the user"
+	}
+	if g.Choice != "" {
+		line += ", decided " + g.Choice
+	}
+	return line
+}
+
+func printDecidedGaps(out io.Writer, name string, d project.DecidedGaps) error {
+	if len(d.Decided)+len(d.Accepted) == 0 {
+		fmt.Fprintln(out, "nothing to decide: every gap is decided already")
+	}
+	for _, g := range d.Decided {
+		fmt.Fprintf(out, "decided %s %s\n", g.ID, g.Choice)
+	}
+	for _, g := range d.Accepted {
+		fmt.Fprintf(out, "accepted %s %s (recommended)\n", g.ID, g.Choice)
+	}
+	if len(d.Undecided) > 0 {
+		ids := make([]string, 0, len(d.Undecided))
+		for _, g := range d.Undecided {
+			ids = append(ids, g.ID)
+		}
+		fmt.Fprintf(out, "undecided: %s\n", strings.Join(ids, ", "))
+	}
+	_, err := fmt.Fprintf(out, "next: hrk project status %s\n", name)
+	return err
 }
 
 func newProjectAdoptFactsCommand() *cobra.Command {
@@ -128,8 +424,10 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 			"and the time, then commits the kit's rendered records (handbook/product/project.md and " +
 			"the files beside it) alone. It refuses while the process standard misses a required " +
 			"item, counting the files a new project's scaffold milestone would write as missing; " +
+			"while the latest adopt-audit runner is done but its gaps are not imported, or an " +
+			"imported gap is undecided (see adopt decide); " +
 			"while a milestone is in progress or a runner of a discovery stage, a change request or " +
-			"graduation has not ended; while the project's folder is gone or is not a git " +
+			"graduation or an adoption audit has not ended; while the project's folder is gone or is not a git " +
 			"repository; and while the main checkout is busy, on a detached HEAD, or on the base " +
 			"branch (branch.base in the process standard, else origin's HEAD, else a local main or " +
 			"master), which takes merged work only. It also refuses while it cannot tell the base " +

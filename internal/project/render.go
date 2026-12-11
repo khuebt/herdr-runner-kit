@@ -103,6 +103,7 @@ func renderSnapshot(rec Record) ([]byte, error) {
 	if g := rec.Graduated; g != nil {
 		fmt.Fprintf(&b, "- Graduated: %s %s\n", day(g.At), g.Tag)
 	}
+	writeGaps(&b, rec.Adoption)
 	writeChanges(&b, rec.Changes)
 	writeDependencies(&b, rec.Dependencies)
 	fmt.Fprintf(&b, "\nSee [roadmap](roadmap.md), [decisions](decisions.md) and [backlog](backlog.md).\n")
@@ -140,6 +141,24 @@ func renderBacklog(rec Record) []byte {
 }
 
 // writeChanges lists the change requests and their files.
+// writeGaps lists the gaps of the adoption audit with their decisions.
+func writeGaps(b *bytes.Buffer, a *Adoption) {
+	if a == nil || len(a.Gaps) == 0 {
+		return
+	}
+	b.WriteString("\n## Adoption gaps\n\n")
+	for _, g := range a.Gaps {
+		fmt.Fprintf(b, "- %s %s: %s", g.ID, oneLine(g.Area), orDash(g.Choice))
+		if g.Choice == "" {
+			b.WriteString(" (undecided)")
+		}
+		if g.Value != "" && g.Choice != "" {
+			fmt.Fprintf(b, ", %s", oneLine(g.Value))
+		}
+		b.WriteString("\n")
+	}
+}
+
 func writeChanges(b *bytes.Buffer, changes []Change) {
 	if len(changes) == 0 {
 		return
