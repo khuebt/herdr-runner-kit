@@ -229,6 +229,7 @@ func TestStartRequestRefusals(t *testing.T) {
 	draftRequest(t, s, p, "GCD-5", draftedCard("GCD-5", "src/a.ts")+"\napi_key=sk-live-0123456789abcdefghijklmnop\n", "class -> small", "route -> fix")
 	draftRequest(t, s, p, "GCD-6", draftedCard("GCD-6", "src/a.ts"))
 	draftRequest(t, s, p, "GCD-7", draftedCard("GCD-7", "src/a.ts"), "class -> small", "route -> fix", "title -> Seven")
+	draftRequest(t, s, p, "GCD-16", draftedCard("GCD-16", "src/a.ts"), "class -> large", "route -> fix")
 	run(t, dir, "branch", "feat/GCD-7-seven")
 	if _, err := SetRequest(s, "demo-app", RequestMove{Key: "GCD-2", Status: RequestBacklog, By: "Lan"}); err != nil {
 		t.Fatal(err)
@@ -238,7 +239,8 @@ func TestStartRequestRefusals(t *testing.T) {
 		mutate func(*RequestStartOptions)
 		want   string
 	}{
-		{"GCD-1", nil, "GCD-1 is large (route initiative:ai-agent): its work goes to an initiative with a delta pack, not to one runner: hrk project initiative pack GCD-1 --project demo-app"},
+		{"GCD-1", nil, "GCD-1 goes to a delta pack, not to one runner, since it is large on route initiative:ai-agent: hrk project request set GCD-1 ready --project demo-app, then hrk project initiative pack GCD-1 --project demo-app"},
+		{"GCD-16", nil, "GCD-16 goes to a delta pack, not to one runner, since it is large on route fix: hrk project request set GCD-16 ready --route initiative:<slug> --project demo-app, then hrk project initiative pack GCD-16 --project demo-app"},
 		{"GCD-2", nil, "GCD-2 is backlog; make it ready first: hrk project request set GCD-2 ready"},
 		{"GCD-3", nil, "has not drafted the card yet"},
 		{"GCD-4", nil, "reported no draft card GCD-4.md"},
@@ -623,5 +625,29 @@ func TestRequestWorkDoneReportsAFailedMove(t *testing.T) {
 	// A task of no request on a project with no record is no error.
 	if note, err := RequestWorkDone(s, &task.Task{ID: "t9", Project: "other-app", Ticket: "GCD-1"}); note != "" || err != nil {
 		t.Errorf("no record: %q %v", note, err)
+	}
+}
+
+func TestInitiativeNext(t *testing.T) {
+	rec := &Record{Initiatives: []Initiative{{Slug: "ai-agent", Epic: "GCD-19"}}}
+	for _, c := range []struct {
+		q            Request
+		class, route string
+		want         string
+	}{
+		{Request{Key: "GCD-1", Status: RequestIntake}, "large", "initiative:ai-agent", "hrk project request set GCD-1 ready --project demo-app, then hrk project initiative pack GCD-1 --project demo-app"},
+		{Request{Key: "GCD-1", Status: RequestIntake}, "large", "code+review", "hrk project request set GCD-1 ready --route initiative:<slug> --project demo-app, then hrk project initiative pack GCD-1 --project demo-app"},
+		{Request{Key: "GCD-1", Status: RequestReady}, "large", "initiative:ai-agent", "hrk project initiative pack GCD-1 --project demo-app"},
+		{Request{Key: "GCD-1", Status: RequestInProgress}, "small", "initiative:ai-agent", "hrk project initiative pack GCD-1 --project demo-app"},
+		// A scope change goes to the next pack of its initiative's epic.
+		{Request{Key: "GCD-30", Status: RequestIntake, Initiative: "ai-agent"}, ClassScope, "initiative:ai-agent", "hrk project initiative pack GCD-19 --project demo-app --stdin"},
+		{Request{Key: "GCD-31", Status: RequestReady, Initiative: "inbox"}, ClassScope, "initiative:inbox", "hrk project initiative pack <epic KEY> --project demo-app --stdin"},
+	} {
+		if got := initiativeNext(rec, c.q, c.class, c.route, "demo-app"); got != c.want {
+			t.Errorf("%s %s %s %s: %s\nwant %s", c.q.Key, c.q.Status, c.class, c.route, got, c.want)
+		}
+	}
+	if got := initiativeWhy(Request{Initiative: "ai-agent"}, ClassScope, "initiative:ai-agent"); got != "it changes the approved scope of initiative ai-agent" {
+		t.Errorf("scope why = %q", got)
 	}
 }

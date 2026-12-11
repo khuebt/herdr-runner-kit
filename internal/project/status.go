@@ -529,8 +529,9 @@ func (r Report) liveNext() string {
 	i := slices.IndexFunc(r.Initiatives, func(g InitiativeGate) bool { return g.Waiting() })
 	switch q := r.Drafted; {
 	case q != nil && largeRequest(firstOf(r.DraftReport.Class, q.Class), firstOf(r.DraftReport.Route, q.Route)):
-		return fmt.Sprintf("the draft card of request %s is in the out folder of %s (hrk show %s) and it is large, so its work goes to an initiative: ask the user its open questions in one round, then: hrk project initiative pack %s --project %s, or record hrk project request set %s backlog|rejected --project %s",
-			q.Key, r.DraftTask, r.DraftTask, q.Key, r.Name, q.Key, r.Name)
+		class, route := firstOf(r.DraftReport.Class, q.Class), firstOf(r.DraftReport.Route, q.Route)
+		return fmt.Sprintf("the draft card of request %s is in the out folder of %s (hrk show %s) and %s, so its work goes to a delta pack: ask the user its open questions in one round, then: %s, or record hrk project request set %s backlog|rejected --project %s",
+			q.Key, r.DraftTask, r.DraftTask, initiativeWhy(*q, class, route), initiativeNext(r.Record, *q, class, route, r.Name), q.Key, r.Name)
 	case q != nil:
 		return fmt.Sprintf("the draft card of request %s is in the out folder of %s (hrk show %s): ask the user its open questions in one round, then start its work with the answers: hrk project request start %s --project %s --stdin, or record hrk project request set %s backlog|rejected --project %s",
 			q.Key, r.DraftTask, r.DraftTask, q.Key, r.Name, q.Key, r.Name)
@@ -751,6 +752,40 @@ func Origin(ctx context.Context, dir string) string {
 // initiative rather than to one runner.
 func largeRequest(class, route string) bool {
 	return class == "large" || strings.HasPrefix(route, routeInitiative)
+}
+
+// initiativeWhy says why request q, of class on route, goes to an
+// initiative: it is large, or it changes the scope of one.
+func initiativeWhy(q Request, class, route string) string {
+	if class == ClassScope {
+		return "it changes the approved scope of initiative " + orDash(q.Initiative)
+	}
+	return fmt.Sprintf("it is %s on route %s", orDash(class), orDash(route))
+}
+
+// initiativeNext names the commands that take request q of project name,
+// of class on route, to a delta pack. A scope change goes to the next pack
+// of the initiative it changes, which initiative pack names by that
+// initiative's epic. Other work gets its own initiative: initiative pack
+// takes a request ready or in progress on route initiative:<slug>, so an
+// intake request is made ready on that route first.
+func initiativeNext(rec *Record, q Request, class, route, name string) string {
+	if class == ClassScope {
+		epic := "<epic KEY>"
+		if in, err := findInitiative(rec, q.Initiative); err == nil {
+			epic = in.Epic
+		}
+		return fmt.Sprintf("hrk project initiative pack %s --project %s --stdin", epic, name)
+	}
+	pack := fmt.Sprintf("hrk project initiative pack %s --project %s", q.Key, name)
+	if q.Status != RequestIntake && q.Status != RequestBacklog && q.Status != RequestRejected {
+		return pack
+	}
+	set := fmt.Sprintf("hrk project request set %s ready --project %s", q.Key, name)
+	if !strings.HasPrefix(route, routeInitiative) {
+		set = fmt.Sprintf("hrk project request set %s ready --route %s<slug> --project %s", q.Key, routeInitiative, name)
+	}
+	return set + ", then " + pack
 }
 
 // stalledRequest returns the first request in progress whose work runner,

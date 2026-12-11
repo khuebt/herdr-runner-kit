@@ -134,8 +134,8 @@ func StartRequest(ctx context.Context, s *state.Store, p state.Project, o Reques
 	}
 	nq := &st.Request
 	if largeRequest(nq.Class, nq.Route) {
-		return RequestStart{}, fmt.Errorf("%s is large (route %s): its work goes to an initiative with a delta pack, not to one runner: hrk project initiative pack %s --project %s",
-			q.Key, orDash(nq.Route), q.Key, p.Name)
+		return RequestStart{}, fmt.Errorf("%s goes to a delta pack, not to one runner, since %s: %s",
+			q.Key, initiativeWhy(*q, nq.Class, nq.Route), initiativeNext(&rec, *q, nq.Class, nq.Route, p.Name))
 	}
 	if err := checkReady(*nq); err != nil {
 		return RequestStart{}, fmt.Errorf("%w; or record them first: hrk project request set %s ready --class <class> --route <route> --project %s", err, q.Key, p.Name)

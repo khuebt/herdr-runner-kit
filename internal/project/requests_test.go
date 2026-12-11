@@ -736,7 +736,7 @@ func TestStatusNextFollowsTheRequestThroughItsWork(t *testing.T) {
 		{ID: "t5", Project: "demo-app", Ticket: "GCD-3", Status: task.Done},
 	}
 	for _, want := range []string{
-		"the draft card of request GCD-1 is in the out folder of t1 (hrk show t1) and it is large, so its work goes to an initiative: ask the user its open questions in one round, then: hrk project initiative pack GCD-1 --project demo-app, or record hrk project request set GCD-1 backlog|rejected --project demo-app",
+		"the draft card of request GCD-1 is in the out folder of t1 (hrk show t1) and it is large on route initiative:ai-agent, so its work goes to a delta pack: ask the user its open questions in one round, then: hrk project request set GCD-1 ready --project demo-app, then hrk project initiative pack GCD-1 --project demo-app, or record hrk project request set GCD-1 backlog|rejected --project demo-app",
 		"the runner t3 of request GCD-2 ended failed (hrk show t3): start it again on a new branch: hrk project request start GCD-2 --project demo-app --branch <branch>, or record hrk project request set GCD-2 backlog|rejected --project demo-app",
 		"request GCD-3 is in review on branch feat/GCD-3-b: merge it through your pull request; cleanup then marks it merged (hrk cleanup), or record it: hrk project request set GCD-3 merged --project demo-app. If the pull request was closed or the review rejected the work, start it again on a new branch: hrk project request start GCD-3 --project demo-app --branch <branch>, or record hrk project request set GCD-3 backlog|rejected --project demo-app",
 		"no request waits; take the next one by its ticket key: hrk project request <KEY> --project demo-app --stdin",
@@ -763,7 +763,7 @@ func TestStatusNextFollowsTheRequestThroughItsWork(t *testing.T) {
 	}
 	rec.Requests[1].Status = RequestMerged
 	rec.Requests[0] = Request{Key: "GCD-1", Status: RequestReady, Class: "large", Route: "initiative:ai-agent", Tasks: []string{"t1"}}
-	if next := Status(&rec, reg, tasks, requestAt).Next(); next != "request GCD-1 is ready (large, initiative:ai-agent), so its work goes to an initiative: hrk project initiative pack GCD-1 --project demo-app" {
+	if next := Status(&rec, reg, tasks, requestAt).Next(); next != "request GCD-1 is ready for initiative ai-agent: start its delta pack: hrk project initiative pack GCD-1 --project demo-app" {
 		t.Errorf("next with a large ready request: %s", next)
 	}
 }

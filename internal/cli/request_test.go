@@ -362,10 +362,17 @@ func TestProjectRequestStart(t *testing.T) {
 	// A large request goes to an initiative.
 	draftedRequest(t, r, "GCD-27", nil, "class -> large", "route -> initiative:ai-agent")
 	_, err = runCLI("project", "request", "start", "GCD-27", "--project", "demo-app")
-	if err == nil || !strings.Contains(err.Error(), "hrk project initiative pack GCD-27 --project demo-app") {
+	if err == nil || !strings.Contains(err.Error(), "hrk project request set GCD-27 ready --project demo-app, then hrk project initiative pack GCD-27 --project demo-app") {
 		t.Errorf("large: %v", err)
 	}
 	if st := gitIn(t, dir, "status", "--porcelain", "--ignored=no"); st != "" {
 		t.Errorf("start changed the main checkout:\n%s", st)
+	}
+	// The commands the refusal names take it to its delta pack.
+	if _, err := runCLI("project", "request", "set", "GCD-27", "ready", "--project", "demo-app", "--by", "Lan"); err != nil {
+		t.Fatal(err)
+	}
+	if err := packInitiative(t.Context(), &out, r, o, project.InitiativePackOptions{Key: "GCD-27"}); err != nil {
+		t.Errorf("initiative pack after the refusal: %v", err)
 	}
 }
