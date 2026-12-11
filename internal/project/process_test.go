@@ -338,6 +338,19 @@ func TestSetProcessRecordsAndCommitsOnlyItsFile(t *testing.T) {
 	if got := run(t, dir, "diff", "--cached", "--name-only"); got != "notes.txt" {
 		t.Errorf("other staged changes = %q", got)
 	}
+	// Keys that do not fit the subject are counted there and listed in
+	// the body, never cut short.
+	many := map[string]string{}
+	for _, k := range []string{"branch.model", "branch.protection", "ci.checks", "commit.format", "hooks", "jira.board", "migration.approval", "pr.title", "release.process", "review.process"} {
+		many[k] = "x"
+	}
+	many["commit.format"] = "type(scope): subject"
+	if _, err := SetProcess(context.Background(), s, p.Name, many); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, dir, "log", "-1", "--format=%B"); got != "docs(process): record 10 process values\n\nbranch.model, branch.protection, ci.checks, commit.format, hooks, jira.board, migration.approval, pr.title, release.process, review.process" {
+		t.Errorf("message = %q", got)
+	}
 	values, err := CommittedProcess(context.Background(), dir)
 	if err != nil || values["repo.host"] != "github" || values["dod"] != "tests | docs" {
 		t.Fatalf("committed values = %v %v", values, err)

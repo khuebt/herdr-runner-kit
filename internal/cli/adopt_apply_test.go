@@ -183,9 +183,17 @@ func TestProjectAdoptStale(t *testing.T) {
 	change := gitIn(t, dir, "rev-parse", "--short", "HEAD")
 	out, err = runCLI("project", "adopt", "stale", "demo-app")
 	if err == nil || err.Error() != "1 section(s) of "+project.AsBuiltPath+" are stale" ||
-		!strings.Contains(out, "stale ## Orders: src/orders.ts changed in "+change+"\n") || !strings.Contains(out, "next: update the stale sections") {
+		!strings.Contains(out, "stale ## Orders: src/orders.ts changed in "+change+"\n") ||
+		!strings.Contains(out, "next: the changes came from pull requests merged already, so take a request to refresh the description") {
 		t.Fatalf("stale after a change: %q %v", out, err)
 	}
+	// A change on a branch still open goes into its own pull request.
+	gitIn(t, dir, "switch", "-q", "-c", "feat/cash")
+	commitFiles(t, dir, map[string]string{"src/orders.ts": "pay(cash)\n"})
+	if out, err := runCLI("project", "adopt", "stale", "demo-app"); err == nil || !strings.Contains(out, "next: update the stale sections and their evidence in the pull request that changed them") {
+		t.Fatalf("stale on an open branch: %q %v", out, err)
+	}
+	gitIn(t, dir, "switch", "-q", "main")
 
 	// Missing evidence and a built-on that is no commit are reported, and
 	// neither makes the description stale.

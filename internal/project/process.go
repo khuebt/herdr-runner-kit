@@ -918,10 +918,13 @@ func setProcess(ctx context.Context, s *state.Store, name string, values map[str
 		slices.Sort(keys)
 		// The standard being written counts: a key recorded here is the
 		// one this commit carries. The subject stays within 100
-		// characters, key included.
-		msg := "docs(process): record " + strings.Join(keys, ", ")
-		overhead := len([]rune(kitMessage(ctx, p.Path, guard, current, msg))) - len([]rune(msg))
-		msg = kitMessage(ctx, p.Path, guard, current, clip(msg, 100-overhead))
+		// characters, ticket included; when the keys do not fit, it
+		// counts them and the body lists them, never cut short.
+		msg := kitMessage(ctx, p.Path, guard, current, "docs(process): record "+strings.Join(keys, ", "))
+		if len([]rune(msg)) > 100 {
+			msg = kitMessage(ctx, p.Path, guard, current, fmt.Sprintf("docs(process): record %d process values", len(keys))) +
+				"\n\n" + strings.Join(keys, ", ")
+		}
 		if set.Commit, err = commitPaths(ctx, p.Path, msg, []string{ProcessPath}); err != nil {
 			return ProcessSet{}, err
 		}

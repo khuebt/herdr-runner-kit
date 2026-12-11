@@ -666,6 +666,9 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 			for _, line := range st.Lines() {
 				fmt.Fprintf(out, "stale %s\n", line)
 			}
+			for _, line := range st.SharedLines() {
+				fmt.Fprintf(out, "note: shared evidence %s\n", line)
+			}
 			for _, line := range st.MissingLines() {
 				fmt.Fprintf(out, "missing evidence %s\n", line)
 			}
@@ -681,7 +684,11 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 			if len(st.Stale) == 0 {
 				return nil
 			}
-			fmt.Fprintf(out, "next: update the stale sections and their evidence in the pull request that changed them, set built-on to the merge base with the base branch and commit the description last\n")
+			if st.Merged {
+				fmt.Fprintf(out, "next: the changes came from pull requests merged already, so take a request to refresh the description, with the stale sections above as its brief: hrk project request <KEY> --project %s --stdin\n", p.Name)
+			} else {
+				fmt.Fprintf(out, "next: update the stale sections and their evidence in the pull request that changed them, set built-on to the merge base with the base branch and commit the description last\n")
+			}
 			return fmt.Errorf("%d section(s) of %s are stale", len(st.Stale), project.AsBuiltPath)
 		},
 	}

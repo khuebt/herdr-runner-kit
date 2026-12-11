@@ -104,3 +104,54 @@ func TestGapWarnings(t *testing.T) {
 		t.Errorf("all keep:\n%s", got)
 	}
 }
+
+// A glob in the evidence is checked against the files it matches, and a
+// README several sections cite does not stale a section whose own
+// evidence did not change.
+func TestCheckAsBuiltGlobsAndSharedDocs(t *testing.T) {
+	dir := newRepo(t)
+	ctx := context.Background()
+	writeFile(t, dir, "drizzle/0003_users.sql", "create table users;\n")
+	writeFile(t, dir, "README.md", "# Demo\n")
+	writeFile(t, dir, "src/orders.ts", "pay()\n")
+	writeFile(t, dir, "src/users.ts", "list()\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-q", "-m", "code")
+	built := run(t, dir, "rev-parse", "HEAD")
+	writeFile(t, dir, AsBuiltPath, "---\nbuilt-on: "+built+"\n---\n# As built\n\n"+
+		"## Users\n- Stored in a table. Evidence: `drizzle/0003_*.sql`, `src/users.ts`, `README.md`\n"+
+		"## Orders\n- Paid by card. Evidence: `src/orders.ts`, `README.md`\n"+
+		"## Setup\n- See the readme. Evidence: `README.md`\n"+
+		"## Exports\n- CSV. Evidence: `src/export_*.ts`\n")
+	run(t, dir, "add", AsBuiltPath)
+	run(t, dir, "commit", "-q", "-m", "docs: as built")
+
+	st, err := CheckAsBuilt(ctx, dir)
+	if err != nil || len(st.Stale) != 0 || strings.Join(st.Current, ",") != "Users,Orders,Setup" ||
+		len(st.Missing) != 1 || st.Missing[0].Files[0] != "src/export_*.ts (the glob matches no file)" {
+		t.Fatalf("fresh: %+v %v", st, err)
+	}
+	writeFile(t, dir, "drizzle/0004_orders.sql", "create table orders;\n")
+	writeFile(t, dir, "README.md", "# Demo\n\nRun it.\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-q", "-m", "orders table and readme")
+	st, err = CheckAsBuilt(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The glob matches nothing new under its own pattern, so Users stays
+	// current on its own evidence; the README change marks Setup, which
+	// cites nothing narrower, and only notes Users and Orders.
+	if titles := strings.Join(st.StaleTitles(), ","); titles != "Setup" || len(st.Shared) != 2 || strings.Join(st.Current, ",") != "Users,Orders" {
+		t.Errorf("after a README change: stale %s, shared %+v, current %v", titles, st.Shared, st.Current)
+	}
+	writeFile(t, dir, "drizzle/0003_users.sql", "create table users (id int);\n")
+	run(t, dir, "commit", "-q", "-am", "users table")
+	st, err = CheckAsBuilt(ctx, dir)
+	if err != nil || !strings.Contains(strings.Join(st.Lines(), "\n"), "## Users: README.md changed in") || !strings.Contains(strings.Join(st.Lines(), "\n"), "drizzle/0003_*.sql changed in") {
+		t.Errorf("after a change the glob matches: %v %v", st.Lines(), err)
+	}
+	if !st.Merged {
+		t.Errorf("changes on the base are merged already: %+v", st)
+	}
+}
