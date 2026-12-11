@@ -276,22 +276,24 @@ func ApplyAdoption(ctx context.Context, s *state.Store, name string, dryRun, all
 	if stale != nil {
 		return a, stale
 	}
+	// The decision names the base apply read, also when it records no value.
+	text := fmt.Sprintf("%s%s: no new process value", stepApply, baseMark(a.Fresh))
 	if len(a.Values) > 0 {
 		set, err := setProcess(ctx, s, name, a.Values, true)
 		if err != nil {
 			return a, err
 		}
 		a.ProcessCommit = set.Commit
-		text := fmt.Sprintf("%s%s: recorded %s in %s", stepApply, baseMark(a.Fresh), strings.Join(a.Keys(), ", "), ProcessPath)
+		text = fmt.Sprintf("%s%s: recorded %s in %s", stepApply, baseMark(a.Fresh), strings.Join(a.Keys(), ", "), ProcessPath)
 		if len(a.Replaced) > 0 {
 			text += fmt.Sprintf(", replacing the committed value of %s", strings.Join(slices.Sorted(maps.Keys(a.Replaced)), ", "))
 		}
-		if _, err := Update(s, name, func(r *Record) error {
-			r.Decisions = append(r.Decisions, Decision{At: stamp(time.Now()), Text: clip(text, maxNote)})
-			return nil
-		}); err != nil {
-			return a, err
-		}
+	}
+	if _, err := Update(s, name, func(r *Record) error {
+		r.Decisions = append(r.Decisions, Decision{At: stamp(time.Now()), Text: clip(text, maxNote)})
+		return nil
+	}); err != nil {
+		return a, err
 	}
 	if texts := targetBacklog(rec); len(texts) > 0 {
 		if _, err := Update(s, name, func(r *Record) error {

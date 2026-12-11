@@ -110,7 +110,7 @@ func commitAt(t *testing.T, dir, msg string, when time.Time) {
 }
 
 func adoptFinish(s *state.Store) (AdoptFinished, error) {
-	return AdoptFinish(context.Background(), s, "demo-app", adoptedAt, false)
+	return AdoptFinish(context.Background(), s, "demo-app", adoptedAt, AdoptFinishOptions{})
 }
 
 // recordJSON is the kit's record file of demo-app, to tell whether a

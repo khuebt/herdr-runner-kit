@@ -599,9 +599,9 @@ func runStage(ctx context.Context, r *runner.Runner, o stageRun) (*task.Task, er
 		title = p.Name + " " + change.ID + ": " + change.Title
 	}
 	t, err := spawnStage(ctx, r, o, p, stage, h, data, title)
-	if err == nil && stage.Name == project.AdoptAuditStage {
-		if nerr := project.NoteAdoptionAudit(r.Store, p.Name, data.Fresh, time.Now()); nerr != nil {
-			return t, fmt.Errorf("%s started, but the record does not name the base it audits: %w", t.ID, nerr)
+	if err == nil {
+		if nerr := project.NoteAdoptionStage(r.Store, p.Name, stage.Name, data.Fresh, time.Now()); nerr != nil {
+			return t, fmt.Errorf("%s started, but the record does not name the base it reads: %w", t.ID, nerr)
 		}
 	}
 	if change.ID == "" {

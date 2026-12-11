@@ -256,6 +256,11 @@ func RefuseAdoptionDone(r Record) error {
 // ImportedGaps is what ImportGaps recorded.
 type ImportedGaps struct {
 	Gaps []Gap
+	// Checks are the repository's own checks the file lists, which finish
+	// runs when the user lets it; CheckError says why the file's checks
+	// were not read, so none is kept.
+	Checks     []AuditCheck
+	CheckError error
 	// Kept counts the decisions kept from the gaps imported before, for
 	// gaps the new audit found unchanged.
 	Kept int
@@ -282,6 +287,7 @@ func ImportGaps(s *state.Store, name string, data []byte, from AuditSource, now 
 		return ImportedGaps{}, err
 	}
 	var done ImportedGaps
+	done.Checks, done.CheckError = ParseAuditChecks(data)
 	at := stamp(now)
 	_, err = Update(s, name, func(r *Record) error {
 		if err := RefuseAdoptionDone(*r); err != nil {
@@ -291,7 +297,7 @@ func ImportGaps(s *state.Store, name string, data []byte, from AuditSource, now 
 		if r.Adoption != nil {
 			a = *r.Adoption
 		}
-		done = ImportedGaps{Gaps: slices.Clone(gaps)}
+		done.Gaps, done.Kept = slices.Clone(gaps), 0
 		for i, g := range done.Gaps {
 			j := slices.IndexFunc(a.Gaps, func(old Gap) bool { return sameGap(old, g) })
 			if j >= 0 && a.Gaps[j].Choice != "" {
@@ -299,7 +305,7 @@ func ImportGaps(s *state.Store, name string, data []byte, from AuditSource, now 
 				done.Kept++
 			}
 		}
-		a.Gaps, a.Imported, a.AuditTask, a.AuditReport = done.Gaps, at, from.Task, from.Report
+		a.Gaps, a.Imported, a.AuditTask, a.AuditReport, a.Checks = done.Gaps, at, from.Task, from.Report, done.Checks
 		r.Adoption = &a
 		human := 0
 		for _, g := range gaps {

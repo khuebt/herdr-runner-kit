@@ -224,6 +224,11 @@ type Adoption struct {
 	AuditTask   string    `json:"auditTask,omitempty" yaml:"-"`
 	AuditReport time.Time `json:"auditReport,omitzero" yaml:"-"`
 	Gaps        []Gap     `json:"gaps,omitempty" yaml:"gaps,omitempty"`
+	// Checks are the repository's own quick checks the audit listed,
+	// kept at import so finish runs what the user saw, never what the
+	// out folder holds later. Commands of this machine's checkout, they
+	// live only in kit state.
+	Checks []AuditCheck `json:"checks,omitempty" yaml:"-"`
 }
 
 // Gap is one difference the adoption audit found between what a

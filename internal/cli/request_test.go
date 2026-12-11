@@ -50,7 +50,7 @@ func liveRunner(t *testing.T) (*runner.Runner, string) {
 	}
 	commitFiles(t, dir, files)
 	gitIn(t, dir, "switch", "-q", "-c", "chore/adopt")
-	if _, err := project.AdoptFinish(t.Context(), r.Store, "demo-app", time.Now(), false); err != nil {
+	if _, err := project.AdoptFinish(t.Context(), r.Store, "demo-app", time.Now(), project.AdoptFinishOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	return r, dir

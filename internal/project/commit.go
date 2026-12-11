@@ -312,6 +312,13 @@ func gitGroup(ctx context.Context, root string, env []string, args ...string) (s
 	if env != nil {
 		cmd.Env = append(os.Environ(), env...)
 	}
+	return combinedInGroup(ctx, cmd)
+}
+
+// combinedInGroup runs cmd, made with exec.CommandContext(ctx, ...), in
+// its own process group, as gitCombined does, and returns its combined
+// output.
+func combinedInGroup(ctx context.Context, cmd *exec.Cmd) (string, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return signalGroup(cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = time.Second

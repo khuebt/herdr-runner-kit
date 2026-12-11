@@ -460,6 +460,24 @@ type AdoptFinished struct {
 	Fresh  Freshness
 }
 
+// AdoptFinishOptions are the user's choices for adopt finish: AllowStale goes
+// on after a failed fetch; RunChecks lets finish run the repository's own
+// checks the audit listed, and SkipChecks goes live without them.
+type AdoptFinishOptions struct {
+	AllowStale, RunChecks, SkipChecks bool
+}
+
+// checksConsentError asks the user to let finish run checks, commands an
+// audit runner wrote, in the checkout at root with the user's environment.
+func checksConsentError(root, name string, checks []AuditCheck) error {
+	cmds := make([]string, len(checks))
+	for i, c := range checks {
+		cmds[i] = "`" + c.Command + "`"
+	}
+	return fmt.Errorf("finish compares the repository's own checks the audit listed, running each in %s with your environment: %s; read them, then run hrk project adopt finish %s --run-checks, or --skip-checks to go live without comparing them",
+		root, strings.Join(cmds, ", "), name)
+}
+
 // AdoptFinish turns registered project name into a live project: it
 // records the mode and the commit and time of the adoption, then commits
 // the rendered records, at a commit point like a gate outcome. It refuses
@@ -474,7 +492,7 @@ type AdoptFinished struct {
 // When the project is live already but its records are not committed,
 // after a failed commit or a later record change, finish runs only the
 // records commit.
-func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time, allowStale bool) (AdoptFinished, error) {
+func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time, o AdoptFinishOptions) (AdoptFinished, error) {
 	p, err := s.ProjectByName(name)
 	if err != nil {
 		return AdoptFinished{}, err
@@ -497,8 +515,11 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	for _, w := range fresh.Warnings(p.Path, now) {
 		fmt.Fprintln(noKeyOut, w)
 	}
-	if err := fresh.Refusal(p.Path, allowStale, now); err != nil {
+	if err := fresh.Refusal(p.Path, o.AllowStale, now); err != nil {
 		return AdoptFinished{}, err
+	}
+	if o.RunChecks && o.SkipChecks {
+		return AdoptFinished{}, errors.New("--run-checks and --skip-checks exclude each other; give one")
 	}
 	if rec.Live() {
 		return recommitAdoption(ctx, s, p, rec)
@@ -557,16 +578,18 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	if err := checkLiveBase(ctx, p.Path, live, branchHint{slug: "adopt-delivery-process"}); err != nil {
 		return AdoptFinished{}, err
 	}
-	checks, err := auditChecks(s, rec)
-	if err != nil {
-		return AdoptFinished{}, err
-	}
-	runs, err := compareChecks(ctx, p.Path, mergeBase, checks)
-	if err != nil {
-		return AdoptFinished{}, err
-	}
-	if err := checksError(runs, mergeBase, fresh.Ref); err != nil {
-		return AdoptFinished{}, err
+	var runs []CheckRun
+	switch checks := RunnableChecks(rec); {
+	case len(checks) == 0 || o.SkipChecks:
+	case !o.RunChecks:
+		return AdoptFinished{}, checksConsentError(p.Path, name, checks)
+	default:
+		if runs, err = compareChecks(ctx, noKeyOut, p.Path, mergeBase, checks); err != nil {
+			return AdoptFinished{}, err
+		}
+		if err := checksError(runs, mergeBase, fresh.Ref); err != nil {
+			return AdoptFinished{}, err
+		}
 	}
 	adoptedAt := firstOf(mergeBase, head)
 	at := stamp(now)
@@ -584,6 +607,12 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 		a.Commit, a.At = adoptedAt, at
 		r.Mode, r.Adoption = ModeLive, &a
 		text := fmt.Sprintf("%s at %s%s", stepFinish, shortSHA(adoptedAt), baseMark(fresh))
+		switch {
+		case o.SkipChecks && len(RunnableChecks(*r)) > 0:
+			text += "; the repository's own checks were not compared"
+		case len(runs) > 0:
+			text += fmt.Sprintf("; compared %d of the repository's own check(s)", len(runs))
+		}
 		if len(planned) > 0 {
 			text += fmt.Sprintf("; planned milestones %s stay in the record and are not run", strings.Join(planned, ", "))
 		}

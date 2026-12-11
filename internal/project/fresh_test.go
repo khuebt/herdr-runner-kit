@@ -2,6 +2,8 @@ package project
 
 import (
 	"context"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -194,12 +196,21 @@ func TestMovedSinceTheAudit(t *testing.T) {
 	s := registered(t, work)
 	values := map[string]string{baseBranchKey: "main"}
 	f := Refresh(ctx, work, values)
-	if err := NoteAdoptionAudit(s, "demo-app", f, time.Now()); err != nil {
+	if err := NoteAdoptionStage(s, "demo-app", AdoptAuditStage, f, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// A step on possibly stale refs is recorded so, and not counted from.
+	stale := f
+	stale.FetchError, stale.Commit = "offline", "abcdef0123456789abcdef0123456789abcdef01"
+	if err := NoteAdoptionStage(s, "demo-app", AdoptDocsStage, stale, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	rec := load(t, s)
 	if got := lastBaseSeen(rec); got.Commit != shortSHA(f.Commit) || got.Ref != "origin/main" || got.Step != stepAudit {
 		t.Fatalf("base seen: %+v in %s", got, decisionTexts(rec))
+	}
+	if text := decisionTexts(rec); !strings.Contains(text, "adoption docs started (base origin/main at "+shortSHA(stale.Commit)+", possibly stale)") {
+		t.Errorf("decisions: %s", text)
 	}
 	if moved := MovedSince(ctx, work, rec, f); moved != "" {
 		t.Errorf("moved without a commit: %s", moved)
@@ -230,7 +241,7 @@ func TestAdoptionStepsRefuseStaleRefs(t *testing.T) {
 	if a, err := ApplyAdoption(ctx, s, "demo-app", true, false); err != nil || !strings.Contains(a.Refusal, stale) {
 		t.Fatalf("dry run on stale refs: %q %v", a.Refusal, err)
 	}
-	if _, err := AdoptFinish(ctx, s, "demo-app", adoptedAt, false); err == nil || !strings.Contains(err.Error(), stale) {
+	if _, err := AdoptFinish(ctx, s, "demo-app", adoptedAt, AdoptFinishOptions{}); err == nil || !strings.Contains(err.Error(), stale) {
 		t.Fatalf("finish on stale refs: %v", err)
 	}
 	if _, err := ApplyAdoption(ctx, s, "demo-app", false, true); err != nil {
@@ -248,41 +259,57 @@ func TestAdoptionStepsRefuseStaleRefs(t *testing.T) {
 }
 
 // adoptionChecksYAML is applyGapsYAML with the checks the audit found
-// safe: one the adoption breaks, one that fails at the base already.
+// safe: one the adoption breaks, one that fails at the base already, and
+// one the audit could not run, which finish never runs.
 const adoptionChecksYAML = applyGapsYAML + `checks:
   - {command: "test ! -e broken.txt", result: pass}
   - {command: "false", result: fail}
+  - {command: "touch ran.txt", result: could-not-run}
 `
 
-// Finish runs the repository's own checks the audit found safe at HEAD,
-// and those that fail there at the base too: it refuses a check the
-// adoption broke, and an as-built description built on another commit.
+// Finish runs the checks kept at import, only once the user lets it: at
+// HEAD, and those that fail there at the base too. It refuses a check the
+// adoption broke, one it could not compare, and an as-built description
+// built on another commit.
 func TestAdoptFinishComparesTheRepositoryChecks(t *testing.T) {
 	s, dir := adoptRepo(t)
 	audit := auditTask(t, s, task.Done)
-	writeFile(t, filepath.Join(s.TaskDir(audit.ID), "out"), GapsFile, adoptionChecksYAML)
-	if _, err := ImportGaps(s, "demo-app", []byte(adoptionChecksYAML), AuditSource{Task: audit.ID, Report: audit.FinishedAt}, adoptedAt); err != nil {
-		t.Fatal(err)
+	imported, err := ImportGaps(s, "demo-app", []byte(adoptionChecksYAML), AuditSource{Task: audit.ID, Report: audit.FinishedAt}, adoptedAt)
+	if err != nil || len(imported.Checks) != 3 || imported.CheckError != nil {
+		t.Fatalf("import: %+v %v", imported, err)
 	}
+	// What the out folder holds later is never run.
+	writeFile(t, filepath.Join(s.TaskDir(audit.ID), "out"), GapsFile, applyGapsYAML+"checks:\n  - {command: \"touch pwned.txt\", result: pass}\n")
 	if _, err := decideGaps(s, "A1 keep", true); err != nil {
 		t.Fatal(err)
 	}
 	commitChecklistFiles(t, dir, TeamSolo)
 	run(t, dir, "switch", "-q", "-c", "chore/adopt")
+	finish := func(o AdoptFinishOptions) (AdoptFinished, error) {
+		return AdoptFinish(context.Background(), s, "demo-app", adoptedAt, o)
+	}
+	runChecks := AdoptFinishOptions{RunChecks: true}
 
 	writeFile(t, dir, AsBuiltPath, "---\nbuilt-on: "+run(t, dir, "rev-parse", "HEAD")+"\n---\n# As built\n")
 	writeFile(t, dir, "broken.txt", "the adoption broke a check\n")
 	run(t, dir, "add", AsBuiltPath, "broken.txt")
 	commitAt(t, dir, "docs: as built", adoptedAt.Add(time.Minute))
 	mergeBase := run(t, dir, "merge-base", "HEAD", "origin/main")
-	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "is not "+shortSHA(mergeBase)+", the merge base of HEAD and origin/main, so the description may describe another commit") {
+	if _, err := finish(runChecks); err == nil || !strings.Contains(err.Error(), "is not "+shortSHA(mergeBase)+", the merge base of HEAD and origin/main, so the description may describe another commit") {
 		t.Fatalf("finish with built-on past the merge base: %v", err)
 	}
 	writeFile(t, dir, AsBuiltPath, "---\nbuilt-on: "+mergeBase+"\n---\n# As built\n")
 	run(t, dir, "add", AsBuiltPath)
 	commitAt(t, dir, "docs: as built at the merge base", adoptedAt.Add(time.Minute))
 	before := recordJSON(t, s)
-	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "the adoption broke the repository's own check(s), which pass at "+shortSHA(mergeBase)) ||
+	if _, err := finish(AdoptFinishOptions{}); err == nil || !strings.Contains(err.Error(), "running each in "+dir+" with your environment: `test ! -e broken.txt`, `false`; read them") ||
+		strings.Contains(err.Error(), "touch") {
+		t.Fatalf("finish without the user's leave to run the checks: %v", err)
+	}
+	if _, err := finish(AdoptFinishOptions{RunChecks: true, SkipChecks: true}); err == nil {
+		t.Fatal("finish with both check flags")
+	}
+	if _, err := finish(runChecks); err == nil || !strings.Contains(err.Error(), "the adoption broke the repository's own check(s), which pass at "+shortSHA(mergeBase)) ||
 		!strings.Contains(err.Error(), "`test ! -e broken.txt`") || strings.Contains(err.Error(), "`false`") {
 		t.Fatalf("finish with a broken check: %v", err)
 	}
@@ -291,17 +318,72 @@ func TestAdoptFinishComparesTheRepositoryChecks(t *testing.T) {
 	}
 	run(t, dir, "rm", "-q", "broken.txt")
 	commitAt(t, dir, "fix: the check", adoptedAt.Add(time.Minute))
-	d, err := adoptFinish(s)
-	if err != nil || len(d.Checks) != 2 || !d.Checks[0].Head || d.Checks[1].Head || !d.Checks[1].BaseRan || d.Checks[1].Base || d.Commit != mergeBase {
+
+	// A check whose command the base lacks proves nothing there.
+	setChecks := func(cs ...AuditCheck) {
+		t.Helper()
+		if _, err := Update(s, "demo-app", func(r *Record) error { r.Adoption.Checks = cs; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setChecks(append(imported.Checks, AuditCheck{Command: "no-such-tool-xyz --lint", Result: "pass"})...)
+	if _, err := finish(runChecks); err == nil || !strings.Contains(err.Error(), "could not compare them with "+shortSHA(mergeBase)) ||
+		!strings.Contains(err.Error(), "`no-such-tool-xyz --lint` (at the base it failed for its environment") || !strings.Contains(err.Error(), "pass --skip-checks") {
+		t.Fatalf("finish with a check it cannot compare: %v", err)
+	}
+	setChecks(imported.Checks...)
+	d, err := finish(runChecks)
+	if err != nil || len(d.Checks) != 2 || !d.Checks[0].Head || d.Checks[1].Head || !d.Checks[1].BaseRan || d.Checks[1].Base || d.Checks[1].Uncompared != "" || d.Commit != mergeBase {
 		t.Fatalf("finish: %+v %v", d, err)
 	}
-	if text := decisionTexts(load(t, s)); !strings.Contains(text, "adopted as a live project at "+shortSHA(mergeBase)+" (base origin/main at "+shortSHA(mergeBase)+")") {
+	for _, f := range []string{"ran.txt", "pwned.txt"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			t.Errorf("finish ran the check that writes %s", f)
+		}
+	}
+	if text := decisionTexts(load(t, s)); !strings.Contains(text, "adopted as a live project at "+shortSHA(mergeBase)+" (base origin/main at "+shortSHA(mergeBase)+"); compared 2 of the repository's own check(s)") {
 		t.Errorf("decisions: %s", text)
 	}
 }
 
+// A check that fails at the base while the checkout holds dependencies the
+// base's worktree lacks is not compared; a check that outlives its timeout
+// is stopped with everything it started.
+func TestRepositoryChecksAtTheirLimits(t *testing.T) {
+	dir := newRepo(t)
+	ctx := context.Background()
+	if err := os.Mkdir(filepath.Join(dir, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	head := run(t, dir, "rev-parse", "HEAD")
+	var progress strings.Builder
+	runs, err := compareChecks(ctx, &progress, dir, head, []AuditCheck{{Command: "false", Result: "pass"}})
+	if err != nil || len(runs) != 1 || !strings.Contains(runs[0].Uncompared, "lacks the checkout's node_modules") {
+		t.Fatalf("runs: %+v %v", runs, err)
+	}
+	if p := progress.String(); !strings.Contains(p, "check 1/1 at HEAD: false\n") || !strings.Contains(p, "check 1/1 at the base "+shortSHA(head)+": false\n") {
+		t.Errorf("progress: %q", p)
+	}
+
+	old := CheckTimeout
+	CheckTimeout = time.Second
+	t.Cleanup(func() { CheckTimeout = old })
+	start := time.Now()
+	ok, code, out := runCheck(ctx, dir, "sleep 30 & echo $! > child.pid; wait")
+	if ok || code != -1 || !strings.Contains(out, "was stopped after 1s") || time.Since(start) > 10*time.Second {
+		t.Fatalf("timed out check: %v %d %q after %s", ok, code, out, time.Since(start))
+	}
+	pid := strings.TrimSpace(readFile(t, dir, "child.pid"))
+	if err := exec.Command("kill", "-0", pid).Run(); err == nil {
+		t.Errorf("the check's child %s outlived it", pid)
+	}
+	if ok, _, out := runCheck(ctx, dir, "echo token=ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; false"); ok || strings.Contains(out, "ghp_") {
+		t.Errorf("failing output: %q", out)
+	}
+}
+
 func TestParseAuditChecks(t *testing.T) {
-	if got, err := ParseAuditChecks([]byte(adoptionChecksYAML)); err != nil || len(got) != 2 || got[0].Command != "test ! -e broken.txt" {
+	if got, err := ParseAuditChecks([]byte(adoptionChecksYAML)); err != nil || len(got) != 3 || got[0].Command != "test ! -e broken.txt" {
 		t.Fatalf("checks: %+v %v", got, err)
 	}
 	if _, err := ParseGaps([]byte(adoptionChecksYAML)); err != nil {

@@ -355,18 +355,27 @@ const (
 	stepAudit  = "adoption audit started"
 	stepApply  = "adoption decisions applied"
 	stepFinish = "adopted as a live project"
+	stepDocs   = "adoption docs started"
+	stepBase   = "adoption baseline started"
 )
 
+// stepNames name the steps as the notes about the base say them.
+var stepNames = map[string]string{stepAudit: "adoption audit", stepApply: "adopt apply", stepFinish: "adopt finish", stepDocs: "adopt-docs run", stepBase: "adopt-baseline run"}
+
 // baseMark is the part of a decision entry that records the base commit
-// at a step: where the base's ref pointed.
+// at a step: where the base's ref pointed, marked possibly stale when the
+// fetch failed and the step went on with --allow-stale-refs.
 func baseMark(f Freshness) string {
 	if f.Commit == "" {
 		return ""
 	}
+	if f.Stale() {
+		return fmt.Sprintf(" (base %s at %s, possibly stale)", f.Ref, shortSHA(f.Commit))
+	}
 	return fmt.Sprintf(" (base %s at %s)", f.Ref, shortSHA(f.Commit))
 }
 
-var baseMarkRe = regexp.MustCompile(`^(` + stepAudit + `|` + stepApply + `|` + stepFinish + `)\b[^(]*\(base (\S+) at ([0-9a-f]{7,40})\)`)
+var baseMarkRe = regexp.MustCompile(`^(` + stepAudit + `|` + stepApply + `|` + stepFinish + `|` + stepDocs + `|` + stepBase + `)\b[^(]*\(base (\S+) at ([0-9a-f]{7,40})(, possibly stale)?\)`)
 
 // BaseSeen is the base commit a step of the adoption recorded.
 type BaseSeen struct {
@@ -374,25 +383,28 @@ type BaseSeen struct {
 }
 
 // lastBaseSeen is the base commit the latest of rec's adoption steps
-// recorded in its decision log, zero when none did.
+// recorded in its decision log, zero when none did. A base a step read
+// on possibly stale refs is not trusted.
 func lastBaseSeen(rec Record) BaseSeen {
 	for _, d := range slices.Backward(rec.Decisions) {
-		if m := baseMarkRe.FindStringSubmatch(d.Text); m != nil {
+		if m := baseMarkRe.FindStringSubmatch(d.Text); m != nil && m[4] == "" {
 			return BaseSeen{Step: m[1], Ref: m[2], Commit: m[3]}
 		}
 	}
 	return BaseSeen{}
 }
 
-// NoteAdoptionAudit records in the decision log of project name the base
-// commit the adoption audit read, so later steps can say how far the
-// repository moved since.
-func NoteAdoptionAudit(s *state.Store, name string, f Freshness, now time.Time) error {
-	if f.Commit == "" {
+// NoteAdoptionStage records in the decision log of project name the base
+// commit the adoption runner of stage started on: the audit, the reverse
+// docs or the baseline, so later steps can say how far the repository
+// moved since.
+func NoteAdoptionStage(s *state.Store, name, stage string, f Freshness, now time.Time) error {
+	step := map[string]string{AdoptAuditStage: stepAudit, AdoptDocsStage: stepDocs, AdoptBaselineStage: stepBase}[stage]
+	if f.Commit == "" || step == "" {
 		return nil
 	}
 	_, err := Update(s, name, func(r *Record) error {
-		r.Decisions = append(r.Decisions, Decision{At: stamp(now), Text: stepAudit + baseMark(f)})
+		r.Decisions = append(r.Decisions, Decision{At: stamp(now), Text: step + baseMark(f)})
 		return nil
 	})
 	return err
@@ -411,7 +423,7 @@ func MovedSince(ctx context.Context, root string, rec Record, f Freshness) strin
 	if err != nil || count == 0 {
 		return ""
 	}
-	step := map[string]string{stepAudit: "adoption audit", stepApply: "adopt apply", stepFinish: "adopt finish"}[seen.Step]
+	step := stepNames[seen.Step]
 	line := fmt.Sprintf("the repository moved %d commit(s) on %s since the %s at %s", count, f.Ref, step, seen.Commit)
 	if count < MovedALot {
 		return line

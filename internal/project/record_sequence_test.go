@@ -471,7 +471,7 @@ func (w *recWorld) adopt() string {
 		// The baseline is adopted at the merge base of its branch with main.
 		w.commit(map[string]string{project.AdoptionPath: "---\nadopted-at: " + head + "\n---\n# Adoption baseline\n"}, "docs: adoption baseline")
 	}
-	_, err := project.AdoptFinish(w.ctx, w.s, "demo-app", w.now, false)
+	_, err := project.AdoptFinish(w.ctx, w.s, "demo-app", w.now, project.AdoptFinishOptions{})
 	desc := fmt.Sprintf("adopt finish: %v", err)
 	rec := w.record()
 	var snap project.Record

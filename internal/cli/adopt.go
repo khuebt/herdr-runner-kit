@@ -339,10 +339,13 @@ func importGaps(cmd *cobra.Command, s *state.Store, name, file string) error {
 	for _, w := range project.GapWarnings(done.Gaps) {
 		fmt.Fprintln(out, "warning: "+w)
 	}
-	if checks, err := project.ParseAuditChecks(data); err != nil {
-		fmt.Fprintf(out, "warning: %v; adopt finish compares no check\n", err)
-	} else if len(checks) > 0 {
-		fmt.Fprintf(out, "checks: %d of the repository's own, which adopt finish runs again at HEAD and at the base\n", len(checks))
+	if done.CheckError != nil {
+		fmt.Fprintf(out, "warning: %v; adopt finish compares no check\n", done.CheckError)
+	} else if len(done.Checks) > 0 {
+		fmt.Fprintf(out, "checks: %d of the repository's own, as the audit wrote them; adopt finish --run-checks runs each but the could-not-run ones in the main checkout with your environment, so read them first:\n", len(done.Checks))
+		for _, c := range done.Checks {
+			fmt.Fprintf(out, "  %s (audit: %s)\n", c.Command, c.Result)
+		}
 	}
 	rec, err := project.Load(s, name)
 	if err != nil {
@@ -716,7 +719,7 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 
 func newProjectAdoptFinishCommand() *cobra.Command {
 	var flagName string
-	var allowStale bool
+	var o project.AdoptFinishOptions
 	cmd := &cobra.Command{
 		Use:   "finish [name]",
 		Short: "Turn a registered project into a live project",
@@ -752,7 +755,7 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			d, err := project.AdoptFinish(cmd.Context(), store, p.Name, time.Now(), allowStale)
+			d, err := project.AdoptFinish(cmd.Context(), store, p.Name, time.Now(), o)
 			if err != nil {
 				return err
 			}
@@ -788,7 +791,9 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&flagName, "project", "", "project, the same as the name argument")
-	cmd.Flags().BoolVar(&allowStale, "allow-stale-refs", false, "finish even though the fetch of the base branch's remote failed, on the refs as they are")
+	cmd.Flags().BoolVar(&o.AllowStale, "allow-stale-refs", false, "finish even though the fetch of the base branch's remote failed, on the refs as they are")
+	cmd.Flags().BoolVar(&o.RunChecks, "run-checks", false, "run the repository's own checks the audit listed, in the main checkout, and refuse one the adoption broke")
+	cmd.Flags().BoolVar(&o.SkipChecks, "skip-checks", false, "go live without running or comparing the repository's own checks the audit listed")
 	return cmd
 }
 
@@ -805,15 +810,18 @@ func nameOrFlag(args []string, flag string) (string, error) {
 }
 
 // checkRunLine says how one of the repository's own checks fared when
-// finish compared it between the base and HEAD.
+// finish compared it between the base and HEAD, claiming no more than the
+// runs showed.
 func checkRunLine(c project.CheckRun) string {
 	switch {
 	case c.Head:
-		return fmt.Sprintf("check %s: pass", c.Command)
+		return fmt.Sprintf("check %s: passes at HEAD", c.Command)
 	case c.New():
 		return fmt.Sprintf("check %s: fails at HEAD, passes at the base", c.Command)
+	case c.Uncompared != "":
+		return fmt.Sprintf("check %s: fails at HEAD; not compared with the base: %s", c.Command, c.Uncompared)
 	case c.BaseRan:
-		return fmt.Sprintf("check %s: fails at HEAD and at the base, so the adoption did not break it", c.Command)
+		return fmt.Sprintf("check %s: fails at HEAD and at the base, in a worktree of the base without ignored files", c.Command)
 	}
 	return fmt.Sprintf("check %s: fails at HEAD", c.Command)
 }
