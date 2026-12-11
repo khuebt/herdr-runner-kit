@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.21.1...v0.22.0) (2026-12-11)
+
+
+### Features
+
+* tool-neutral committed project files ([#144](https://github.com/khuebt/herdr-runner-kit/issues/144)) ([ac78956](https://github.com/khuebt/herdr-runner-kit/commit/ac789568fa1a805f82b5335638b0588d0e26c9c4))
+
 ## [0.21.1](https://github.com/khuebt/herdr-runner-kit/compare/v0.21.0...v0.21.1) (2026-12-11)
 
 
