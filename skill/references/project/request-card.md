@@ -14,7 +14,7 @@ What is asked and why, summarised in your own words. Quote only short phrases; n
 What this request changes, and what it leaves for later or for another request.
 
 ## Parts touched
-Modules, files, APIs, screens, jobs and data the change touches, each with its path. Flag every path that matches review.paths as a risk area that gets an independent review. Add a warning here when the request touches files of a request merged or released in the last 48 hours.
+Modules, files, APIs, screens, jobs and data the change touches, each with its path. Flag every path that matches review.paths as a risk area that gets an independent review. Add a warning here when the request touches files that a commit on the base branch changed in the last 48 hours, whatever its ticket.
 
 ## Compatibility
 What changes for the running product: APIs, data, permissions, integrations, background jobs, and behaviour users rely on today.

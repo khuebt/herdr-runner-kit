@@ -1,6 +1,7 @@
 package project
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -587,7 +588,10 @@ func appendLine(path string, data []byte, line string) error {
 // checkIgnored fails unless git ignores rel in root, so the original brief
 // can never reach a commit. then ends the error's advice.
 func checkIgnored(ctx context.Context, root, rel, then string) error {
-	err := exec.CommandContext(ctx, "git", "-C", root, "check-ignore", "-q", "--", rel).Run()
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "check-ignore", "-q", "--", rel)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
@@ -596,7 +600,7 @@ func checkIgnored(ctx context.Context, root, rel, then string) error {
 		return fmt.Errorf("git does not ignore the original brief %s: a rule in the folder's ignore files lets it in; fix the rule so git check-ignore %s succeeds%s",
 			rel, shellCommand([]string{rel}), then)
 	}
-	return fmt.Errorf("git check-ignore: %w", err)
+	return fmt.Errorf("git check-ignore %s: %s", rel, firstLine(stderr.String(), err))
 }
 
 func readBrief(path string) ([]byte, error) {

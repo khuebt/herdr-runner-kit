@@ -62,6 +62,9 @@ func TestCheckRequestKey(t *testing.T) {
 		{jira, "GCD-", "want a ticket key"},
 		{jira, "GCD-25; rm -rf", "want a ticket key"},
 		{jira, "", "want a ticket key"},
+		{jira, "GCD-007", "has no leading zero, so one ticket has one key; write GCD-7"},
+		{jira, "GCD-0", "has no leading zero"},
+		{jira, "GCD-70", ""},
 	} {
 		err := CheckRequestKey(c.values, c.key)
 		if c.err == "" && err != nil || c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) {
@@ -108,12 +111,13 @@ func TestOpenRequestKeepsTheBriefIgnored(t *testing.T) {
 	}
 
 	// A second brief finds the exclude line in place and adds no other.
-	brief := filepath.Join(t.TempDir(), "gcd-26.docx")
+	// A brief file is kept as brief<ext>, never under its own name.
+	brief := filepath.Join(t.TempDir(), "GCD-26 Brief.DOCX")
 	if err := os.WriteFile(brief, []byte("binary brief"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	opened, err = openRequest(s, p, "GCD-26", func(o *RequestOptions) { o.BriefText, o.BriefFile = "", brief })
-	if err != nil || opened.Brief != RequestOriginalDir+"/GCD-26/gcd-26.docx" {
+	if err != nil || opened.Brief != RequestOriginalDir+"/GCD-26/brief.docx" {
 		t.Fatalf("brief file: %+v %v", opened, err)
 	}
 	if ex, _ := os.ReadFile(filepath.Join(dir, exclude)); strings.Count(string(ex), RequestOriginalDir) != 1 {
@@ -165,6 +169,74 @@ func TestOpenRequestRefusals(t *testing.T) {
 	}
 }
 
+func TestContactDetails(t *testing.T) {
+	for _, v := range []string{
+		"call 0912 345 678", "call +84 912 345 678", "ring (028) 3812 3456", "ring (555) 123-4567",
+		"phone 555-123-4567", "mail lan@example.com", "from <lan.pham@goflex.vn>",
+	} {
+		if checkCommittable(map[string]string{"--source": v}) == nil {
+			t.Errorf("%q passes as free of contact details", v)
+		}
+	}
+	for _, v := range []string{
+		"Raise the limit from 100 000 000 to 200 000 000 VND", "Sentry issue 4123456789", "Slack thread 1702345678.123456",
+		"build 20261210 1430", "Bitbucket git@bitbucket.org:goflex/cs.git", "Jira GCD-25 2026-12-10; chat 2026-12-10",
+		"order 98765432101234567890", "version 1.2.3.4567", "commit 3f9c2ab1d4e5",
+	} {
+		if err := checkCommittable(map[string]string{"--source": v}); err != nil {
+			t.Errorf("%q refused: %v", v, err)
+		}
+	}
+}
+
+func TestOpenRequestBriefFolderChecks(t *testing.T) {
+	s, p, dir := requestProject(t)
+	before := recordJSON(t, s)
+	exclude := filepath.Join(dir, run(t, dir, "rev-parse", "--git-path", "info/exclude"))
+	excluded, _ := os.ReadFile(exclude)
+
+	// A symbolic link on the way to the brief is named, and nothing is
+	// written, info/exclude included.
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, RequestsDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, RequestOriginalDir)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := openRequest(s, p, "GCD-25")
+	if err == nil || !strings.Contains(err.Error(), RequestOriginalDir+" in "+dir+" is a symbolic link") {
+		t.Errorf("symlinked brief folder: %v", err)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Errorf("the brief went through the link: %v", entries)
+	}
+	if got, _ := os.ReadFile(exclude); string(got) != string(excluded) {
+		t.Errorf("info/exclude changed by a refused request:\n%s", got)
+	}
+	if err := os.Remove(filepath.Join(dir, RequestOriginalDir)); err != nil {
+		t.Fatal(err)
+	}
+
+	// A brief left by an earlier attempt is named with the command that
+	// deletes it.
+	left := filepath.Join(dir, RequestBriefDir("GCD-25"), "brief.pdf")
+	writeFile(t, dir, RequestBriefDir("GCD-25")+"/brief.pdf", "old")
+	_, err = openRequest(s, p, "GCD-25")
+	if err == nil || !strings.Contains(err.Error(), "an earlier attempt left "+left+" behind, and the record holds no request GCD-25; delete it (rm "+left+")") {
+		t.Errorf("leftover brief: %v", err)
+	}
+	if recordJSON(t, s) != before {
+		t.Error("a refused request changed the record")
+	}
+	if err := os.Remove(left); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openRequest(s, p, "GCD-25"); err != nil {
+		t.Errorf("after the leftover was deleted: %v", err)
+	}
+}
+
 func TestOpenRequestRefusesABriefGitWouldTrack(t *testing.T) {
 	s, p, dir := requestProject(t)
 	// The repository's own rule outranks info/exclude.
@@ -178,6 +250,10 @@ func TestOpenRequestRefusesABriefGitWouldTrack(t *testing.T) {
 	}
 	if recordJSON(t, s) != before {
 		t.Error("the refused request changed the record")
+	}
+	exclude := filepath.Join(dir, run(t, dir, "rev-parse", "--git-path", "info/exclude"))
+	if got, _ := os.ReadFile(exclude); strings.Contains(string(got), RequestOriginalDir) {
+		t.Errorf("the refused request left its line in info/exclude:\n%s", got)
 	}
 	if _, err := os.Stat(filepath.Join(dir, RequestBriefDir("GCD-25"), "brief.md")); !os.IsNotExist(err) {
 		t.Errorf("the brief was written though git would track it: %v", err)
@@ -216,7 +292,7 @@ func TestOpenRequestFromBacklogAndDrop(t *testing.T) {
 	if opened, err = openRequest(s, p, "GCD-30", func(o *RequestOptions) { o.From = "B1" }); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetRequestTask(s, "demo-app", "GCD-30", "t9"); err != nil {
+	if err := SetRequestTask(s, "demo-app", "GCD-30", "t9", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := DropRequest(s, p, opened); err == nil {
@@ -285,7 +361,7 @@ func requestRunner(t *testing.T, s *state.Store, key string, decisions ...string
 	if err := s.Create(tk); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetRequestTask(s, "demo-app", key, tk.ID); err != nil {
+	if err := SetRequestTask(s, "demo-app", key, tk.ID, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	return tk
@@ -306,7 +382,8 @@ func TestSetRequest(t *testing.T) {
 		for _, m := range mutate {
 			m(&o)
 		}
-		return SetRequest(s, "demo-app", o)
+		got, err := SetRequest(s, "demo-app", o)
+		return got.Request, err
 	}
 
 	q, err := set("GCD-1", RequestReady)
@@ -340,8 +417,34 @@ func TestSetRequest(t *testing.T) {
 	if q, err := set("GCD-4", RequestRejected, func(o *RequestMove) { o.Note = "duplicate of GCD-1" }); err != nil || q.Status != RequestRejected {
 		t.Errorf("rejected from the backlog: %+v %v", q, err)
 	}
-	if _, err := set("GCD-4", RequestReady); err == nil || !strings.Contains(err.Error(), "its work has started") {
-		t.Errorf("a rejected request made ready: %v", err)
+	// A rejected request comes back through set, never through a second
+	// project request.
+	if _, err := openRequest(s, p, "GCD-4"); err == nil || !strings.Contains(err.Error(), "already holds request GCD-4 (rejected)") {
+		t.Errorf("a rejected key taken in again: %v", err)
+	}
+	if q, err := set("GCD-4", RequestBacklog); err != nil || q.Status != RequestBacklog {
+		t.Errorf("rejected back to the backlog: %+v %v", q, err)
+	}
+	if _, err := set("GCD-4", RequestRejected, func(o *RequestMove) { o.Note = "out of scope" }); err != nil {
+		t.Fatal(err)
+	}
+	if q, err := set("GCD-4", RequestReady, func(o *RequestMove) { o.Class, o.Route = "small", RouteFix }); err != nil || q.Status != RequestReady {
+		t.Errorf("rejected back to ready: %+v %v", q, err)
+	}
+	if got := load(t, s).Decisions; got[len(got)-1].Text != "request GCD-4 set ready (small, fix) after it was rejected by Lan Pham" {
+		t.Errorf("decision = %q", got[len(got)-1].Text)
+	}
+	if _, err := set("GCD-4", RequestRejected, func(o *RequestMove) { o.Note = "x"; o.Class = "small" }); err == nil || !strings.Contains(err.Error(), "--class and --route go only with ready") {
+		t.Errorf("--class with rejected: %v", err)
+	}
+	if _, err := set("GCD-4", RequestBacklog, func(o *RequestMove) { o.Route = RouteFix }); err == nil || !strings.Contains(err.Error(), "--class and --route go only with ready") {
+		t.Errorf("--route with backlog: %v", err)
+	}
+	// The note is checked whole before it is clipped, so a secret at the
+	// cut is still refused.
+	long := strings.Repeat("a", 295) + " lan@example.com"
+	if _, err := set("GCD-4", RequestBacklog, func(o *RequestMove) { o.Note = long }); err == nil || !strings.Contains(err.Error(), "--note looks like it holds personal contact details") {
+		t.Errorf("contact details past the clip: %v", err)
 	}
 	for _, c := range []struct {
 		key, status string
@@ -368,8 +471,49 @@ func TestSetRequest(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := set("GCD-1", RequestBacklog); err == nil || !strings.Contains(err.Error(), "GCD-1 is in-progress: its work has started") {
-		t.Errorf("an in-progress request moved by hand: %v", err)
+	for _, st := range []string{RequestInProgress, RequestInReview, RequestMerged, RequestReleased} {
+		if _, err := Update(s, "demo-app", func(r *Record) error {
+			r.Requests[0].Status = st
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := set("GCD-1", RequestBacklog); err == nil || !strings.Contains(err.Error(), "GCD-1 is "+st+": its work has started") {
+			t.Errorf("a %s request moved by hand: %v", st, err)
+		}
+	}
+}
+
+func TestSetRequestWaitsForTheDraftAndKeepsAWithheldTitle(t *testing.T) {
+	s, p, _ := requestProject(t)
+	if _, err := openRequest(s, p, "GCD-5"); err != nil {
+		t.Fatal(err)
+	}
+	tk := requestRunner(t, s, "GCD-5", "class -> small", "route -> fix", "title -> Call 0912 345 678 back")
+	if _, err := s.Update(tk.ID, func(x *task.Task) error { x.Status = task.Running; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	move := RequestMove{Key: "GCD-5", Status: RequestReady, By: "Lan", Class: "small", Route: RouteFix}
+	if _, err := SetRequest(s, "demo-app", move); err == nil || !strings.Contains(err.Error(), "has not drafted the card yet") {
+		t.Errorf("ready while the runner drafts: %v", err)
+	}
+	// The backlog needs no card.
+	if _, err := SetRequest(s, "demo-app", RequestMove{Key: "GCD-5", Status: RequestBacklog, By: "Lan"}); err != nil {
+		t.Errorf("backlog while the runner drafts: %v", err)
+	}
+	if _, err := s.Update(tk.ID, func(x *task.Task) error { x.Status = task.Done; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	set, err := SetRequest(s, "demo-app", move)
+	if err != nil || set.Request.Title != "" || len(set.Notes) != 1 || !strings.Contains(set.Notes[0], "was not recorded and GCD-5 stays untitled; give one with --title") {
+		t.Fatalf("withheld title: %+v %v", set, err)
+	}
+	if strings.Contains(recordJSON(t, s), "0912") {
+		t.Error("the withheld title reached the record")
+	}
+	set, err = SetRequest(s, "demo-app", RequestMove{Key: "GCD-5", Status: RequestBacklog, By: "Lan", Title: "Call the customer back"})
+	if err != nil || set.Request.Title != "Call the customer back" {
+		t.Errorf("--title: %+v %v", set, err)
 	}
 }
 
@@ -381,9 +525,21 @@ func TestReadRequestReport(t *testing.T) {
 	if want := (RequestReport{Class: "medium", Route: RouteCodeReview, Title: "Export chats as CSV"}); got != want {
 		t.Errorf("report = %+v, want %+v", got, want)
 	}
-	got = ReadRequestReport([]string{"route -> ship it", "title -> mail lan@example.com", "route -> initiative:Bad Slug"})
+	got = ReadRequestReport([]string{"route -> ship it", "route -> initiative:Bad Slug"})
 	if got != (RequestReport{}) {
 		t.Errorf("unknown values read: %+v", got)
+	}
+	// Values that trim to nothing are read without a panic.
+	for _, d := range []string{"route -> .", "route -> ", "route ->", "route -> `'\"", "route -> \"\"", "class -> .", "title -> .", "title ->", "->", "route->  .. "} {
+		if got := ReadRequestReport([]string{d}); got != (RequestReport{}) {
+			t.Errorf("%q read as %+v", d, got)
+		}
+	}
+	if got := ReadRequestReport([]string{"title -> mail lan@example.com"}); got.Title != "" || !got.TitleWithheld {
+		t.Errorf("title with contact details: %+v", got)
+	}
+	if got := ReadRequestReport([]string{"title -> mail lan@example.com", "title -> Export"}); got.Title != "Export" || got.TitleWithheld {
+		t.Errorf("a later title: %+v", got)
 	}
 }
 
@@ -440,7 +596,8 @@ func TestRequestStageRender(t *testing.T) {
 		"/ak:scout",
 		"review.paths: migrations/**, src/auth/**",
 		"merged or released so far are GCD-20.",
-		`git log --since="48 hours ago" --name-only on main`,
+		`git log main --since="48 hours ago" --name-only`,
+		"whatever ticket key it carries or none",
 		"as GCD-25.md",
 		"committed later as " + RequestsDir + "/GCD-25.md",
 		`--decision "class -> <small|medium|large>"`,
@@ -518,6 +675,25 @@ func TestStatusListsOpenRequests(t *testing.T) {
 	if !strings.Contains(r.Text(), "requests: none\n") {
 		t.Errorf("status with no open request:\n%s", r.Text())
 	}
+	// A task carrying the ticket of a ready request shows it as started,
+	// and status never suggests spawning it again; the request runner,
+	// which carries the ticket too, does not count.
+	rec.Requests[2].Status = RequestReady
+	rec.Requests[1].Status = RequestRejected
+	work := append(tasks, &task.Task{ID: "t9", Project: "demo-app", Ticket: "GCD-3", Status: task.Done})
+	r = Status(&rec, reg, work, requestAt)
+	if next := r.Next(); strings.Contains(next, "hrk spawn") || !strings.Contains(next, "no request waits") {
+		t.Errorf("next with the ready request started: %s", next)
+	}
+	if !strings.Contains(r.Text(), "requests: GCD-3 ready small fix (started t9)\n") {
+		t.Errorf("status with the ready request started:\n%s", r.Text())
+	}
+	other := append(tasks, &task.Task{ID: "t9", Project: "other-app", Ticket: "GCD-3", Status: task.Done})
+	if next := Status(&rec, reg, other, requestAt).Next(); !strings.Contains(next, "hrk spawn --project demo-app --ticket GCD-3") {
+		t.Errorf("another project's task started the request: %s", next)
+	}
+	rec.Requests[2].Status = RequestMerged
+
 	// A request runner still at work is waited for.
 	rec.Requests[1].Status = RequestIntake
 	tasks[0].Status = task.Running
@@ -546,5 +722,59 @@ func TestRequestBriefNeverReachesACommitPoint(t *testing.T) {
 	snap, err := os.ReadFile(filepath.Join(dir, SnapshotPath))
 	if err != nil || !strings.Contains(string(snap), "requests:\n  - key: GCD-25\n    status: intake\n") {
 		t.Errorf("the snapshot lacks the request: %v\n%s", err, snap)
+	}
+}
+
+func TestRequestCheckoutWarning(t *testing.T) {
+	s, p, dir := requestProject(t)
+	ctx := context.Background()
+	if _, err := openRequest(s, p, "GCD-25"); err != nil {
+		t.Fatal(err)
+	}
+	head, status, err := CheckoutMark(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk := &task.Task{
+		Kind: "report", Agent: "claude", Title: "GCD-25", Owner: task.ProjectOwner("demo-app"), Project: "demo-app",
+		Stage: RequestStage, Ticket: "GCD-25", Gate: task.GateAuto, Status: task.Done,
+	}
+	if err := s.Create(tk); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetRequestTask(s, "demo-app", "GCD-25", tk.ID, head, status); err != nil {
+		t.Fatal(err)
+	}
+	// Scratch files under plans/ and the ignored brief are no change.
+	writeFile(t, dir, "plans/scout.md", "notes")
+	if w := RequestCheckoutWarning(ctx, s, tk); w != "" {
+		t.Fatalf("unchanged checkout: %s", w)
+	}
+	writeFile(t, dir, "src/app.go", "package app\n")
+	if w := RequestCheckoutWarning(ctx, s, tk); !strings.Contains(w, "changed while request runner "+tk.ID+" of GCD-25, which commits nothing, worked: its files changed") {
+		t.Errorf("a new file: %q", w)
+	}
+	run(t, dir, "add", "src/app.go")
+	run(t, dir, "commit", "-q", "-m", "fix: commit the brief's fix")
+	w := RequestCheckoutWarning(ctx, s, tk)
+	if !strings.Contains(w, "HEAD moved from "+head[:12]+" to ") || strings.Contains(w, "its files changed") {
+		t.Errorf("a commit: %q", w)
+	}
+	rec := load(t, s)
+	if rec.Requests[0].CheckoutWarning != w {
+		t.Errorf("warning not recorded: %q", rec.Requests[0].CheckoutWarning)
+	}
+	reg := state.Project{Name: "demo-app", Path: dir}
+	if text := Status(&rec, reg, []*task.Task{tk}, requestAt).Text(); !strings.Contains(text, w+"\n") {
+		t.Errorf("status lacks the warning:\n%s", text)
+	}
+	if data, err := Render(rec, SnapshotPath); err != nil || strings.Contains(string(data), "checkout") {
+		t.Errorf("the snapshot holds the checkout mark: %v\n%s", err, data)
+	}
+	// Any other task is not checked.
+	other := *tk
+	other.Stage = ""
+	if w := RequestCheckoutWarning(ctx, s, &other); w != "" {
+		t.Errorf("a task without the request stage: %q", w)
 	}
 }

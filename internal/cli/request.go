@@ -117,6 +117,15 @@ func takeRequest(ctx context.Context, out io.Writer, r *runner.Runner, o stageRu
 	if err != nil {
 		return err
 	}
+	// The request runner commits nothing: its report is held against the
+	// checkout as it is now.
+	head, status, err := project.CheckoutMark(ctx, p.Path)
+	if err != nil {
+		if derr := project.DropRequest(r.Store, p, opened); derr != nil {
+			return fmt.Errorf("%w; request %s stays in intake without a runner: %v", err, opened.Request.Key, derr)
+		}
+		return err
+	}
 	t, err := spawnRequest(ctx, r, o, p, stage, h, opened.Request)
 	if err != nil {
 		if derr := project.DropRequest(r.Store, p, opened); derr != nil {
@@ -132,7 +141,7 @@ func takeRequest(ctx context.Context, out io.Writer, r *runner.Runner, o stageRu
 	}
 	fmt.Fprintln(out, spawnLine(t))
 	parallelNote(r.Store, p.Name, o.Warn)
-	if err := project.SetRequestTask(r.Store, p.Name, key, t.ID); err != nil {
+	if err := project.SetRequestTask(r.Store, p.Name, key, t.ID, head, status); err != nil {
 		return fmt.Errorf("%s started for %s, but the record does not name it: %w", t.ID, key, err)
 	}
 	return nil
@@ -165,11 +174,12 @@ func newProjectRequestSetCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set <KEY> <ready|backlog|rejected>",
 		Short: "Record your decision on a request: ready, backlog or rejected",
-		Long: "set moves a request in intake, ready or backlog as you decided. ready needs a class " +
-			"and a route: given with --class and --route, else the ones its request runner reported " +
-			"(--decision \"class -> ...\" and \"route -> ...\"); a large request takes an initiative " +
-			"route. rejected needs --note. A request whose work started is moved by the kit. Nothing " +
-			"is committed: the record reaches the repository when hrk project adopt finish runs again.",
+		Long: "set moves a request in intake, ready, backlog or rejected as you decided, so a rejected " +
+			"request can come back. ready needs a class and a route: given with --class and --route, else " +
+			"the ones its request runner reported (--decision \"class -> ...\" and \"route -> ...\"); a " +
+			"large request takes an initiative route, and the request runner must have reported. " +
+			"rejected needs --note. A request whose work started is moved by the kit. Nothing is " +
+			"committed: the record reaches the repository when hrk project adopt finish runs again.",
 		Example: `  hrk project request set GCD-25 ready
   hrk project request set GCD-26 ready --class medium --route code+review
   hrk project request set GCD-27 rejected --note "duplicate of GCD-25"`,
@@ -187,16 +197,19 @@ func newProjectRequestSetCommand() *cobra.Command {
 			if o.By == "" {
 				o.By = project.Approver(cmd.Context(), p.Path)
 			}
-			q, err := project.SetRequest(store, p.Name, o)
+			set, err := project.SetRequest(store, p.Name, o)
 			if err != nil {
 				return err
 			}
-			out := cmd.OutOrStdout()
+			q, out := set.Request, cmd.OutOrStdout()
 			fmt.Fprintf(out, "request %s of %s is %s", q.Key, p.Name, q.Status)
 			if q.Status == project.RequestReady {
 				fmt.Fprintf(out, " (%s, %s)", q.Class, q.Route)
 			}
 			fmt.Fprintln(out, "; "+project.RecordsCommitRoute(store, p.Name))
+			for _, note := range set.Notes {
+				fmt.Fprintln(out, note)
+			}
 			return nil
 		},
 	}
@@ -204,6 +217,7 @@ func newProjectRequestSetCommand() *cobra.Command {
 	f.StringVar(&name, "project", "", projectFlagHelp)
 	f.StringVar(&o.Class, "class", "", "with ready: the class, overriding the runner's: "+strings.Join(project.RequestClasses, ", "))
 	f.StringVar(&o.Route, "route", "", "with ready: the route, overriding the runner's: fix, code+review or initiative:<slug>")
+	f.StringVar(&o.Title, "title", "", "short title of the request, replacing the recorded one; committed with the record")
 	f.StringVar(&o.By, "by", "", "who decided (default: git's author name in the project)")
 	f.StringVar(&o.Note, "note", "", "a short note kept with the decision; required with rejected")
 	return cmd

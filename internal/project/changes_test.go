@@ -84,7 +84,7 @@ func TestChangeClassFromDecisions(t *testing.T) {
 	for want, decisions := range map[string][]string{
 		ClassScope:  {"store -> sqlite", "Class -> scope."},
 		ClassWithin: {"class ->  within-milestone"},
-		"":          {"class -> huge", "category -> scope"},
+		"":          {"class -> huge", "category -> scope", "class -> .", "class ->", "->", "class -> `'\""},
 	} {
 		if got := ChangeClass(decisions); got != want {
 			t.Errorf("ChangeClass(%q) = %q, want %q", decisions, got, want)

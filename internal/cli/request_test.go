@@ -112,11 +112,23 @@ func TestProjectRequest(t *testing.T) {
 	}
 
 	// The user's decision, then the list.
-	if _, err := r.Store.Update(tk.ID, func(x *task.Task) error {
-		x.Status, x.Decisions = task.Done, []string{"class -> small", "route -> fix"}
-		return nil
-	}); err != nil {
+	// The runner commits although its stage commits nothing: its done
+	// reaches the main session with the kit's warning first.
+	if _, err := r.Store.Update(tk.ID, func(x *task.Task) error { x.Status = task.Running; return nil }); err != nil {
 		t.Fatal(err)
+	}
+	commitFiles(t, dir, map[string]string{"src/fix.go": "package src\n"})
+	if _, err := r.Report(tk.ID, runner.ReportOptions{Status: task.Done, Summary: "card drafted", Decisions: []string{"class -> small", "route -> fix"}}); err != nil {
+		t.Fatal(err)
+	}
+	events, _, err := r.Store.ReadEventsSince(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := events[len(events)-1]
+	if last.Task != tk.ID || !strings.HasPrefix(last.Summary, "warning: the main checkout of demo-app changed while request runner "+tk.ID+" of GCD-25") ||
+		!strings.HasSuffix(last.Summary, ". card drafted") {
+		t.Errorf("done event: %+v", last)
 	}
 	got, err := runCLI("project", "request", "set", "GCD-25", "ready", "--project", "demo-app", "--by", "Lan")
 	if err != nil || !strings.Contains(got, "request GCD-25 of demo-app is ready (small, fix); committed when you run hrk project adopt finish demo-app") {
@@ -127,7 +139,7 @@ func TestProjectRequest(t *testing.T) {
 		t.Fatalf("request list: %q %v", got, err)
 	}
 	got, err = runCLI("project", "status", "demo-app")
-	if err != nil || !strings.Contains(got, "requests: GCD-25 ready small fix ("+tk.ID+")\n") {
+	if err != nil || !strings.Contains(got, "requests: GCD-25 ready small fix ("+tk.ID+")\nwarning: the main checkout of demo-app changed") {
 		t.Fatalf("status: %q %v", got, err)
 	}
 }

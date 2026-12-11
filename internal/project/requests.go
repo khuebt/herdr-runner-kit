@@ -2,6 +2,8 @@ package project
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -73,14 +75,24 @@ var (
 	// initiativeSlug is the slug of an initiative.
 	initiativeSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 	// contactEmail and contactPhone find personal contact details, which
-	// a request's committed fields never hold. A phone is a run of at
-	// least nine digits with spaces, dots, dashes or brackets, so a date
-	// such as 2026-12-10 is not one.
-	contactEmail = regexp.MustCompile(`[^\s@<>()]+@[^\s@<>()]+\.[A-Za-z]{2,}`)
-	contactPhone = regexp.MustCompile(`\+?[0-9][0-9 ().-]{7,}[0-9]`)
+	// a request's committed fields never hold; hasEmail and hasPhone say
+	// which matches count.
+	contactEmail = regexp.MustCompile(`[^\s@<>():/]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
+	contactPhone = regexp.MustCompile(`\+?\(?[0-9][0-9 ().-]{7,}[0-9]`)
+	// areaCode and dashGroups are the phone-style groupings: an area code
+	// in brackets, such as (028) or (555), or three or more groups of two
+	// to four digits joined by dashes, such as 555-123-4567.
+	areaCode   = regexp.MustCompile(`^\+?\([0-9]{2,4}\)`)
+	dashGroups = regexp.MustCompile(`^[0-9]{2,4}(?:-[0-9]{2,4}){2,}$`)
 	// isoDate is a date such as 2026-12-10, dropped before looking for a
 	// phone, so that a ticket number next to a date is not taken for one.
 	isoDate = regexp.MustCompile(`\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b`)
+	// briefExts are the extensions a saved brief keeps; any other is saved
+	// as .txt.
+	briefExts = []string{
+		".md", ".markdown", ".txt", ".pdf", ".doc", ".docx", ".odt", ".rtf", ".html", ".htm", ".eml",
+		".csv", ".xlsx", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+	}
 )
 
 // Request is one request on a live project, named by its ticket key. The
@@ -98,6 +110,13 @@ type Request struct {
 	// Tasks are the runners started for the request, oldest first. Task
 	// ids are local to this machine, so they live only in kit state.
 	Tasks []string `json:"tasks,omitempty" yaml:"-"`
+	// CheckoutHead and CheckoutState are HEAD of the main checkout and a
+	// hash of its git status when the request runner was spawned, and
+	// CheckoutWarning says how the checkout changed by the time that
+	// runner, which commits nothing, reported. They live only in kit state.
+	CheckoutHead    string `json:"checkoutHead,omitempty" yaml:"-"`
+	CheckoutState   string `json:"checkoutState,omitempty" yaml:"-"`
+	CheckoutWarning string `json:"checkoutWarning,omitempty" yaml:"-"`
 }
 
 // LastTask is the latest runner started for the request, or "".
@@ -188,6 +207,9 @@ func CheckRequestKey(values map[string]string, key string) error {
 	if !IsTicketKey(key) {
 		return fmt.Errorf("request key %q: want a ticket key, the Jira project key, a dash and a number, such as ABC-123", key)
 	}
+	if prefix, number, _ := strings.Cut(key, "-"); strings.HasPrefix(number, "0") {
+		return fmt.Errorf("request key %s: a ticket number has no leading zero, so one ticket has one key; write %s-%s", key, prefix, strings.TrimLeft(number, "0"))
+	}
 	jira := strings.TrimSpace(values["jira.key"])
 	if jira != "" && jiraKey.MatchString(jira) && !strings.HasPrefix(key, jira+"-") {
 		return fmt.Errorf("request key %s does not match the project's ticket pattern %s-<n> (jira.key %s)", key, jira, jira)
@@ -208,26 +230,45 @@ func checkCommittable(fields map[string]string) error {
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		if v := fields[name]; contactEmail.MatchString(v) || hasPhone(v) {
+		if v := fields[name]; hasEmail(v) || hasPhone(v) {
 			return fmt.Errorf("%s looks like it holds personal contact details, which the project's records never keep; name the channel instead, such as \"chat with the support lead\"", name)
 		}
 	}
 	return nil
 }
 
-// hasPhone reports whether s holds a run that reads as a phone number: at
-// least nine digits.
+// hasPhone reports whether s holds a run that reads as a phone number:
+// nine to fifteen digits that start with + or 0, or are grouped as a
+// phone is. A date, a plain long id, an amount grouped by spaces and a
+// dotted timestamp are not one.
 func hasPhone(s string) bool {
 	for _, m := range contactPhone.FindAllString(isoDate.ReplaceAllString(s, ";"), -1) {
+		m = strings.TrimSpace(m)
 		n := 0
 		for _, r := range m {
 			if r >= '0' && r <= '9' {
 				n++
 			}
 		}
-		if n >= 9 {
+		if n < 9 || n > 15 {
+			continue
+		}
+		if strings.HasPrefix(m, "+") || strings.HasPrefix(m, "0") || strings.HasPrefix(m, "(0") ||
+			areaCode.MatchString(m) || dashGroups.MatchString(m) {
 			return true
 		}
+	}
+	return false
+}
+
+// hasEmail reports whether s holds an email address. The user@host: form
+// of a git remote, such as git@bitbucket.org:team/repo.git, is not one.
+func hasEmail(s string) bool {
+	for _, loc := range contactEmail.FindAllStringIndex(s, -1) {
+		if loc[1] < len(s) && s[loc[1]] == ':' {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -287,6 +328,9 @@ func OpenRequest(ctx context.Context, s *state.Store, p state.Project, o Request
 	}
 	brief, name, err := requestBrief(o)
 	if err != nil {
+		return RequestOpened{}, err
+	}
+	if err := checkBriefFolder(p.Path, o.Key); err != nil {
 		return RequestOpened{}, err
 	}
 	rel := path.Join(RequestBriefDir(o.Key), name)
@@ -387,7 +431,10 @@ func ParseBacklogID(s string) (string, error) {
 }
 
 // requestBrief returns the original brief and the file name it is kept
-// under: the brief file's own name, or brief.md for one read from stdin.
+// under: brief.md for one read from stdin, else brief with the file's
+// extension when it is one of briefExts, else brief.txt. The file's own
+// name is never kept, so a brief named CLAUDE.md or AGENTS.md is never
+// loaded as an agent's instructions.
 func requestBrief(o RequestOptions) ([]byte, string, error) {
 	if o.BriefFile == "" {
 		return []byte(strings.TrimSpace(o.BriefText) + "\n"), requestStdinBrief, nil
@@ -399,11 +446,54 @@ func requestBrief(o RequestOptions) ([]byte, string, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil, "", fmt.Errorf("brief %s is empty", o.BriefFile)
 	}
-	name := filepath.Base(o.BriefFile)
-	if name == "." || name == ".." || strings.HasPrefix(name, ".") {
-		return nil, "", fmt.Errorf("brief %s: name the file so its name does not start with a dot", o.BriefFile)
+	return data, BriefName(o.BriefFile), nil
+}
+
+// BriefName is the name a request brief read from file is saved under.
+func BriefName(file string) string {
+	ext := strings.ToLower(filepath.Ext(file))
+	if !slices.Contains(briefExts, ext) {
+		ext = ".txt"
 	}
-	return data, name, nil
+	return "brief" + ext
+}
+
+// checkBriefFolder refuses to keep the brief of request key in root when
+// a folder on its way is a symbolic link, which could lead the brief out
+// of the repository's ignore rules, or when an earlier attempt left files
+// in the brief's folder, naming them.
+func checkBriefFolder(root, key string) error {
+	dir := RequestBriefDir(key)
+	parts := strings.Split(dir, "/")
+	for i := range parts {
+		rel := strings.Join(parts[:i+1], "/")
+		info, err := os.Lstat(filepath.Join(root, rel))
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("check %s: %w", rel, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s in %s is a symbolic link; the kit keeps request briefs only in real folders of the repository, so replace the link with a folder, then run project request again", rel, root)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s in %s is a file, not a folder; move it away, then run project request again", rel, root)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(root, dir))
+	if err != nil {
+		return fmt.Errorf("read %s: %w", dir, err)
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	var left []string
+	for _, e := range entries {
+		left = append(left, filepath.Join(root, dir, e.Name()))
+	}
+	return fmt.Errorf("an earlier attempt left %s behind, and the record holds no request %s; delete it (%s), then run project request again",
+		strings.Join(left, ", "), key, "rm "+shellCommand(left))
 }
 
 // keepIgnored makes git ignore the original briefs of root's requests
@@ -419,9 +509,11 @@ func keepIgnored(ctx context.Context, root, rel string) error {
 		exclude = filepath.Join(root, exclude)
 	}
 	data, err := os.ReadFile(exclude)
+	existed := err == nil
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("read %s: %w", exclude, err)
 	}
+	added := false
 	if !slices.Contains(strings.Split(string(data), "\n"), requestExcludeLine) {
 		if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
 			return fmt.Errorf("create %s: %w", filepath.Dir(exclude), err)
@@ -429,8 +521,18 @@ func keepIgnored(ctx context.Context, root, rel string) error {
 		if err := appendLine(exclude, data, requestExcludeLine); err != nil {
 			return err
 		}
+		added = true
 	}
-	return checkIgnored(ctx, root, rel, ", then run project request again")
+	err = checkIgnored(ctx, root, rel, ", then run project request again")
+	if err != nil && added {
+		// A refused request leaves info/exclude as it found it.
+		if existed {
+			_ = os.Truncate(exclude, int64(len(data)))
+		} else {
+			_ = os.Remove(exclude)
+		}
+	}
+	return err
 }
 
 // removeBrief removes a brief OpenRequest wrote, and its folder when that
@@ -440,17 +542,85 @@ func removeBrief(root, rel string) {
 	_ = os.Remove(filepath.Join(root, path.Dir(rel))) // only when empty
 }
 
-// SetRequestTask records a runner started for request key.
-func SetRequestTask(s *state.Store, name, key, taskID string) error {
+// SetRequestTask records a runner started for request key, with the
+// main checkout's HEAD and status hash at its spawn (see CheckoutMark).
+func SetRequestTask(s *state.Store, name, key, taskID, head, status string) error {
 	_, err := update(s, name, func(rec *Record) error {
 		q, err := findRequest(rec, key)
 		if err != nil {
 			return err
 		}
 		q.Tasks = append(q.Tasks, taskID)
+		q.CheckoutHead, q.CheckoutState, q.CheckoutWarning = head, status, ""
 		return nil
 	})
 	return err
+}
+
+// CheckoutMark returns HEAD of the checkout root and a hash of its git
+// status, untracked files included, leaving out plans/, where a skill may
+// write scratch files. A request runner commits nothing, so the two stay
+// as they are while it works.
+func CheckoutMark(ctx context.Context, root string) (head, status string, err error) {
+	if head, err = git(ctx, root, "rev-parse", "--verify", "-q", "HEAD"); err != nil {
+		return "", "", err
+	}
+	out, err := git(ctx, root, "status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude)plans")
+	if err != nil {
+		return "", "", err
+	}
+	sum := sha256.Sum256([]byte(out))
+	return head, hex.EncodeToString(sum[:8]), nil
+}
+
+// RequestCheckoutWarning compares the main checkout of request runner t's
+// project with the mark taken when t was spawned. When HEAD moved or the
+// files changed, it records the warning on the request and returns it;
+// else it returns "". t is any task: only a request runner with a mark is
+// checked, and a check that cannot run warns nothing.
+func RequestCheckoutWarning(ctx context.Context, s *state.Store, t *task.Task) string {
+	if t.Stage != RequestStage || t.Project == "" {
+		return ""
+	}
+	p, err := s.ProjectByName(t.Project)
+	if err != nil {
+		return ""
+	}
+	rec, err := Load(s, t.Project)
+	if err != nil {
+		return ""
+	}
+	i := slices.IndexFunc(rec.Requests, func(q Request) bool { return q.LastTask() == t.ID && q.CheckoutHead != "" })
+	if i < 0 {
+		return ""
+	}
+	q := rec.Requests[i]
+	head, status, err := CheckoutMark(ctx, p.Path)
+	if err != nil {
+		return ""
+	}
+	var what []string
+	if head != q.CheckoutHead {
+		what = append(what, fmt.Sprintf("HEAD moved from %s to %s", shortSHA(q.CheckoutHead), shortSHA(head)))
+	}
+	if status != q.CheckoutState {
+		what = append(what, "its files changed")
+	}
+	if len(what) == 0 {
+		return ""
+	}
+	text := fmt.Sprintf("warning: the main checkout of %s changed while request runner %s of %s, which commits nothing, worked: %s; check git -C %s log and status",
+		t.Project, t.ID, q.Key, strings.Join(what, " and "), shellCommand([]string{p.Path}))
+	if len(t.After) > 0 {
+		text += fmt.Sprintf(" (it waited for %s, whose work may explain it)", strings.Join(t.After, ", "))
+	}
+	_, _ = update(s, t.Project, func(rec *Record) error {
+		if q, err := findRequest(rec, q.Key); err == nil && q.LastTask() == t.ID {
+			q.CheckoutWarning = text
+		}
+		return nil
+	})
+	return text
 }
 
 // DropRequest takes back a request no runner was started for, the
@@ -489,13 +659,17 @@ func findRequest(rec *Record, key string) (*Request, error) {
 
 // RequestReport is what a request runner reported in its decisions:
 // "class -> <class>", "route -> <route>" and "title -> <title>". A value
-// that is not one the kit knows, or a title holding a secret or contact
-// details, is left out.
+// that is not one the kit knows is left out. A title that looks like it
+// holds a secret or contact details is left out too, and TitleWithheld
+// says so, since the user must then give one.
 type RequestReport struct {
 	Class, Route, Title string
+	TitleWithheld       bool
 }
 
-// ReadRequestReport reads a request runner's decisions.
+// ReadRequestReport reads a request runner's decisions. Any value, an
+// empty one included, is read without failing: the runner read an
+// untrusted brief.
 func ReadRequestReport(decisions []string) RequestReport {
 	var r RequestReport
 	for _, d := range decisions {
@@ -510,12 +684,16 @@ func ReadRequestReport(decisions []string) RequestReport {
 				r.Class = c
 			}
 		case "route":
-			if c := strings.Fields(choice + " ")[0]; CheckRoute(c) == nil {
-				r.Route = c
+			if f := strings.Fields(choice); len(f) > 0 && CheckRoute(f[0]) == nil {
+				r.Route = f[0]
 			}
 		case "title":
-			if t := oneLine(choice); t != "" && checkCommittable(map[string]string{"title": t}) == nil {
-				r.Title = clip(t, maxNote)
+			switch t := oneLine(choice); {
+			case t == "":
+			case checkCommittable(map[string]string{"title": t}) != nil:
+				r.Title, r.TitleWithheld = "", true
+			default:
+				r.Title, r.TitleWithheld = clip(t, maxNote), false
 			}
 		}
 	}
@@ -525,96 +703,130 @@ func ReadRequestReport(decisions []string) RequestReport {
 // RequestMove is the user's move of a request with project request set.
 type RequestMove struct {
 	Key, Status string
-	// Class and Route override what the request runner reported.
-	Class, Route string
-	By, Note     string
-	Now          time.Time
+	// Class and Route override what the request runner reported; they go
+	// only with ready. Title replaces the recorded one.
+	Class, Route, Title string
+	By, Note            string
+	Now                 time.Time
 }
 
+// RequestSet is what SetRequest recorded, and notes for the user.
+type RequestSet struct {
+	Request Request
+	Notes   []string
+}
+
+// settable are the statuses a request leaves through project request set:
+// any status before its work starts.
+var settable = []string{RequestIntake, RequestReady, RequestBacklog, RequestRejected}
+
 // SetRequest moves request o.Key to ready, backlog or rejected, as the
-// user decided. Ready needs a class and a route: given, else the ones the
-// request runner reported, else the ones recorded; a large request takes
-// the initiative route. Rejected needs a note. A request whose work
-// started stays with the kit. Nothing is committed: the record reaches
-// the repository at the next commit point.
-func SetRequest(s *state.Store, name string, o RequestMove) (Request, error) {
+// user decided; a rejected request may come back. Ready needs a class and
+// a route: given, else the ones the request runner reported, else the
+// ones recorded; a large request takes the initiative route; and the
+// request runner must have finished. Rejected needs a note. A request
+// whose work started stays with the kit. Nothing is committed: the record
+// reaches the repository at the next commit point.
+func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) {
 	if !slices.Contains(RequestMoves, o.Status) {
-		return Request{}, fmt.Errorf("unknown status %q: project request set moves a request to %s", o.Status, strings.Join(RequestMoves, ", "))
+		return RequestSet{}, fmt.Errorf("unknown status %q: project request set moves a request to %s", o.Status, strings.Join(RequestMoves, ", "))
 	}
-	o.By, o.Note = oneLine(o.By), clip(oneLine(o.Note), maxNote)
+	o.By, o.Note, o.Title = oneLine(o.By), oneLine(o.Note), oneLine(o.Title)
 	o.Class, o.Route = strings.TrimSpace(o.Class), strings.TrimSpace(o.Route)
+	if (o.Class != "" || o.Route != "") && o.Status != RequestReady {
+		return RequestSet{}, errors.New("--class and --route go only with ready")
+	}
 	if o.Class != "" {
 		if err := checkRequestClass(o.Class); err != nil {
-			return Request{}, fmt.Errorf("--%w", err)
+			return RequestSet{}, fmt.Errorf("--%w", err)
 		}
 	}
 	if o.Route != "" {
 		if err := CheckRoute(o.Route); err != nil {
-			return Request{}, fmt.Errorf("--%w", err)
+			return RequestSet{}, fmt.Errorf("--%w", err)
 		}
 	}
 	if o.By == "" {
-		return Request{}, errors.New("name who decided with --by")
+		return RequestSet{}, errors.New("name who decided with --by")
 	}
 	if o.Status == RequestRejected && o.Note == "" {
-		return Request{}, errors.New("say why with --note")
+		return RequestSet{}, errors.New("say why with --note")
 	}
-	if err := checkCommittable(map[string]string{"--note": o.Note, "--by": o.By}); err != nil {
-		return Request{}, err
+	// Check the whole values, then clip, so a secret cut in half is never
+	// committed.
+	if err := checkCommittable(map[string]string{"--note": o.Note, "--by": o.By, "--title": o.Title}); err != nil {
+		return RequestSet{}, err
 	}
+	o.Note, o.Title = clip(o.Note, maxNote), clip(o.Title, maxNote)
 	if o.Now.IsZero() {
 		o.Now = time.Now()
 	}
 	rec, err := Load(s, name)
 	if err != nil {
-		return Request{}, err
+		return RequestSet{}, err
 	}
 	if err := requireLive(rec); err != nil {
-		return Request{}, err
+		return RequestSet{}, err
 	}
 	q, err := findRequest(&rec, o.Key)
 	if err != nil {
-		return Request{}, err
+		return RequestSet{}, err
 	}
 	report := RequestReport{}
-	if t := q.LastTask(); t != "" {
-		if tk, err := s.Get(t); err == nil {
+	if id := q.LastTask(); id != "" {
+		tk, err := s.Get(id)
+		switch {
+		case err != nil:
+		case !tk.Status.Terminal() && o.Status == RequestReady:
+			return RequestSet{}, fmt.Errorf("the request runner %s of %s is %s and has not drafted the card yet; wait for its report (hrk wait), then set it ready", id, q.Key, tk.Status)
+		default:
 			report = ReadRequestReport(tk.Decisions)
 		}
 	}
-	var out Request
+	var out RequestSet
 	_, err = Update(s, name, func(rec *Record) error {
 		q, err := findRequest(rec, o.Key)
 		if err != nil {
 			return err
 		}
-		if !slices.Contains([]string{RequestIntake, RequestReady, RequestBacklog}, q.Status) {
+		if !slices.Contains(settable, q.Status) {
 			return fmt.Errorf("%s is %s: its work has started, so the kit moves it from here on", q.Key, q.Status)
 		}
 		if q.Status == o.Status {
 			return fmt.Errorf("%s is already %s", q.Key, q.Status)
 		}
-		q.Class = firstOf(o.Class, report.Class, q.Class)
-		q.Route = firstOf(o.Route, report.Route, q.Route)
-		if q.Title == "" {
+		if o.Status == RequestReady {
+			q.Class = firstOf(o.Class, report.Class, q.Class)
+			q.Route = firstOf(o.Route, report.Route, q.Route)
+		}
+		switch {
+		case o.Title != "":
+			q.Title = o.Title
+		case q.Title == "" && report.Title != "":
 			q.Title = report.Title
+		case q.Title == "" && report.TitleWithheld:
+			out.Notes = append(out.Notes, fmt.Sprintf("note: the title the request runner reported for %s looks like it holds a secret or contact details, so it was not recorded and %s stays untitled; give one with --title", q.Key, q.Key))
 		}
 		if o.Status == RequestReady {
 			if err := checkReady(*q); err != nil {
 				return err
 			}
 		}
+		from := q.Status
 		q.Status = o.Status
 		text := fmt.Sprintf("request %s set %s", q.Key, q.Status)
 		if o.Status == RequestReady {
 			text += fmt.Sprintf(" (%s, %s)", q.Class, q.Route)
+		}
+		if from == RequestRejected {
+			text += " after it was rejected"
 		}
 		text += " by " + o.By
 		if o.Note != "" {
 			text += ": " + o.Note
 		}
 		rec.Decisions = append(rec.Decisions, Decision{At: stamp(o.Now), Text: text})
-		out = *q
+		out.Request = *q
 		return nil
 	})
 	return out, err
@@ -696,8 +908,9 @@ func OpenRequests(rec Record) []Request {
 }
 
 // requestsLine lists the open requests: "GCD-25 intake (t12) · GCD-26
-// ready small fix".
-func requestsLine(reqs []Request) string {
+// ready small fix (started t14)". started maps a request key to the latest
+// task carrying its ticket other than its request runner.
+func requestsLine(reqs []Request, started map[string]string) string {
 	var parts []string
 	for _, q := range reqs {
 		if !requestOpen(q.Status) {
@@ -710,7 +923,10 @@ func requestsLine(reqs []Request) string {
 		if q.Route != "" {
 			words = append(words, q.Route)
 		}
-		if t := q.LastTask(); t != "" {
+		switch t := q.LastTask(); {
+		case q.Status == RequestReady && started[q.Key] != "":
+			words = append(words, "(started "+started[q.Key]+")")
+		case t != "":
 			words = append(words, "("+t+")")
 		}
 		parts = append(parts, strings.Join(words, " "))
@@ -733,4 +949,17 @@ func draftedRequest(rec Record, tasks []*task.Task) (*Request, string) {
 		}
 	}
 	return nil, ""
+}
+
+// startedRequests maps the key of each request of project name to the
+// latest of its tasks that carries the key as its ticket and is not its
+// request runner: the work spawned for it.
+func startedRequests(name string, tasks []*task.Task) map[string]string {
+	started := map[string]string{}
+	for _, t := range tasks {
+		if t.Project == name && t.Ticket != "" && t.Stage != RequestStage {
+			started[t.Ticket] = t.ID // tasks come in creation order: the last one wins
+		}
+	}
+	return started
 }

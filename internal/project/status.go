@@ -77,10 +77,12 @@ type Report struct {
 	Audit *task.Task
 	// Drafted is the first request of a live project whose request runner
 	// DraftTask is done, so its card waits for the user; Ready is the first
-	// request the user made ready.
+	// request the user made ready that no task carrying its ticket works
+	// on yet; Started maps a request key to the latest such task.
 	Drafted   *Request
 	DraftTask string
 	Ready     *Request
+	Started   map[string]string
 	Now       time.Time
 }
 
@@ -112,7 +114,8 @@ func Status(rec *Record, reg state.Project, tasks []*task.Task, now time.Time) R
 	if rec != nil && rec.Live() {
 		r.Stage = ModeLive // a live project runs no discovery stage
 		r.Drafted, r.DraftTask = draftedRequest(*rec, tasks)
-		if i := slices.IndexFunc(rec.Requests, func(q Request) bool { return q.Status == RequestReady }); i >= 0 {
+		r.Started = startedRequests(reg.Name, tasks)
+		if i := slices.IndexFunc(rec.Requests, func(q Request) bool { return q.Status == RequestReady && r.Started[q.Key] == "" }); i >= 0 {
 			r.Ready = &rec.Requests[i]
 		}
 	}
@@ -200,7 +203,12 @@ func (r Report) Text() string {
 		if r.BaseWarning != "" {
 			b.WriteString("warning: " + r.BaseWarning + "\n")
 		}
-		b.WriteString("requests: " + requestsLine(rec.Requests) + "\n")
+		b.WriteString("requests: " + requestsLine(rec.Requests, r.Started) + "\n")
+		for _, q := range rec.Requests {
+			if requestOpen(q.Status) && q.CheckoutWarning != "" {
+				b.WriteString(oneLine(q.CheckoutWarning) + "\n")
+			}
+		}
 	} else {
 		r.writeLifecycle(&b)
 		r.writeAdoption(&b)
