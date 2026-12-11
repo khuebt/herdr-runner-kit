@@ -54,9 +54,8 @@ func TestTemplateEveryStageRendersForBothHarnesses(t *testing.T) {
 			}
 		}
 		outputs, err := s.RenderOutputs(milestoneStageData(rec))
-		// The adoption audit is read-only: it writes in its out folder alone.
-		if err != nil || len(outputs) == 0 && s.Name != AdoptAuditStage {
-			t.Errorf("%s outputs = %v, %v", s.Name, outputs, err)
+		if err != nil || len(outputs) == 0 && !s.NoCommit || len(outputs) > 0 && s.NoCommit {
+			t.Errorf("%s outputs = %v, %v (commits nothing: %v)", s.Name, outputs, err, s.NoCommit)
 		}
 		for _, o := range outputs {
 			if !strings.HasPrefix(o, "handbook/") && (!s.Code || !slices.Contains([]string{"AGENTS.md", "CLAUDE.md"}, o)) {

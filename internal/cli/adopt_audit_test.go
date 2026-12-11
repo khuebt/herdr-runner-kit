@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -68,6 +69,12 @@ func TestProjectAdoptRegistersAndSpawnsTheAudit(t *testing.T) {
 	if _, err := adoptCmd(t, r, adoptRun{Path: dir, Name: "demo-app", Team: "huge"}); err == nil || !strings.Contains(err.Error(), "team") {
 		t.Fatalf("adopt with a bad team: %v", err)
 	}
+	if _, err := adoptCmd(t, r, adoptRun{Path: dir, Name: "demo-app", Team: project.TeamSmall, Agent: "bogus"}); err == nil {
+		t.Fatal("adopt with a bad agent")
+	}
+	if list, _ := r.Store.Projects(); len(list) != 0 {
+		t.Fatalf("a refused agent left a registration: %v", list)
+	}
 
 	out, err := adoptCmd(t, r, adoptRun{Path: dir, Name: "demo-app", Team: project.TeamSmall})
 	if err != nil {
@@ -102,9 +109,15 @@ func TestProjectAdoptRegistersAndSpawnsTheAudit(t *testing.T) {
 
 	// Run again, it keeps the registration and refuses a second audit
 	// while the first has not ended.
-	if _, err := adoptCmd(t, r, adoptRun{Path: dir, Team: project.TeamSmall}); err == nil ||
+	if _, err := adoptCmd(t, r, adoptRun{Path: dir, Team: project.TeamLarge}); err == nil ||
 		!strings.Contains(err.Error(), "the adoption audit "+audit.ID+" of demo-app is") {
 		t.Fatalf("a second audit: %v", err)
+	}
+	if _, err := adoptCmd(t, r, adoptRun{Path: dir, Team: project.TeamLarge, Agent: "bogus"}); err == nil {
+		t.Fatal("adopt a registered project with a bad agent")
+	}
+	if rec, _ := project.Load(r.Store, "demo-app"); rec.Team != project.TeamSmall {
+		t.Fatalf("a refused adopt changed the team to %q", rec.Team)
 	}
 	if _, err := r.Store.Update(audit.ID, func(x *task.Task) error { x.Status = task.Done; return nil }); err != nil {
 		t.Fatal(err)
@@ -118,6 +131,52 @@ func TestProjectAdoptRegistersAndSpawnsTheAudit(t *testing.T) {
 	}
 	if rec, _ := project.Load(r.Store, "demo-app"); rec.Team != project.TeamLarge {
 		t.Errorf("the team given was not recorded: %q", rec.Team)
+	}
+
+	// A separate repository inside the project's folder is not taken for
+	// the project, and nothing changes.
+	nested := filepath.Join(dir, "services", "api")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, nested, "init", "-q", "-b", "main")
+	if _, err := adoptCmd(t, r, adoptRun{Path: nested, Team: project.TeamSolo}); err == nil ||
+		!strings.Contains(err.Error(), "is a git repository of its own inside project demo-app") {
+		t.Fatalf("adopt a nested repository: %v", err)
+	}
+	if rec, _ := project.Load(r.Store, "demo-app"); rec.Team != project.TeamLarge {
+		t.Fatalf("adopting a nested repository changed the team to %q", rec.Team)
+	}
+	// A folder of the project's own repository is the project.
+	all, _ := r.Store.List()
+	for _, x := range all {
+		if _, err := r.Store.Update(x.ID, func(y *task.Task) error { y.Status = task.Done; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := adoptCmd(t, r, adoptRun{Path: filepath.Join(dir, "docs")}); err != nil || !strings.Contains(out, "demo-app is registered already at "+dir) {
+		t.Fatalf("adopt from a folder of the project: %q %v", out, err)
+	}
+
+	// A graduated project is refused before any audit.
+	if _, err := project.Update(r.Store, "demo-app", func(rec *project.Record) error {
+		rec.Graduated = &project.Graduated{At: audit.CreatedAt}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := r.Store.List()
+	if _, err := adoptCmd(t, r, adoptRun{Path: dir}); err == nil || !strings.Contains(err.Error(), "graduated") {
+		t.Fatalf("adopt a graduated project: %v", err)
+	}
+	if after, _ := r.Store.List(); len(after) != len(before) {
+		t.Fatalf("a graduated project got an audit: %d tasks, was %d", len(after), len(before))
+	}
+	if _, err := project.Update(r.Store, "demo-app", func(rec *project.Record) error { rec.Graduated = nil; return nil }); err != nil {
+		t.Fatal(err)
 	}
 
 	// A live project is not audited again.
@@ -204,5 +263,49 @@ func TestProjectAdoptDecideCommand(t *testing.T) {
 	}
 	if out, err := runCLI("project", "adopt", "facts", dir); err != nil || !strings.Contains(out, "default branch: main") {
 		t.Errorf("adopt facts: %q %v", out, err)
+	}
+}
+
+// A gaps file in an audit runner's out folder is imported as that
+// runner's latest report; a later report asks for a new import.
+func TestProjectAdoptDecideImportsTheAuditsReport(t *testing.T) {
+	r, dir := adoptRunner(t)
+	t.Setenv("HRK_TASK", "")
+	if _, err := adoptCmd(t, r, adoptRun{Path: dir, Name: "demo-app", Team: project.TeamSolo}); err != nil {
+		t.Fatal(err)
+	}
+	tasks, _ := r.Store.List()
+	audit := tasks[0]
+	finished := audit.CreatedAt.Add(time.Minute)
+	if _, err := r.Store.Update(audit.ID, func(x *task.Task) error { x.Status, x.FinishedAt = task.Done, finished; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(r.OutDir(audit.ID), project.GapsFile)
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("gaps: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := runCLI("project", "status", "demo-app"); !strings.Contains(out, "adoption audit: "+audit.ID+" is done") {
+		t.Fatalf("status before the import:\n%s", out)
+	}
+	out, err := runIn("", "project", "adopt", "decide", "demo-app", "--import-gaps", file)
+	if err != nil || !strings.Contains(out, "imported 0 adoption gap(s) into demo-app from the audit "+audit.ID+"\n") {
+		t.Fatalf("import: %q %v", out, err)
+	}
+	rec, _ := project.Load(r.Store, "demo-app")
+	if rec.Adoption.AuditTask != audit.ID || !rec.Adoption.AuditReport.Equal(finished) {
+		t.Fatalf("adoption = %+v", rec.Adoption)
+	}
+	if out, _ := runCLI("project", "status", "demo-app"); strings.Contains(out, "adoption audit:") {
+		t.Fatalf("status after the import:\n%s", out)
+	}
+	// A revision's later report is not imported yet.
+	if _, err := r.Store.Update(audit.ID, func(x *task.Task) error { x.FinishedAt = finished.Add(time.Hour); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := runCLI("project", "status", "demo-app"); !strings.Contains(out, "adoption audit: "+audit.ID+" is done; its gaps are not imported yet") {
+		t.Fatalf("status after a revision:\n%s", out)
 	}
 }

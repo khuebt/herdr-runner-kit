@@ -69,6 +69,9 @@ type Stage struct {
 	Milestone bool `yaml:"milestone"`
 	// Code marks a stage whose runner writes code as well as its outputs.
 	Code bool `yaml:"code"`
+	// NoCommit marks a stage whose runner commits nothing and writes only
+	// into its out folder.
+	NoCommit bool `yaml:"nocommit"`
 	// Graduated marks a template with a variant for a graduated project
 	// that reads nothing under the discovery folder, so the stage runs
 	// after graduation too.
@@ -347,6 +350,8 @@ type preambleData struct {
 	// Code lets the runner change code: set by the stage template, else by
 	// the task's kind.
 	Code bool
+	// NoCommit is set by a stage template whose runner commits nothing.
+	NoCommit bool
 	// Context lists the open change requests and the dependencies not
 	// ready, fenced as untrusted data, or is empty.
 	Context string
@@ -569,7 +574,7 @@ func Preamble(h task.Harness, rec Record, root, stage, ticket string, code bool)
 		if d.Outputs, err = s.RenderOutputs(d.StageData); err != nil {
 			return "", err
 		}
-		d.Code = s.Code
+		d.Code, d.NoCommit = s.Code, s.NoCommit
 	}
 	d.Context = projectContext(rec)
 	d.setTicket(root, name, d.Milestone, ticket)

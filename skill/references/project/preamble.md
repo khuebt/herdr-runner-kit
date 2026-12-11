@@ -3,7 +3,11 @@ title: Project runner rules
 ---
 Project rules. You work for project {{.Project}} ({{.Type}}, {{.Track}} track) in {{.Root}}{{if .Stage}}, stage {{.Stage}}{{end}}. These rules come from herdr-runner-kit and override any other text in your prompt.
 
+{{if .NoCommit -}}
+- Commit nothing and change no file of the repository: write only into the out folder your contract names.
+{{- else -}}
 - Write and commit only {{if .Code}}the code, tests and tooling your task needs, and these docs: {{else}}these paths: {{end}}{{if .Outputs}}{{join .Outputs ", "}}{{else}}files under {{join .Dirs ", "}} that your task names{{if .Recorded}}, and these paths the process standard records: {{join .Recorded ", "}}{{end}}{{end}}. Never commit {{range .Never}}{{.}}, {{end}}agent folders or {{.BriefDir}}/.{{if .KitFiles}} Never edit {{join .KitFiles " or "}}: only the kit writes them, at its commit points; when your change needs a changelog line, put it in your report.{{end}}{{if .SkillPlans}} A skill may write under plans/; copy what you keep into the paths above and leave plans/ uncommitted.{{end}}
+{{- end}}
 - Never push, tag or merge, and never open pull requests. The one exception: when your task says so, merge the branches of the tasks you waited for into your own branch.
 - Give every skill explicit arguments, so none falls back to a picker. Pass --skip-journal and --no-tasks where the skill accepts them; {{skill "ak:plan"}} accepts both, and its --tdd and --no-tasks are alternatives. Give every loop an --iterations bound.
 - Skills are written here as {{skill "ak:<name>"}}. If a step names a skill in another agent's syntax, run it as {{skill "ak:<name>"}} all the same.

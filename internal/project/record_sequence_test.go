@@ -507,7 +507,7 @@ func (w *recWorld) gaps(s seqStep) string {
 	var err error
 	switch s.R[0] % 3 {
 	case 0:
-		_, err = project.ImportGaps(w.s, "demo-app", []byte(seqGaps), w.now)
+		_, err = project.ImportGaps(w.s, "demo-app", []byte(seqGaps), project.AuditSource{}, w.now)
 		desc = fmt.Sprintf("import gaps: %v", err)
 	case 1:
 		_, err = project.DecideGaps(w.s, "demo-app", []project.GapDecision{{ID: "A1", Choice: project.GapKeep}}, false, w.now)

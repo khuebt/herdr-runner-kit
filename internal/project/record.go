@@ -207,10 +207,16 @@ const ModeLive = "live"
 type Adoption struct {
 	Commit string    `json:"commit,omitempty" yaml:"commit,omitempty"`
 	At     time.Time `json:"at,omitzero" yaml:"at,omitempty"`
-	// Imported is when the audit's gaps were last imported, so an audit
-	// that ended after it is known to be imported yet.
+	// Imported is when the audit's gaps were last imported.
 	Imported time.Time `json:"imported,omitzero" yaml:"imported,omitempty"`
-	Gaps     []Gap     `json:"gaps,omitempty" yaml:"gaps,omitempty"`
+	// AuditTask is the adopt-audit task whose gaps file was imported last,
+	// and AuditReport the time of its done report then, "" and zero for a
+	// file from no audit task. A later report of that task, or a newer
+	// audit task, is not imported yet. Task ids are local to this
+	// machine, so both live only in kit state.
+	AuditTask   string    `json:"auditTask,omitempty" yaml:"-"`
+	AuditReport time.Time `json:"auditReport,omitzero" yaml:"-"`
+	Gaps        []Gap     `json:"gaps,omitempty" yaml:"gaps,omitempty"`
 }
 
 // Gap is one difference the adoption audit found between what a
@@ -224,10 +230,13 @@ type Gap struct {
 	Evidence    string   `json:"evidence" yaml:"evidence"`
 	Options     []string `json:"options" yaml:"options"`
 	Recommended string   `json:"recommended" yaml:"recommended"`
+	// Proposed is the audit's value for the recommended option, as the
+	// gaps file gave it; a decision never changes it.
+	Proposed string `json:"proposed,omitempty" yaml:"proposed,omitempty"`
 	// Choice is the decided option, "" while the gap is undecided.
 	Choice string `json:"choice,omitempty" yaml:"choice,omitempty"`
-	// Value is what to record for the gap: the audit's value for its
-	// recommended option until a decision gives another.
+	// Value is what the decision records for the gap: "" while undecided,
+	// for a skip, or when the decision gives nothing to record.
 	Value string `json:"value,omitempty" yaml:"value,omitempty"`
 	// Human marks a gap only the user decides: no accept-recommended
 	// takes it.

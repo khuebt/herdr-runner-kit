@@ -52,7 +52,7 @@ func TestParseGaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(gaps) != 3 || gaps[0].ID != "A1" || !gaps[0].Human || gaps[1].Value != "master" || gaps[2].Recommended != GapSkip {
+	if len(gaps) != 3 || gaps[0].ID != "A1" || !gaps[0].Human || gaps[1].Proposed != "master" || gaps[1].Value != "" || gaps[2].Recommended != GapSkip {
 		t.Fatalf("gaps = %+v", gaps)
 	}
 	if got := gaps[0].Actual; got != "PRs merge into master and deploy-live.sh pulls master on the server" {
@@ -86,6 +86,9 @@ func TestParseGaps(t *testing.T) {
 		{"secret in the value", strings.Replace(gapsYAML, "value: master", "value: https://ci:hunter2hunter2@example.com/x", 1), "the value of A2"},
 		{"value the process key refuses", strings.Replace(gapsYAML, "value: master", "value: origin/master", 1), "the value of A2: branch.base"},
 		{"too many", many, "more than 50"},
+		{"a second document", gapsYAML + "---\ngaps: []\n", "more than one YAML document"},
+		{"control character in the text", strings.Replace(gapsYAML, "area: branch.base", `area: "x\e[31mRED"`, 1), "A2 area holds a control character"},
+		{"control character in the value", strings.Replace(gapsYAML, "value: master", `value: "v\0\a"`, 1), "the value of A2 holds a control character"},
 	} {
 		_, err := ParseGaps([]byte(c.doc))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -119,6 +122,8 @@ func TestParseGapDecisions(t *testing.T) {
 		{"A1 keep\nA1 move", "line 2: A1 is decided twice"},
 		{`A1 keep "unclosed`, "line 1: the value of A1 is not one quoted string"},
 		{`A1 keep "a" b`, "line 1: the value of A1 is not one quoted string"},
+		{`A1 keep "a\x1b[2Jb"`, "line 1: the value of A1 holds a control character"},
+		{"A1 keep a\x1b[2Jb", "line 1 holds a control character"},
 	} {
 		if _, err := ParseGapDecisions(c.text); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%q: err = %v, want %q", c.text, err, c.want)
@@ -164,7 +169,7 @@ func TestImportAndDecideGaps(t *testing.T) {
 	if _, err := DecideGaps(s, "demo-app", nil, false, adoptedAt); err == nil || !strings.Contains(err.Error(), "--accept-recommended") {
 		t.Fatalf("decide nothing: %v", err)
 	}
-	done, err := ImportGaps(s, "demo-app", []byte(gapsYAML), adoptedAt)
+	done, err := ImportGaps(s, "demo-app", []byte(gapsYAML), AuditSource{}, adoptedAt)
 	if err != nil || len(done.Gaps) != 3 || done.Kept != 0 {
 		t.Fatalf("import: %+v %v", done, err)
 	}
@@ -230,6 +235,43 @@ func TestImportAndDecideGaps(t *testing.T) {
 		t.Errorf("A2 changed = %+v", g)
 	}
 
+	// Moving away from the recommendation and back again without a value
+	// records the audit's proposal again, which no decision overwrites.
+	if _, err := decideGaps(s, "A1 move", false); err != nil {
+		t.Fatal(err)
+	}
+	if g := gapByID(t, load(t, s), "A1"); g.Choice != GapMove || g.Value != "" || g.Proposed == "" {
+		t.Errorf("A1 moved = %+v", g)
+	}
+	if _, err := decideGaps(s, "A1 keep", false); err != nil {
+		t.Fatal(err)
+	}
+	proposal := "PR into master, deploy with deploy-live.sh; each deploy is a release"
+	if g := gapByID(t, load(t, s), "A1"); g.Choice != GapKeep || g.Value != proposal || g.Proposed != proposal {
+		t.Errorf("A1 kept again = %+v", g)
+	}
+	// An empty value records nothing for the gap, and the proposal stays.
+	if _, err := decideGaps(s, `A1 keep ""`, false); err != nil {
+		t.Fatal(err)
+	}
+	if g := gapByID(t, load(t, s), "A1"); g.Choice != GapKeep || g.Value != "" || g.Proposed != proposal {
+		t.Errorf("A1 kept with nothing to record = %+v", g)
+	}
+	// A re-import keeps that decision and its empty value, and the
+	// proposal it holds stays the audit's.
+	if done, err := ImportGaps(s, "demo-app", []byte(gapsYAML), AuditSource{}, adoptedAt); err != nil || done.Kept != 2 {
+		t.Fatalf("re-import: %+v %v", done, err)
+	}
+	if g := gapByID(t, load(t, s), "A1"); g.Choice != GapKeep || g.Value != "" || g.Proposed != proposal {
+		t.Errorf("A1 after a re-import = %+v", g)
+	}
+	if _, err := decideGaps(s, "A1 keep", false); err != nil {
+		t.Fatal(err)
+	}
+	if g := gapByID(t, load(t, s), "A1"); g.Value != proposal {
+		t.Errorf("A1 kept after a re-import = %+v", g)
+	}
+
 	// With every gap for the user decided, the rest takes its recommended
 	// option and the audit's value.
 	if d, err = decideGaps(s, "", true); err != nil || len(d.Accepted) != 1 || d.Accepted[0].ID != "A3" || len(d.Undecided) != 0 {
@@ -250,7 +292,7 @@ func TestImportAndDecideGaps(t *testing.T) {
 	// A new import keeps the decisions of gaps it holds unchanged and
 	// drops those of changed ones.
 	changed := strings.Replace(gapsYAML, "actual: no pull request template", "actual: a template nobody uses", 1)
-	if done, err = ImportGaps(s, "demo-app", []byte(changed), adoptedAt.Add(time.Hour)); err != nil || done.Kept != 2 {
+	if done, err = ImportGaps(s, "demo-app", []byte(changed), AuditSource{}, adoptedAt.Add(time.Hour)); err != nil || done.Kept != 2 {
 		t.Fatalf("second import: %+v %v", done, err)
 	}
 	rec = load(t, s)
@@ -269,7 +311,7 @@ func TestGapsRefusedOnALiveProject(t *testing.T) {
 	if err := Save(s, rec); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ImportGaps(s, "demo-app", []byte(gapsYAML), adoptedAt); err == nil || !strings.Contains(err.Error(), "demo-app is a live project already") {
+	if _, err := ImportGaps(s, "demo-app", []byte(gapsYAML), AuditSource{}, adoptedAt); err == nil || !strings.Contains(err.Error(), "demo-app is a live project already") {
 		t.Errorf("import on a live project: %v", err)
 	}
 	if _, err := decideGaps(s, "A1 keep", false); err == nil || !strings.Contains(err.Error(), "demo-app is a live project already") {
@@ -291,7 +333,11 @@ func TestRecordValidatesGaps(t *testing.T) {
 		{"choice not offered", func(r *Record) { r.Adoption.Gaps[2].Choice, r.Adoption.Gaps[2].At = GapKeep, adoptedAt }, `A3 is decided "keep"`},
 		{"choice without a time", func(r *Record) { r.Adoption.Gaps[0].Choice = GapKeep }, "A1 is decided with no time"},
 		{"time without a choice", func(r *Record) { r.Adoption.Gaps[0].At = adoptedAt }, "A1 has a decision time but no choice"},
-		{"skip with a value", func(r *Record) { r.Adoption.Gaps[1].Choice, r.Adoption.Gaps[1].At = GapSkip, adoptedAt }, "A2 is skipped, which records no value"},
+		{"skip with a value", func(r *Record) {
+			r.Adoption.Gaps[1].Choice, r.Adoption.Gaps[1].Value, r.Adoption.Gaps[1].At = GapSkip, "master", adoptedAt
+		}, "A2 is skipped, which records no value"},
+		{"value without a choice", func(r *Record) { r.Adoption.Gaps[1].Value = "master" }, "A2 has a value but no choice"},
+		{"proposal for a recommended skip", func(r *Record) { r.Adoption.Gaps[2].Proposed = "x" }, "A3 recommends skip"},
 		{"live with a gap undecided", func(r *Record) {
 			r.Mode, r.Adoption.Commit, r.Adoption.At = ModeLive, "abc", adoptedAt
 		}, "a live project has no undecided adoption gap, but A1 is undecided"},
@@ -321,7 +367,7 @@ func TestRecordVersion6RoundTripsAnAdoptionUnderWay(t *testing.T) {
 	if rec := load(t, s); rec.ManifestVersion != 5 || rec.Adoption != nil {
 		t.Fatalf("version 5 record: %+v", rec)
 	}
-	if _, err := ImportGaps(s, "demo-app", []byte(gapsYAML), adoptedAt); err != nil {
+	if _, err := ImportGaps(s, "demo-app", []byte(gapsYAML), AuditSource{}, adoptedAt); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := decideGaps(s, "A1 move \"release/<date> branches\"", false); err != nil {
@@ -384,7 +430,15 @@ func TestAdoptFinishNeedsTheGapsImportedAndDecided(t *testing.T) {
 		t.Fatalf("finish before the import: %v", err)
 	}
 
-	if _, err := ImportGaps(s, "demo-app", []byte(gapsYAML), time.Now()); err != nil {
+	// A file imported from no audit task, or from the audit before its
+	// latest report, leaves it pending.
+	if _, err := ImportGaps(s, "demo-app", []byte(gapsYAML), AuditSource{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "its gaps are not imported") {
+		t.Fatalf("finish after importing a file of no audit: %v", err)
+	}
+	if _, err := ImportGaps(s, "demo-app", []byte(gapsYAML), AuditSource{Task: audit.ID, Report: adoptedAt}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	before := recordJSON(t, s)
@@ -440,17 +494,73 @@ func TestPendingAudit(t *testing.T) {
 	if PendingAudit(rec, tasks()) != nil {
 		t.Fatalf("failed audit %s is pending", failed.ID)
 	}
+	first := time.Date(2026, 12, 11, 5, 0, 0, 0, time.UTC)
 	done := auditTask(t, s, task.Done, "/x/audit.md", "/x/gaps.yaml")
+	setFinished := func(id string, status task.Status, at time.Time) {
+		t.Helper()
+		if _, err := s.Update(id, func(x *task.Task) error { x.Status, x.FinishedAt = status, at; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFinished(done.ID, task.Done, first)
 	if got := PendingAudit(rec, tasks()); got == nil || got.ID != done.ID || AuditGapsPath(got) != "/x/gaps.yaml" {
 		t.Fatalf("pending = %+v", got)
 	}
-	rec.Adoption = &Adoption{Imported: done.CreatedAt}
+	rec.Adoption = &Adoption{Imported: first.Add(time.Hour), AuditTask: done.ID, AuditReport: first}
 	if PendingAudit(rec, tasks()) != nil {
 		t.Fatal("an imported audit is pending")
 	}
-	again := auditTask(t, s, task.Done)
+
+	// A revision sent to the kept runner, then a new done report: the
+	// import of the first report no longer covers it, though it came
+	// after the task was created.
+	setFinished(done.ID, task.Running, time.Time{})
+	if PendingAudit(rec, tasks()) != nil {
+		t.Fatal("an audit at work is pending")
+	}
+	setFinished(done.ID, task.Done, first.Add(2*time.Hour))
+	if got := PendingAudit(rec, tasks()); got == nil || got.ID != done.ID {
+		t.Fatalf("a revised audit is not pending: %+v", got)
+	}
+	rec.Adoption.AuditReport = first.Add(2 * time.Hour)
+	if PendingAudit(rec, tasks()) != nil {
+		t.Fatal("the revised audit, imported, is pending")
+	}
+
+	// A second audit: importing the first one's file while it runs does
+	// not cover it once it is done.
+	again := auditTask(t, s, task.Running)
+	rec.Adoption = &Adoption{Imported: first.Add(3 * time.Hour), AuditTask: done.ID, AuditReport: first.Add(2 * time.Hour)}
+	setFinished(again.ID, task.Done, first.Add(4*time.Hour))
 	if got := PendingAudit(rec, tasks()); got == nil || got.ID != again.ID || AuditGapsPath(got) != "" {
-		t.Fatalf("a later audit is not pending: %+v", got)
+		t.Fatalf("the second audit is not pending: %+v", got)
+	}
+}
+
+func TestAuditTaskFor(t *testing.T) {
+	s := gapStore(t)
+	audit := auditTask(t, s, task.Done)
+	out := filepath.Join(s.TaskDir(audit.ID), "out")
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(out, GapsFile)
+	if err := os.WriteFile(file, []byte(gapsYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := AuditTaskFor(s, "demo-app", file); err != nil || got == nil || got.ID != audit.ID {
+		t.Errorf("file in the out folder: %+v %v", got, err)
+	}
+	elsewhere := filepath.Join(t.TempDir(), GapsFile)
+	if got, err := AuditTaskFor(s, "demo-app", elsewhere); err != nil || got != nil {
+		t.Errorf("file of no audit: %+v %v", got, err)
+	}
+	named := auditTask(t, s, task.Done, elsewhere)
+	if got, err := AuditTaskFor(s, "demo-app", elsewhere); err != nil || got == nil || got.ID != named.ID {
+		t.Errorf("file a report names: %+v %v", got, err)
+	}
+	if got, err := AuditTaskFor(s, "other-app", file); err != nil || got != nil {
+		t.Errorf("file of another project's audit: %+v %v", got, err)
 	}
 }
 
@@ -460,7 +570,7 @@ func TestAdoptAuditStageRenders(t *testing.T) {
 	rec := load(t, s)
 	rec.Team = TeamSmall
 	stage := mustStage(t, AdoptAuditStage)
-	if stage.Kind != "report" || stage.Code || stage.Milestone || len(stage.Requires) != 0 {
+	if stage.Kind != "report" || !stage.NoCommit || stage.Code || stage.Milestone || len(stage.Requires) != 0 {
 		t.Errorf("stage = %+v", stage)
 	}
 	d := stageData(rec, "")
@@ -474,7 +584,7 @@ func TestAdoptAuditStageRenders(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, want := range []string{
-			"Adoption audit for project demo-app in " + dir, "read-only", "audit.md and gaps.yaml in the out folder",
+			"Adoption audit for project demo-app in " + dir, "read-only", "write only into the out folder your report rules name: audit.md, gaps.yaml",
 			"hrk heavy -- <command>", "pass, fail", "could-not-run", "`recommended`", "`human`", "keep", "move", "skip",
 			"hrk project adopt decide demo-app --import-gaps <path>", "The process checklist for a small team", "jira.key",
 			"```untrusted-data\n", "default branch",
@@ -486,11 +596,34 @@ func TestAdoptAuditStageRenders(t *testing.T) {
 		if outputs, err := stage.RenderOutputs(d); err != nil || len(outputs) != 0 {
 			t.Errorf("the read-only audit writes %v, %v", outputs, err)
 		}
+		if !strings.Contains(got, "never under plans/ or anywhere else in the repository") {
+			t.Errorf("%s prompt lets the scout report land in the repository:\n%s", h, got)
+		}
 	}
 
 	// One audit at a time.
 	tk := auditTask(t, s, task.Queued)
 	if err := AuditData(context.Background(), s, &d, dir); err == nil || !strings.Contains(err.Error(), "the adoption audit "+tk.ID+" of demo-app is queued") {
 		t.Errorf("a second audit: %v", err)
+	}
+}
+
+// The audit's runner rules forbid every commit and file change in the
+// repository, overriding the handbook write rule other stages get.
+func TestAdoptAuditPreambleCommitsNothing(t *testing.T) {
+	rec := NewRecord("demo-app")
+	for _, h := range harnesses {
+		got, err := Preamble(h, rec, t.TempDir(), AdoptAuditStage, "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(got, "- Commit nothing and change no file of the repository: write only into the out folder") ||
+			strings.Contains(got, "Write and commit only") || strings.Contains(got, "A skill may write under plans/") {
+			t.Errorf("%s audit preamble:\n%s", h, got)
+		}
+	}
+	other, err := Preamble(task.Claude, rec, t.TempDir(), "intake", "", false)
+	if err != nil || !strings.Contains(other, "Write and commit only these paths: handbook/product/discovery/brief.md") || strings.Contains(other, "Commit nothing") {
+		t.Errorf("intake preamble: %v\n%s", err, other)
 	}
 }

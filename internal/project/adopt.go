@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 
@@ -61,10 +63,11 @@ type gapEntry struct {
 	Human       bool     `yaml:"human"`
 }
 
-// ParseGaps reads a gaps file: one top-level key, gaps, holding the list.
-// Unknown keys are refused, text is flattened to one line, and a gap that
-// is not well formed, or whose text looks like it holds a secret, is
-// refused naming its id and field, never the text.
+// ParseGaps reads a gaps file: one YAML document with one top-level key,
+// gaps, holding the list. Unknown keys are refused, text is flattened to
+// one line, and a gap that is not well formed, or whose text holds a
+// control character or looks like it holds a secret, is refused naming
+// its id and field, never the text. A gap's value becomes its Proposed.
 func ParseGaps(data []byte) ([]Gap, error) {
 	var file struct {
 		Gaps []gapEntry `yaml:"gaps"`
@@ -74,6 +77,10 @@ func ParseGaps(data []byte) ([]Gap, error) {
 	if err := dec.Decode(&file); err != nil {
 		return nil, fmt.Errorf("parse the gaps file: %w", err)
 	}
+	var more any
+	if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
+		return nil, errors.New("the gaps file holds more than one YAML document; keep the gaps in one")
+	}
 	if len(file.Gaps) > maxGaps {
 		return nil, fmt.Errorf("the gaps file holds %d gaps, more than %d; merge related ones", len(file.Gaps), maxGaps)
 	}
@@ -82,7 +89,7 @@ func ParseGaps(data []byte) ([]Gap, error) {
 		g := Gap{
 			ID: strings.TrimSpace(e.ID), Area: oneLine(e.Area), Documented: oneLine(e.Documented),
 			Actual: oneLine(e.Actual), Evidence: oneLine(e.Evidence), Recommended: strings.TrimSpace(e.Recommended),
-			Value: oneLine(e.Value), Human: e.Human,
+			Proposed: oneLine(e.Value), Human: e.Human,
 		}
 		for _, o := range e.Options {
 			g.Options = append(g.Options, strings.TrimSpace(o))
@@ -96,10 +103,8 @@ func ParseGaps(data []byte) ([]Gap, error) {
 		return nil, err
 	}
 	for _, g := range gaps {
-		if g.Recommended != GapSkip {
-			if err := checkGapValue(g, g.Value); err != nil {
-				return nil, err
-			}
+		if err := checkGapValue(g, g.Proposed); err != nil {
+			return nil, err
 		}
 	}
 	return gaps, nil
@@ -126,6 +131,8 @@ func checkGapText(g Gap) error {
 		switch {
 		case f.text == "":
 			return fmt.Errorf("%s has no %s", id, f.name)
+		case hasControl(f.text):
+			return fmt.Errorf("%s %s holds a control character; write plain text", id, f.name)
 		case len([]rune(f.text)) > f.max:
 			return fmt.Errorf("%s %s is longer than %d characters; shorten it and keep the detail in audit.md", id, f.name, f.max)
 		case hasSecret(f.text):
@@ -135,11 +142,16 @@ func checkGapText(g Gap) error {
 	return nil
 }
 
+// hasControl reports whether s holds a control character, which a
+// terminal or a rendered file would act on.
+func hasControl(s string) bool { return strings.ContainsFunc(s, unicode.IsControl) }
+
 // checkGaps checks the structure of a gap list: ids well formed and given
 // once, the options a non-empty set of keep, move and skip, the
-// recommended option among them and no value for a skip. recorded adds
-// the rules of a decision: a choice among the options, decided at a time,
-// and no value for a skip.
+// recommended option among them and no proposed value for a recommended
+// skip. recorded adds the rules of a decision: a choice among the
+// options, decided at a time, a value only with a choice and none for a
+// skip.
 func checkGaps(gaps []Gap, recorded bool) error {
 	seen := map[string]bool{}
 	for _, g := range gaps {
@@ -164,13 +176,15 @@ func checkGaps(gaps []Gap, recorded bool) error {
 		if !slices.Contains(g.Options, g.Recommended) {
 			return fmt.Errorf("%s recommends %q, which is not one of its options %s", g.ID, clip(g.Recommended, 20), strings.Join(g.Options, ", "))
 		}
+		if g.Recommended == GapSkip && g.Proposed != "" {
+			return fmt.Errorf("%s recommends skip, which records no value; leave its value empty", g.ID)
+		}
 		if !recorded {
-			if g.Recommended == GapSkip && g.Value != "" {
-				return fmt.Errorf("%s recommends skip, which records no value; leave its value empty", g.ID)
-			}
 			continue
 		}
 		switch {
+		case g.Choice == "" && g.Value != "":
+			return fmt.Errorf("%s has a value but no choice", g.ID)
 		case g.Choice == "" && !g.At.IsZero():
 			return fmt.Errorf("%s has a decision time but no choice", g.ID)
 		case g.Choice == "":
@@ -189,6 +203,9 @@ func checkGaps(gaps []Gap, recorded bool) error {
 // it holds a secret, as process set refuses it, and, when the gap's area
 // is a process key, a value process set would refuse for that key.
 func checkGapValue(g Gap, v string) error {
+	if hasControl(v) {
+		return fmt.Errorf("the value of %s holds a control character; write plain text", g.ID)
+	}
 	it, known := ProcessItemByKey(g.Area)
 	if epicKey.MatchString(g.Area) {
 		it, known = ProcessItem{Key: g.Area, Kind: KindValue}, true
@@ -221,10 +238,10 @@ func UndecidedGaps(rec Record) []Gap {
 	return append(human, rest...)
 }
 
-// refuseAdoptionDone refuses a change to the gaps of a project that is
-// live already, whose gaps were decided before it went live, or that
-// graduated.
-func refuseAdoptionDone(r Record) error {
+// RefuseAdoptionDone refuses an audit of, or a change to the gaps of, a
+// project that is live already, whose gaps were decided before it went
+// live, or that graduated.
+func RefuseAdoptionDone(r Record) error {
 	switch {
 	case r.Live():
 		return fmt.Errorf("%s is a live project already: its adoption gaps were decided before it went live and stay as recorded", r.Name)
@@ -242,13 +259,22 @@ type ImportedGaps struct {
 	Kept int
 }
 
+// AuditSource is the adopt-audit task a gaps file comes from and the time
+// of that task's done report the file belongs to; zero for a file from no
+// audit task.
+type AuditSource struct {
+	Task   string
+	Report time.Time
+}
+
 // ImportGaps records the gaps of an adoption audit, read from a gaps
-// file, in the record of project name, replacing the ones imported
-// before. A decision recorded for a gap the new file holds unchanged, by
-// id, area, documented, actual, evidence, options, recommendation and
-// human mark, is kept; the others are dropped. It refuses on a live or
-// graduated project. The record is committed with adopt finish.
-func ImportGaps(s *state.Store, name string, data []byte, now time.Time) (ImportedGaps, error) {
+// file that from names the source of, in the record of project name,
+// replacing the ones imported before. A decision recorded for a gap the
+// new file holds unchanged, by id, area, documented, actual, evidence,
+// options, recommendation, proposed value and human mark, is kept; the
+// others are dropped. It refuses on a live or graduated project. The
+// record is committed with adopt finish.
+func ImportGaps(s *state.Store, name string, data []byte, from AuditSource, now time.Time) (ImportedGaps, error) {
 	gaps, err := ParseGaps(data)
 	if err != nil {
 		return ImportedGaps{}, err
@@ -256,7 +282,7 @@ func ImportGaps(s *state.Store, name string, data []byte, now time.Time) (Import
 	var done ImportedGaps
 	at := stamp(now)
 	_, err = Update(s, name, func(r *Record) error {
-		if err := refuseAdoptionDone(*r); err != nil {
+		if err := RefuseAdoptionDone(*r); err != nil {
 			return err
 		}
 		a := Adoption{}
@@ -271,7 +297,7 @@ func ImportGaps(s *state.Store, name string, data []byte, now time.Time) (Import
 				done.Kept++
 			}
 		}
-		a.Gaps, a.Imported = done.Gaps, at
+		a.Gaps, a.Imported, a.AuditTask, a.AuditReport = done.Gaps, at, from.Task, from.Report
 		r.Adoption = &a
 		human := 0
 		for _, g := range gaps {
@@ -290,7 +316,7 @@ func ImportGaps(s *state.Store, name string, data []byte, now time.Time) (Import
 }
 
 // sameGap reports whether a and b are the same finding: equal but for the
-// decision and its value.
+// decision and the value it records; the proposed value counts.
 func sameGap(a, b Gap) bool {
 	a.Choice, a.Value, a.At = "", "", time.Time{}
 	b.Choice, b.Value, b.At = "", "", time.Time{}
@@ -333,6 +359,9 @@ func ParseGapDecisions(text string) ([]GapDecision, error) {
 			return nil, fmt.Errorf("line %d: %s is decided twice", n+1, d.ID)
 		}
 		seen[d.ID] = true
+		if strings.ContainsFunc(line, func(r rune) bool { return unicode.IsControl(r) && r != '\t' }) {
+			return nil, fmt.Errorf("line %d holds a control character; write plain text", n+1)
+		}
 		rest := strings.TrimSpace(line[len(f[0]):])
 		rest = strings.TrimSpace(rest[len(f[1]):])
 		if strings.HasPrefix(rest, `"`) {
@@ -342,6 +371,9 @@ func ParseGapDecisions(text string) ([]GapDecision, error) {
 			}
 			rest = v
 			d.HasValue = true
+		}
+		if hasControl(rest) {
+			return nil, fmt.Errorf("line %d: the value of %s holds a control character; write plain text", n+1, d.ID)
 		}
 		d.Value, d.HasValue = oneLine(rest), d.HasValue || rest != ""
 		out = append(out, d)
@@ -360,8 +392,9 @@ type DecidedGaps struct {
 // DecideGaps records the user's decisions on the adoption gaps of project
 // name: each decision chooses one of its gap's options and may give the
 // value to record, which goes through the checks of process set. A
-// decision that gives no value records the audit's value when it chooses
-// the recommended option, else none; skip records no value. With accept
+// decision that gives no value records the audit's proposed value when it
+// chooses the recommended option, else none; skip records no value. An
+// empty value records nothing for the gap. With accept
 // set, every undecided gap that is not for the user takes its
 // recommended option and the audit's value; it is refused while a gap for
 // the user is undecided after the input's decisions. Nothing is recorded
@@ -374,7 +407,7 @@ func DecideGaps(s *state.Store, name string, decisions []GapDecision, accept boo
 	at := stamp(now)
 	_, err := Update(s, name, func(r *Record) error {
 		done = DecidedGaps{}
-		if err := refuseAdoptionDone(*r); err != nil {
+		if err := RefuseAdoptionDone(*r); err != nil {
 			return err
 		}
 		if r.Adoption == nil || len(r.Adoption.Gaps) == 0 {
@@ -443,13 +476,13 @@ func DecideGaps(s *state.Store, name string, decisions []GapDecision, accept boo
 	return done, err
 }
 
-// auditValue is the value the audit gave gap g for its recommended
+// auditValue is the value the audit proposed for gap g's recommended
 // option, none for a skip.
 func auditValue(g Gap) string {
 	if g.Recommended == GapSkip {
 		return ""
 	}
-	return g.Value
+	return g.Proposed
 }
 
 // gapDecisionText is the decision log entry of one adopt decide.
@@ -490,9 +523,11 @@ func ImportGapsCommand(name, path string) string {
 	return fmt.Sprintf("hrk project adopt decide %s --import-gaps %s", name, path)
 }
 
-// PendingAudit returns the project's latest adopt-audit task when it is
-// done and its gaps were not imported since it started, else nil. tasks
-// come in creation order.
+// PendingAudit returns the project's newest adopt-audit task when it is
+// done and its gaps file of that done report is not imported, else nil:
+// the last import came from another task, or from this one before its
+// latest done report, such as one after a revision. tasks come in
+// creation order.
 func PendingAudit(rec Record, tasks []*task.Task) *task.Task {
 	var last *task.Task
 	for _, t := range tasks {
@@ -503,10 +538,54 @@ func PendingAudit(rec Record, tasks []*task.Task) *task.Task {
 	if last == nil || last.Status != task.Done {
 		return nil
 	}
-	if a := rec.Adoption; a != nil && !a.Imported.Before(last.CreatedAt) {
+	if a := rec.Adoption; a != nil && a.AuditTask == last.ID && !a.AuditReport.Before(last.FinishedAt) {
 		return nil
 	}
 	return last
+}
+
+// AuditTaskFor returns the adopt-audit task of project name that file
+// comes from: the newest one whose out folder holds it or whose report
+// names it, nil when none does.
+func AuditTaskFor(s *state.Store, name, file string) (*task.Task, error) {
+	path, err := canonicalFile(file)
+	if err != nil {
+		return nil, err
+	}
+	tasks, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	var found *task.Task
+	for _, t := range tasks {
+		if t.Project != name || t.Stage != AdoptAuditStage {
+			continue
+		}
+		out, err := canonicalFile(filepath.Join(s.TaskDir(t.ID), "out"))
+		if err == nil && state.Within(out, path) {
+			found = t
+			continue
+		}
+		for _, o := range t.Outputs {
+			if p, err := canonicalFile(o); err == nil && p == path {
+				found = t
+			}
+		}
+	}
+	return found, nil
+}
+
+// canonicalFile is path made absolute with its symlinks resolved, or
+// only made absolute when it does not exist.
+func canonicalFile(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved, nil
+	}
+	return abs, nil
 }
 
 // AuditGapsPath returns the gaps file audit task t reported, "" when its
@@ -577,19 +656,28 @@ func GapsNext(rec Record) string {
 	return ""
 }
 
-// AuditData fills the facts the adopt-audit runner compares with the
-// repository's docs: the facts survey of root, fenced as untrusted data,
-// since branch and file names come from the repository. It refuses while
-// another audit runner of the project has not ended.
-func AuditData(ctx context.Context, s *state.Store, d *StageData, root string) error {
+// CheckNoAudit refuses while an adopt-audit task of project name has
+// not ended, so one audit runs at a time.
+func CheckNoAudit(s *state.Store, name string) error {
 	tasks, err := s.List()
 	if err != nil {
 		return err
 	}
 	for _, t := range tasks {
-		if t.Project == d.Project && t.Stage == AdoptAuditStage && !t.Status.Terminal() {
-			return fmt.Errorf("the adoption audit %s of %s is %s; wait for it (hrk wait) or stop it (hrk stop %s)", t.ID, d.Project, t.Status, t.ID)
+		if t.Project == name && t.Stage == AdoptAuditStage && !t.Status.Terminal() {
+			return fmt.Errorf("the adoption audit %s of %s is %s; wait for it (hrk wait) or stop it (hrk stop %s)", t.ID, name, t.Status, t.ID)
 		}
+	}
+	return nil
+}
+
+// AuditData fills the facts the adopt-audit runner compares with the
+// repository's docs: the facts survey of root, fenced as untrusted data,
+// since branch and file names come from the repository. It refuses while
+// another audit runner of the project has not ended.
+func AuditData(ctx context.Context, s *state.Store, d *StageData, root string) error {
+	if err := CheckNoAudit(s, d.Project); err != nil {
+		return err
 	}
 	f, err := ReadFacts(ctx, root, DefaultFactsCommits)
 	if err != nil {

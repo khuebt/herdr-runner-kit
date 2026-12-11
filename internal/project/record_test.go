@@ -83,7 +83,8 @@ func liveRecord() Record {
 			{
 				ID: "A1", Area: "release.process", Documented: "release/M<n> branches", Actual: "PRs into master, deployed by deploy-live.sh",
 				Evidence: "handbook/foundation/process.md:12; git tag -l is empty", Options: []string{GapKeep, GapMove}, Recommended: GapKeep,
-				Choice: GapKeep, Value: "PR into master; each deploy is a release", Human: true, At: at.Add(-time.Minute),
+				Proposed: "PR into master; each deploy is a release", Choice: GapKeep, Value: "PR into master; each deploy is a release",
+				Human: true, At: at.Add(-time.Minute),
 			},
 			{
 				ID: "A8", Area: "files.pr-template", Documented: "nothing", Actual: "no PR template",

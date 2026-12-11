@@ -357,7 +357,7 @@ func TestStatusOfAnAdoptionUnderWay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec.Adoption = &Adoption{Imported: created.Add(time.Minute), Gaps: gaps}
+	rec.Adoption = &Adoption{Imported: created.Add(time.Minute), AuditTask: "t9", Gaps: gaps}
 	r = Status(&rec, reg, []*task.Task{audit}, time.Now())
 	if r.Audit != nil {
 		t.Errorf("an imported audit is pending: %+v", r.Audit)
