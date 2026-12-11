@@ -311,10 +311,14 @@ func TestGapsRefusedOnALiveProject(t *testing.T) {
 	if err := Save(s, rec); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ImportGaps(s, "demo-app", []byte(gapsYAML), AuditSource{}, adoptedAt); err == nil || !strings.Contains(err.Error(), "demo-app is a live project already") {
+	// Only a refused decision says how to correct a value.
+	hint := "correct a recorded value with: hrk project adopt decide demo-app --stdin --by <who>"
+	if _, err := ImportGaps(s, "demo-app", []byte(gapsYAML), AuditSource{}, adoptedAt); err == nil || !strings.Contains(err.Error(), "demo-app is a live project already") ||
+		strings.Contains(err.Error(), hint) {
 		t.Errorf("import on a live project: %v", err)
 	}
-	if _, err := decideGaps(s, "A1 keep", false); err == nil || !strings.Contains(err.Error(), "demo-app is a live project already") {
+	if _, err := decideGaps(s, "A1 keep", false); err == nil || !strings.Contains(err.Error(), "demo-app is a live project already") ||
+		!strings.Contains(err.Error(), hint) {
 		t.Errorf("decide on a live project: %v", err)
 	}
 }
@@ -388,7 +392,9 @@ func TestRecordVersion6RoundTripsAnAdoptionUnderWay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The audit's own text stays in the kit's record.
 	rec.Pending = 0
+	rec = neutralRecord(rec)
 	if !same(got, rec) {
 		t.Fatalf("round trip:\n got %+v\nwant %+v", got.Adoption, rec.Adoption)
 	}
@@ -585,8 +591,8 @@ func TestAdoptAuditStageRenders(t *testing.T) {
 		}
 		for _, want := range []string{
 			"Adoption audit for project demo-app in " + dir, "read-only", "write only into the out folder your report rules name: audit.md, gaps.yaml",
-			"hrk heavy -- <command>", "pass, fail", "could-not-run", "`recommended`", "`human`", "keep", "move", "skip",
-			"hrk project adopt decide demo-app --import-gaps <path>", "The process checklist for a small team", "jira.key",
+			"never with a wrapper", "pass, fail", "could-not-run", "`recommended`", "`human`", "keep", "move", "skip",
+			"imports gaps.yaml into the project record", "The process checklist for a small team", "jira.key",
 			"```untrusted-data\n", "default branch",
 		} {
 			if !strings.Contains(got, want) {
@@ -625,5 +631,110 @@ func TestAdoptAuditPreambleCommitsNothing(t *testing.T) {
 	other, err := Preamble(task.Claude, rec, t.TempDir(), "intake", "", false)
 	if err != nil || !strings.Contains(other, "Write and commit only these paths: handbook/product/discovery/brief.md") || strings.Contains(other, "Commit nothing") {
 		t.Errorf("intake preamble: %v\n%s", err, other)
+	}
+}
+
+// A gap value a live project recorded at adoption is corrected through
+// adopt decide, naming who corrected it, and the next commit point on a
+// branch other than the base commits it.
+func TestAmendGapsOnALiveProject(t *testing.T) {
+	s, dir := liveProject(t)
+	ctx := context.Background()
+	bad := "herdr-runner-kit main session coordinates agent work across runners"
+	if _, err := Update(s, "demo-app", func(r *Record) error {
+		r.Adoption.Gaps = []Gap{
+			{
+				ID: "A2", Area: "branch.base", Documented: "nothing", Actual: "PRs target main", Evidence: "facts", Options: []string{GapKeep, GapSkip},
+				Recommended: GapKeep, Proposed: "main", Choice: GapKeep, Value: "main", At: adoptedAt,
+			},
+			{
+				ID: "A3", Area: "files.pr-template", Documented: "nothing", Actual: "none", Evidence: "facts", Options: []string{GapMove, GapSkip},
+				Recommended: GapSkip, Choice: GapSkip, At: adoptedAt,
+			},
+			{
+				ID: "A18", Area: "agent coordination", Documented: "nothing", Actual: "one session coordinates", Evidence: "facts",
+				Options: []string{GapKeep, GapMove}, Recommended: GapKeep, Proposed: bad, Choice: GapKeep, Value: bad, At: adoptedAt,
+			},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	amend := func(text, by string) ([]Gap, error) {
+		d, err := ParseGapDecisions(text)
+		if err != nil {
+			return nil, err
+		}
+		return AmendGaps(s, "demo-app", d, by, adoptedAt.Add(time.Hour))
+	}
+	before := recordJSON(t, s)
+	for _, c := range []struct{ text, by, want string }{
+		{`A18 keep "the lead coordinates agent work in one session"`, "", "give --by"},
+		{`A18 move "x"`, "Lan", "A18 was decided keep before demo-app went live"},
+		{`A3 skip`, "Lan", "A3 was skipped"},
+		{`A18 keep`, "Lan", "give the corrected value of A18"},
+		{`A9 keep "x"`, "Lan", "demo-app has no gap A9"},
+	} {
+		if _, err := amend(c.text, c.by); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("amend %q by %q: %v, want %q", c.text, c.by, err, c.want)
+		}
+	}
+	if recordJSON(t, s) != before {
+		t.Fatal("a refused correction changed the record")
+	}
+	if done, err := amend(`A2 keep "main"`, "Lan"); err != nil || len(done) != 0 {
+		t.Fatalf("unchanged value: %+v %v", done, err)
+	}
+
+	var warned strings.Builder
+	noKeyOut = &warned
+	t.Cleanup(func() { noKeyOut = os.Stderr })
+	good := "the lead coordinates agent work in one session"
+	done, err := amend("A18 keep \""+good+"\"", "Lan")
+	if err != nil || len(done) != 1 || done[0].Value != good {
+		t.Fatalf("amend: %+v %v", done, err)
+	}
+	if warned.Len() != 0 {
+		t.Errorf("warned on a neutral value: %q", warned.String())
+	}
+	rec := load(t, s)
+	if g := gapByID(t, rec, "A18"); g.Value != good || g.Proposed != bad || g.Choice != GapKeep || !g.At.Equal(adoptedAt.Add(time.Hour)) {
+		t.Errorf("A18 = %+v", g)
+	}
+	if d := rec.Decisions[len(rec.Decisions)-1]; d.Text != "adoption gap value corrected by Lan: A18" {
+		t.Errorf("decision = %q", d.Text)
+	}
+	if _, err := amend(`A18 keep "hrk runners, see ~/notes"`, "Lan"); err != nil ||
+		!strings.Contains(warned.String(), "warning: the value of A18 names the tool, holds a home path") {
+		t.Errorf("a value naming the tool: %v %q", err, warned.String())
+	}
+	if _, err := amend("A18 keep \""+good+"\"", "Lan"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The records commit refuses the base branch and takes the correction
+	// on another.
+	if _, err := SyncRequests(ctx, s, "demo-app"); err == nil || !strings.Contains(err.Error(), "on the base branch main") {
+		t.Fatalf("sync on the base branch: %v", err)
+	}
+	run(t, dir, "switch", "-q", "-c", "chore/gap-wording")
+	if _, err := SyncRequests(ctx, s, "demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := run(t, dir, "show", "HEAD:"+SnapshotPath)
+	if strings.Contains(snapshot, bad) || !strings.Contains(snapshot, "- A18 agent coordination: keep, "+good) {
+		t.Errorf("committed snapshot:\n%s", snapshot)
+	}
+	if got := run(t, dir, "show", "HEAD:"+DecisionsPath); !strings.Contains(got, "adoption gap value corrected by Lan: A18") {
+		t.Errorf("committed decisions:\n%s", got)
+	}
+
+	// A project not live yet decides its gaps instead.
+	s2 := openStore(t)
+	if err := Save(s2, NewRecord("demo-app")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AmendGaps(s2, "demo-app", []GapDecision{{ID: "A1", Choice: GapKeep, Value: "x", HasValue: true}}, "Lan", adoptedAt); err == nil || !strings.Contains(err.Error(), "not live yet") {
+		t.Errorf("amend before live: %v", err)
 	}
 }

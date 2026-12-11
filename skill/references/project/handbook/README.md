@@ -4,7 +4,7 @@ _Where each kind of project knowledge lives. Every change updates the file that 
 
 ## Product
 
-_`product/`: charter and risks; the kit writes `project.md`, `roadmap.md`, `decisions.md`, `backlog.md` and the milestones._
+_`product/`: charter and risks; `project.md`, `roadmap.md`, `decisions.md`, `backlog.md` and the milestones are generated from the project record._
 
 ## Foundation
 

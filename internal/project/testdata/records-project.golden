@@ -1,0 +1,88 @@
+---
+manifestVersion: 9
+name: demo-app
+type: unknown
+track: standard
+team: small
+handbook: 1
+mode: live
+adoption:
+  commit: 0123456789abcdef0123456789abcdef01234567
+  at: 2026-12-11T04:48:00Z
+  gaps:
+    - id: A1
+      area: release.process
+      options:
+        - keep
+        - move
+      recommended: keep
+      choice: keep
+      value: tag vX.Y.Z on main
+      at: 2026-12-11T04:48:00Z
+    - id: A2
+      area: deploy
+      options:
+        - keep
+        - skip
+      recommended: skip
+      choice: skip
+      at: 2026-12-11T04:48:00Z
+tagFormat: v0.{N}.0
+parallelWarning: 3
+share:
+  stitch: false
+  lavishHosted: false
+gates:
+  spec: {}
+  pack: {}
+reapproval:
+  needed: false
+milestones:
+  - id: M1
+    title: Exports
+    status: planned
+    planned: 2027-01-10T04:48:00Z
+    features:
+      - id: F1
+        title: CSV export
+decisions:
+  - at: 2026-12-11T04:48:00Z
+    text: project created
+  - at: 2026-12-11T04:48:00Z
+    text: adopted the standard handbook layout, 7 file(s) changed
+  - at: 2026-12-11T04:48:00Z
+    text: adopted as a live project at 0123456789ab
+  - at: 2026-12-11T04:48:00Z
+    text: request GCD-31 started (small, fix) on branch GCD-31-filter from main, with an independent review, again by Lan
+  - at: 2026-12-11T04:48:00Z
+    text: 'request GCD-31: review queued for phase P1 of initiative chat-filter (risk paths)'
+  - at: 2026-12-11T04:48:00Z
+    text: request GCD-32 runs phase P2 of initiative chat-filter on branch GCD-32-api from main
+  - at: 2026-12-11T04:48:00Z
+    text: 'adoption gap value corrected by Lan: A1'
+  - at: 2026-12-11T04:48:00Z
+    text: 'spec approved by Lan: covers Task T1-T4; review T3 of the plan'
+requests:
+  - key: GCD-31
+    title: Filter chats
+    class: small
+    route: fix
+    status: in-progress
+    opened: 2026-12-11T04:48:00Z
+    branch: GCD-31-filter
+---
+
+<!-- Generated from the project record. Do not edit by hand. -->
+
+# demo-app
+
+- Type: unknown
+- Track: standard
+- Mode: live, adopted at 0123456789ab on 2026-12-11
+
+## Adoption gaps
+
+- A1 release.process: keep, tag vX.Y.Z on main
+- A2 deploy: skip
+
+See [roadmap](roadmap.md), [decisions](decisions.md) and [backlog](backlog.md).

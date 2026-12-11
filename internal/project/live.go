@@ -414,7 +414,7 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 		}
 		a.Commit, a.At = head, at
 		r.Mode, r.Adoption = ModeLive, &a
-		text := fmt.Sprintf("adopted as a live project at %s (hrk project adopt finish)", shortSHA(head))
+		text := fmt.Sprintf("adopted as a live project at %s", shortSHA(head))
 		if len(planned) > 0 {
 			text += fmt.Sprintf("; planned milestones %s stay in the record and are not run", strings.Join(planned, ", "))
 		}

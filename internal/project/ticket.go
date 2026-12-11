@@ -184,12 +184,36 @@ func SuggestBranch(pattern, ticket, slug string) (branch string, needsTicket boo
 }
 
 // BranchPattern returns the recorded branch.pattern when it is safe to
-// print, else "".
+// print, else "". A value annotated after the pattern, such as
+// GCD-<n>-<slug> (WORKFLOW.md 7.3); one branch per ticket, gives its
+// first token when that holds a placeholder.
 func BranchPattern(values map[string]string) string {
-	if p := strings.TrimSpace(values["branch.pattern"]); safeBranchPattern.MatchString(p) {
-		return p
+	v := strings.TrimSpace(values["branch.pattern"])
+	if safeBranchPattern.MatchString(v) {
+		return v
+	}
+	// Only the first token counts, so a sentence that holds a placeholder
+	// further on is never read as a pattern.
+	if f := strings.Fields(v); len(f) > 0 {
+		p := strings.TrimRight(strings.Trim(f[0], "`'\",;:"), ".")
+		if strings.Contains(p, "<") && safeBranchPattern.MatchString(p) {
+			return p
+		}
 	}
 	return ""
+}
+
+// branchPatternWarning says why a branch.pattern value is more than the
+// pattern, "" when it is the pattern alone.
+func branchPatternWarning(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || safeBranchPattern.MatchString(v) {
+		return ""
+	}
+	if p := BranchPattern(map[string]string{"branch.pattern": v}); p != "" {
+		return fmt.Sprintf("branch.pattern holds more than a pattern; branches are named and ticket keys read with %s alone, so record the pattern alone and keep the explanation in the workflow docs", p)
+	}
+	return "branch.pattern holds no pattern a branch name can follow, such as feat/ABC-<n>-<slug>; branches are not named nor ticket keys read from it until it does"
 }
 
 // CommitFormat returns the recorded commit.format when it is safe to put

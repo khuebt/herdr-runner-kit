@@ -120,6 +120,13 @@ func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, me
 			return "", fmt.Errorf("write %s: %w", rel, err)
 		}
 	}
+	// The process standard of an earlier release named the kit in its
+	// opening lines; the records commit takes it with those replaced.
+	if refreshed, err := refreshProcessHeader(ctx, p.Path); err != nil {
+		return "", err
+	} else if refreshed && !slices.Contains(paths, ProcessPath) {
+		paths = append(slices.Clone(paths), ProcessPath)
+	}
 	if out, err := gitLocked(ctx, p.Path, append([]string{"add", "-A", "--"}, paths...)...); err != nil {
 		return "", fmt.Errorf("git add: %s", firstLine(out, err))
 	}
@@ -201,6 +208,7 @@ func runnerActive(s task.Status) bool {
 // commitPaths commits exactly paths. Hooks run: --no-verify is never
 // passed.
 func commitPaths(ctx context.Context, root, message string, paths []string) (string, error) {
+	warnNeutral(ctx, noKeyOut, root, paths)
 	args := append([]string{"commit", "--only", "-m", message, "--"}, paths...)
 	if out, err := gitLocked(ctx, root, args...); err != nil {
 		return "", &commitError{reason: firstLine(out, err), command: shellCommand(append([]string{"git", "-C", root}, args...))}

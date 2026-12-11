@@ -26,4 +26,4 @@ What changes for the running product: APIs, data, permissions, integrations, bac
 One sentence for the product's users, or "internal" when users see no change.
 
 ## Verification
-The commands to run and the acceptance criteria that prove the request is met.
+The commands to run, as the repository's own (pnpm lint), and the acceptance criteria that prove the request is met.

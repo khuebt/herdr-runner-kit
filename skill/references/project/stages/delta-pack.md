@@ -7,7 +7,7 @@ keep: true
 outputs:
   - "{{if .InitiativeDir}}{{.InitiativeDir}}/{{else}}handbook/product/initiatives/{{end}}"
 ---
-Delta pack v{{.PackVersion}} of initiative {{.Initiative}} for live project {{.Project}}, from request {{.Epic}}: what the user reads before approving large work on a product that already runs in production. It describes the change against what is live today, not a new product, and the user approves it with `hrk project initiative approve {{.Initiative}}`; you never decide that gate.
+Delta pack v{{.PackVersion}} of initiative {{.Initiative}} for live project {{.Project}}, from request {{.Epic}}: what the user reads before approving large work on a product that already runs in production. It describes the change against what is live today, not a new product, and the user approves it through the kit; you never decide that gate.
 
 1. Check the branch first: `git -C {{.Root}} branch --show-current` must name a branch other than {{.DefaultBranch}}, the base branch that takes merged work only. When it names {{.DefaultBranch}} or nothing, write nothing and report needs-human asking the user to create a branch for the pack, named as branch.pattern in {{.Process}} says. Never switch, create or push a branch yourself.
 2. Read the request: {{.RequestCard}} when HEAD holds it{{if .DraftCard}}, else the draft card its request runner wrote, {{.DraftCard}}{{end}}, and the user's fields below. Read the repository's rules (AGENTS.md, CLAUDE.md, CONTRIBUTING and the docs they link), {{.Process}}, and the handbook files that exist: architecture, decision records, risks, conventions.{{if .PreviousPack}} Read {{.PreviousPack}}, the version before this one: keep what still holds and say in the summary what changed and why.{{end}}

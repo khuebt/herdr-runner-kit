@@ -186,7 +186,8 @@ func TestProjectAdoptRegistersAndSpawnsTheAudit(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adoptCmd(t, r, adoptRun{Path: dir}); err == nil || !strings.Contains(err.Error(), "demo-app is a live project already") {
+	if _, err := adoptCmd(t, r, adoptRun{Path: dir}); err == nil || !strings.Contains(err.Error(), "demo-app is a live project already") ||
+		strings.Contains(err.Error(), "correct a recorded value") {
 		t.Fatalf("adopt a live project: %v", err)
 	}
 }

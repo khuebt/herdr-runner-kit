@@ -3,7 +3,7 @@ adopted-at: <commit of the base branch the adoption describes>
 ---
 # Adoption baseline
 
-What the repository was when the kit adopted it as a live project. Every line cites its evidence: a path with a line, a commit, a command and its output. Write "Cần bổ sung" where the repository does not tell.
+What the repository was when it was adopted as a live project. Every line cites its evidence: a path with a line, a commit, a command and its output. Write "Cần bổ sung" where the repository does not tell.
 
 ## Adopt commit
 

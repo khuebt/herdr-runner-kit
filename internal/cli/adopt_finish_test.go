@@ -135,4 +135,33 @@ func TestProjectAdoptFinish(t *testing.T) {
 	if msg := gitIn(t, dir, "log", "-1", "--format=%s"); msg != "docs(project): update records" {
 		t.Errorf("records update message %q", msg)
 	}
+
+	// A live project's gap values are corrected with --stdin and --by,
+	// and only that way.
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--stdin"}, "give --by"},
+		{[]string{"--accept-recommended"}, "stay as recorded; correct a recorded value with: hrk project adopt decide demo-app --stdin --by <who>"},
+		{[]string{"--import-gaps", "gaps.yaml", "--by", "Lan"}, "--by goes with --stdin corrections on a live project"},
+		{[]string{"--stdin", "--by", "Lan"}, "demo-app was adopted with no gaps to correct"},
+	} {
+		if _, err := runIn("A1 keep \"x\"\n", append([]string{"project", "adopt", "decide", "demo-app"}, c.args...)...); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("decide %v on a live project: %v, want %q", c.args, err, c.want)
+		}
+	}
+
+	// check warns about handbook lines that name the kit, failing only for
+	// the AGENTS.md removed above; the repository's other docs are not
+	// checked.
+	commitFiles(t, dir, map[string]string{
+		"handbook/product/risks.md": "# Risks\n\nChecks run with hrk heavy -- pnpm lint.\n",
+		"docs/tools.md":             "We use hrk.\n",
+	})
+	out, err = runCLI("project", "check", "demo-app")
+	if err == nil || strings.Contains(err.Error(), "handbook") || !strings.Contains(out, "warning: 1 committed handbook line(s) name the kit, a runner task id or a home path") ||
+		!strings.Contains(out, "  handbook/product/risks.md:3 names the tool\n") || strings.Contains(out, "docs/tools.md") {
+		t.Errorf("check with a tool name in the handbook: %q %v", out, err)
+	}
 }

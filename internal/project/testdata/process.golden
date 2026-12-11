@@ -1,0 +1,54 @@
+---
+values:
+  branch.base: main
+  branch.pattern: GCD-<n>-<slug>
+  ci.checks: pnpm lint, pnpm test and pnpm build in CI on every pull request
+  commit.format: 'GCD-<n> type(scope): subject'
+  release.notes: kit
+  repo.host: github
+---
+<!-- The project's process standard: links, keys, patterns and short rules, never a secret. The values in the front matter are recorded with the process tool or edited by hand; the table below is rewritten from them when the tool records a value. -->
+
+# Process standard
+
+The team size is kept in the project record, and the process tool's check lists what is missing for it.
+
+| Item | What | Solo | Small | Large | Value |
+|---|---|---|---|---|---|
+| `repo.host` | where the repository and its pull requests live: github, gitlab, bitbucket or none | required | required | required | github |
+| `jira.board` | link to the Jira board | - | required | required | - |
+| `jira.key` | Jira project key | - | required | required | - |
+| `jira.ticket-pattern` | ticket key pattern | - | required | required | - |
+| `jira.statuses` | Jira workflow statuses, in order | - | required | required | - |
+| `jira.ticket.discovery` | Jira ticket the discovery commits carry (gates, process, stages); a milestone's epic goes in jira.epic.M<n> | - | recommended | recommended | - |
+| `branch.model` | long-lived branches, where work is cut from and where it merges | recommended | required | required | - |
+| `branch.base` | the branch work is cut from and merges back into; the process tool never commits on it | recommended | recommended | recommended | main |
+| `branch.pattern` | branch name pattern, holding the ticket key when there is Jira | required | required | required | GCD-<n>-<slug> |
+| `branch.protection` | branches nobody pushes to directly, and how changes land on them | recommended | required | required | - |
+| `commit.format` | commit message format, holding the ticket key when there is Jira | required | required | required | GCD-<n> type(scope): subject |
+| `pr.title` | pull request title pattern, holding the ticket key when there is Jira | recommended | required | required | - |
+| `ci.checks` | checks that must pass before a merge, and where they run | required | required | required | pnpm lint, pnpm test and pnpm build in CI on every pull request |
+| `dod` | definition of done, or the document that holds it | required | required | required | - |
+| `review.process` | who reviews and approves a pull request | recommended | required | required | - |
+| `review.paths` | risk areas that always get an independent review, as comma-separated globs | recommended | recommended | recommended | - |
+| `migration.approval` | who must approve a database migration before it merges | - | recommended | recommended | - |
+| `release.process` | how a release is cut, versioned, tagged, deployed and noted in the changelog | recommended | recommended | required | - |
+| `release.notes` | who writes the changelog at a release: kit when the process tool writes it, or the command of the repository's own release tool | - | - | - | kit |
+| `release.branch-pattern` | release branch name pattern, or none when releases ship from the base branch | - | recommended | recommended | - |
+| `hooks` | local git hooks and what they check | - | recommended | recommended | - |
+| `files.agents` | agent and contributor rules: commands, branch, commit and pull request naming | required | required | required | default: AGENTS.md |
+| `files.architecture` | architecture: components, data model, interfaces, deployment view and decisions | required | required | required | default: handbook/foundation/architecture.md or docs/architecture.md or docs/system-architecture.md |
+| `files.conventions` | naming, folder layout and code conventions | required | required | required | default: handbook/foundation/conventions.md or docs/conventions.md or docs/code-standards.md |
+| `files.test-strategy` | test strategy, CI checks and definition of done | required | required | required | default: handbook/foundation/test-strategy.md or handbook/foundation/testing.md or docs/test-strategy.md or docs/testing.md |
+| `files.workflow` | workflow: branches, Jira, commits and pull requests from ticket to merge | recommended | required | required | default: handbook/foundation/workflow.md or handbook/workflow or docs/workflow.md or docs/team-workflow.md |
+| `files.pr-template` | pull request template | required | required | required | default: .github/pull_request_template.md or .github/PULL_REQUEST_TEMPLATE.md or .bitbucket/pull_request_template.md or .gitlab/merge_request_templates/Default.md or docs/pull_request_template.md or pull_request_template.md |
+| `review.owners` | code owners: who must review each area of the code, by person or team | - | - | required | - |
+| `files.codeowners` | code owners who must review their areas | - | - | required | default: CODEOWNERS or .github/CODEOWNERS or .gitlab/CODEOWNERS or .bitbucket/CODEOWNERS or docs/CODEOWNERS |
+| `files.adr` | architecture decision records | recommended | recommended | required | default: handbook/adr or docs/adr or docs/decisions |
+| `files.onboarding` | onboarding: access, local setup and first steps | - | recommended | required | default: handbook/process/onboarding.md or handbook/onboarding.md or handbook/foundation/local-setup.md or docs/onboarding.md or docs/onboarding-getting-started.md or CONTRIBUTING.md |
+| `files.review` | review: who reviews, what a review checks and its turnaround | - | recommended | required | default: handbook/process/review.md or docs/review.md |
+| `files.release` | release: versioning, steps and release notes | - | recommended | required | default: handbook/process/release.md or handbook/workflow/release-and-qa.md or docs/release.md or RELEASING.md |
+| `files.runbooks` | runbooks: deployment, rollback and incident response | - | recommended | recommended | default: handbook/runbooks or handbook/operations or docs/runbooks |
+| `files.changelog` | changelog: what each release changed, written for its users | - | recommended | recommended | default: CHANGELOG.md or CHANGES.md or docs/CHANGELOG.md |
+| `files.backlog` | backlog of requests and ideas, written with the project records | recommended | recommended | recommended | default: handbook/product/backlog.md |
+| `files.requests` | folder of request tickets, one file per ticket key, written as each request is taken in | - | recommended | recommended | default: handbook/product/requests |

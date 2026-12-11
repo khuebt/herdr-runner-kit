@@ -124,7 +124,7 @@ var Checklist = []ProcessItem{
 		Example: "feature branches from main, merged by pull request; release/<date> to main", Levels: [3]string{should, must, must},
 	},
 	{
-		Key: "branch.base", Kind: KindValue, Title: "the branch work is cut from and merges back into; the kit never commits on it",
+		Key: "branch.base", Kind: KindValue, Title: "the branch work is cut from and merges back into; the process tool never commits on it",
 		Example: "main", Levels: [3]string{should, should, should},
 	},
 	{
@@ -169,7 +169,7 @@ var Checklist = []ProcessItem{
 	},
 	{
 		// Optional: unset, the kit writes the changelog of a live project.
-		Key: releaseNotesKey, Kind: KindValue, Title: "who writes the changelog at a release: kit, or the command of the repository's own release tool",
+		Key: releaseNotesKey, Kind: KindValue, Title: "who writes the changelog at a release: kit when the process tool writes it, or the command of the repository's own release tool",
 		Example: "pnpm release:prepare",
 	},
 	{
@@ -251,7 +251,7 @@ var Checklist = []ProcessItem{
 		Paths: []string{"CHANGELOG.md", "CHANGES.md", "docs/CHANGELOG.md"}, Levels: [3]string{"", should, should},
 	},
 	{
-		Key: "files.backlog", Kind: KindFile, Title: "backlog of requests and ideas, which the kit writes with the project records",
+		Key: "files.backlog", Kind: KindFile, Title: "backlog of requests and ideas, written with the project records",
 		Paths: []string{BacklogPath}, Levels: [3]string{should, should, should}, KitWrites: true,
 	},
 	{
@@ -739,6 +739,52 @@ func ProcessKeys() []string {
 	return keys
 }
 
+// The opening lines of the process standard. They name no tool, and say
+// what is true: the values are recorded through the process tool or by
+// hand, and the table is rewritten from them when the tool records one.
+const (
+	processHeader = "<!-- The project's process standard: links, keys, patterns and short rules, never a secret. The values in the front matter are recorded with the process tool or edited by hand; the table below is rewritten from them when the tool records a value. -->"
+	processIntro  = "The team size is kept in the project record, and the process tool's check lists what is missing for it."
+)
+
+// legacyProcessLines are the opening lines earlier releases wrote into the
+// process standard, which named the kit, each with the line replacing it.
+var legacyProcessLines = [][2]string{
+	{"<!-- written by herdr-runner-kit; record values with hrk project process set. Links, keys, patterns and short rules only: never a secret. -->", processHeader},
+	{"The team size is kept in the project record. `hrk project check` lists what is missing for it.", processIntro},
+}
+
+// refreshProcessHeader replaces the opening lines an earlier release
+// wrote into the process standard committed at root, leaving its values
+// and every other line as they are. It touches the file only while it is
+// unchanged since HEAD, staged or not, so a change of the user's never
+// joins a kit commit, and reports whether it rewrote it.
+func refreshProcessHeader(ctx context.Context, root string) (bool, error) {
+	committed, ok, err := committedFile(ctx, root, ProcessPath)
+	if err != nil || !ok {
+		return false, nil //nolint:nilerr // no commit yet, or none holds it: nothing to refresh
+	}
+	full := filepath.Join(root, ProcessPath)
+	current, err := os.ReadFile(full)
+	if err != nil || !bytes.Equal(current, committed) {
+		return false, nil //nolint:nilerr // a missing or changed file is the user's to commit
+	}
+	if changed, err := staged(ctx, root, []string{ProcessPath}); err != nil || changed {
+		return false, err
+	}
+	out := committed
+	for _, l := range legacyProcessLines {
+		out = bytes.Replace(out, []byte(l[0]+"\n"), []byte(l[1]+"\n"), 1)
+	}
+	if bytes.Equal(out, committed) {
+		return false, nil
+	}
+	if err := fsutil.WriteFileAtomic(full, out, 0o644); err != nil {
+		return false, fmt.Errorf("write %s: %w", ProcessPath, err)
+	}
+	return true, nil
+}
+
 // RenderProcess writes the process standard: the values as front matter,
 // which ParseProcess reads back, then a table of the whole checklist with its
 // level for each team size.
@@ -754,9 +800,9 @@ func RenderProcess(values map[string]string) ([]byte, error) {
 		return nil, fmt.Errorf("encode %s: %w", ProcessPath, err)
 	}
 	b.WriteString("---\n")
-	b.WriteString("<!-- written by herdr-runner-kit; record values with hrk project process set. Links, keys, patterns and short rules only: never a secret. -->\n\n")
+	b.WriteString(processHeader + "\n\n")
 	b.WriteString("# Process standard\n\n")
-	b.WriteString("The team size is kept in the project record. `hrk project check` lists what is missing for it.\n\n")
+	b.WriteString(processIntro + "\n\n")
 	b.WriteString(ProcessTable(values))
 	return b.Bytes(), nil
 }
@@ -840,6 +886,11 @@ func setProcess(ctx context.Context, s *state.Store, name string, values map[str
 	}
 	if err := checkLiveBaseWith(ctx, p.Path, guard, current, branchHint{slug: "process-standard"}); err != nil {
 		return ProcessSet{}, err
+	}
+	if v, ok := values["branch.pattern"]; ok {
+		if w := branchPatternWarning(v); w != "" {
+			fmt.Fprintf(noKeyOut, "warning: %s\n", w)
+		}
 	}
 	data, err := RenderProcess(current)
 	if err != nil {

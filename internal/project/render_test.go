@@ -94,7 +94,7 @@ func TestRenderEmptyRecord(t *testing.T) {
 		RoadmapPath:   "No milestones yet.",
 		SnapshotPath:  "- Spec gate: open\n- Pack gate: open\n",
 	} {
-		if got := render(t, rec, path); !strings.Contains(got, want) || !strings.Contains(got, "written by herdr-runner-kit") {
+		if got := render(t, rec, path); !strings.Contains(got, want) || !strings.Contains(got, header) {
 			t.Errorf("%s:\n%s", path, got)
 		}
 	}
