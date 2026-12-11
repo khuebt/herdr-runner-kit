@@ -442,6 +442,21 @@ func PlanChain(in ChainInput) ([]ChainStep, error) {
 	if err != nil {
 		return nil, err
 	}
+	prefix := in.Milestone + "/"
+	if err := refuseUnkept(steps, in.Tasks, func(t *task.Task) bool {
+		return t.Project == in.Project && strings.HasPrefix(t.Stage, prefix) && t.Stage != FirstStage(in.Milestone)
+	}, func(t *task.Task) string {
+		return fmt.Sprintf("%s of %s is %s; wait until it finishes, or stop it, before chaining again", t.ID, t.Stage, t.Status)
+	}); err != nil {
+		return nil, err
+	}
+	return steps, nil
+}
+
+// refuseUnkept refuses an unfinished task that ours selects and that no
+// step keeps or replaces, with the message refusal gives for it: a runner
+// laid out again must not leave a second one at work.
+func refuseUnkept(steps []ChainStep, tasks []*task.Task, ours func(*task.Task) bool, refusal func(*task.Task) string) error {
 	kept := map[string]bool{}
 	for _, st := range steps {
 		for _, t := range []*task.Task{st.Live, st.Replace} {
@@ -450,13 +465,12 @@ func PlanChain(in ChainInput) ([]ChainStep, error) {
 			}
 		}
 	}
-	prefix := in.Milestone + "/"
-	for _, t := range in.Tasks {
-		if t.Project == in.Project && strings.HasPrefix(t.Stage, prefix) && t.Stage != FirstStage(in.Milestone) && !t.Status.Terminal() && !kept[t.ID] {
-			return nil, fmt.Errorf("%s of %s is %s; wait until it finishes, or stop it, before chaining again", t.ID, t.Stage, t.Status)
+	for _, t := range tasks {
+		if ours(t) && !t.Status.Terminal() && !kept[t.ID] {
+			return errors.New(refusal(t))
 		}
 	}
-	return steps, nil
+	return nil
 }
 
 func planChain(in ChainInput) ([]ChainStep, error) {
@@ -464,53 +478,42 @@ func planChain(in ChainInput) ([]ChainStep, error) {
 	if err != nil {
 		return nil, err
 	}
-	steps := make([]ChainStep, 0, len(nodes)+1)
-	byNode := map[string]ChainStep{}
-	for _, n := range nodes {
-		st := ChainStep{Node: n.BlockNode, Stage: NodeStage(in.Milestone, n.ID), Added: n.added}
-		want := n.Branch
-		switch {
-		case want == "" && n.Type == NodeIntegrate:
-			want = IntegrateBranch(in.Milestone, n.ID)
-		case want == "":
-			want = "feat/" + in.Milestone + "-" + n.ID
-			if s := in.Slug(n.Title, 32); s != "" {
-				want += "-" + s
+	steps, byNode, err := layoutSteps(nodes, stepLayout{
+		Stage: func(n BlockNode) string { return NodeStage(in.Milestone, n.ID) },
+		Own:   func(stage string, _ BlockNode) []*task.Task { return stageTasks(in.Tasks, in.Project, stage) },
+		Want: func(n BlockNode) (string, error) {
+			want := n.Branch
+			switch {
+			case want == "" && n.Type == NodeIntegrate:
+				want = IntegrateBranch(in.Milestone, n.ID)
+			case want == "":
+				want = "feat/" + in.Milestone + "-" + n.ID
+				if s := in.Slug(n.Title, 32); s != "" {
+					want += "-" + s
+				}
 			}
-		}
-		if !validBranch(want) {
-			return nil, fmt.Errorf("node %s: %q is not a valid branch name", n.ID, want)
-		}
-		own := stageTasks(in.Tasks, in.Project, st.Stage)
-		after, parentsDone := parentRunners(n.DependsOn, byNode)
-		kept, err := keepStep(&st, own, want, after, in.Title)
-		if err != nil {
-			return nil, err
-		}
-		if !kept {
+			if !validBranch(want) {
+				return "", fmt.Errorf("node %s: %q is not a valid branch name", n.ID, want)
+			}
+			return want, nil
+		},
+		Base: func(n BlockNode) string {
 			if len(n.DependsOn) == 0 || n.Type == NodeIntegrate {
-				st.Base = in.DefaultBranch
+				return in.DefaultBranch
 			}
-			branch, base, note, err := PickBranch(want, own, in.BranchTaken)
-			if err != nil {
-				return nil, fmt.Errorf("node %s: %w", n.ID, err)
-			}
-			st.Branch, st.Note = branch, note
-			// A node run again continues on its earlier branch only when it
-			// starts at once: a node that waits for a parent's new runner
-			// starts from that runner's work.
-			if base != "" && parentsDone {
-				st.Base = base
-			}
-		}
-		steps = append(steps, st)
-		byNode[n.ID] = st
+			return ""
+		},
+		Changed:     nodeChange(in.Title),
+		BranchTaken: in.BranchTaken,
+	})
+	if err != nil {
+		return nil, err
 	}
 	final := steps[len(steps)-1]
 	cl := ChainStep{Node: closeNode(in.Milestone, final.Node.ID), Stage: CloseStage(in.Milestone)}
 	own := stageTasks(in.Tasks, in.Project, cl.Stage)
 	after, _ := parentRunners(cl.Node.DependsOn, byNode)
-	kept, err := keepStep(&cl, own, ReleaseBranch(in.Milestone), after, nil)
+	kept, err := keepStep(&cl, own, ReleaseBranch(in.Milestone), after, nodeChange(nil))
 	if err != nil {
 		return nil, err
 	}
@@ -523,6 +526,61 @@ func planChain(in ChainInput) ([]ChainStep, error) {
 	}
 	steps = append(steps, cl)
 	return steps, checkBranches(steps)
+}
+
+// stepLayout says how layoutSteps lays out the runner of one node.
+type stepLayout struct {
+	// Stage names the node's step, such as "M2/F1".
+	Stage func(n BlockNode) string
+	// Own returns the runners of the node's step so far, oldest first.
+	Own func(stage string, n BlockNode) []*task.Task
+	// Want returns the branch the node's runners take, or why it has none.
+	Want func(n BlockNode) (string, error)
+	// Base returns the explicit base of a new runner of the node, or ""
+	// when it starts from its single parent's branch.
+	Base func(n BlockNode) string
+	// Changed is keepStep's: how the node changed since its latest runner
+	// recorded it, nil when no change counts.
+	Changed     func(st ChainStep, latest *task.Task) string
+	BranchTaken func(string) string
+}
+
+// layoutSteps lays out a step for each of nodes, which come parents
+// first: a node whose latest runner keepStep keeps is left to it, and any
+// other gets a branch from PickBranch and the base l gives. A node run
+// again continues on its earlier branch only when it starts at once: a
+// node that waits for a parent's new runner starts from l's base. It
+// returns the steps in order and by node id.
+func layoutSteps(nodes []chainNode, l stepLayout) ([]ChainStep, map[string]ChainStep, error) {
+	steps := make([]ChainStep, 0, len(nodes)+1)
+	byNode := map[string]ChainStep{}
+	for _, n := range nodes {
+		st := ChainStep{Node: n.BlockNode, Stage: l.Stage(n.BlockNode), Added: n.added}
+		want, err := l.Want(n.BlockNode)
+		if err != nil {
+			return nil, nil, err
+		}
+		own := l.Own(st.Stage, n.BlockNode)
+		after, parentsDone := parentRunners(n.DependsOn, byNode)
+		kept, err := keepStep(&st, own, want, after, l.Changed)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !kept {
+			st.Base = l.Base(n.BlockNode)
+			branch, base, note, err := PickBranch(want, own, l.BranchTaken)
+			if err != nil {
+				return nil, nil, fmt.Errorf("node %s: %w", n.ID, err)
+			}
+			st.Branch, st.Note = branch, note
+			if base != "" && parentsDone {
+				st.Base = base
+			}
+		}
+		steps = append(steps, st)
+		byNode[n.ID] = st
+	}
+	return steps, byNode, nil
 }
 
 // parentRunners returns the ids of the runners the steps of parents have,
@@ -593,29 +651,23 @@ func stageTasks(tasks []*task.Task, name, stage string) []*task.Task {
 // is refused. A waiting one is kept only while it matches its node, waits
 // for exactly the parents' runners (a runner in the main checkout also
 // waits for the others there, after them) and has the node's branch;
-// otherwise it is to be replaced. A node changed is one whose type or title
-// differs. A change of paths is ignored for a done runner, replaces a waiting
-// one, and leaves a running one with a note in st.Note, as its brief is given. title is ChainInput.Title; nil matches a
-// runner that recorded no node, as the close runner, which the kit lays
-// out itself, always does.
-func keepStep(st *ChainStep, own []*task.Task, want string, after []string, title func(stage, title string) string) (bool, error) {
+// otherwise it is to be replaced. A node changed is one for which changed,
+// when given, says how; nodeChange is the milestone's. A change of paths
+// is ignored for a done runner, replaces a waiting one, and leaves a
+// running one with a note in st.Note, as its brief is given.
+func keepStep(st *ChainStep, own []*task.Task, want string, after []string, changed func(st ChainStep, latest *task.Task) string) (bool, error) {
 	if len(own) == 0 {
 		return false, nil
 	}
 	latest := own[len(own)-1]
-	changed := ""
-	switch n := latest.Node; {
-	case n != nil && n.Type != st.Node.Type:
-		changed = fmt.Sprintf("its type from %s to %s", n.Type, st.Node.Type)
-	case n != nil && n.Title != st.Node.Title:
-		changed = fmt.Sprintf("its title from %q to %q", n.Title, st.Node.Title)
-	case n == nil && title != nil && latest.Title != title(st.Stage, st.Node.Title):
-		changed = fmt.Sprintf("its title to %q", st.Node.Title)
+	how := ""
+	if changed != nil {
+		how = changed(*st, latest)
 	}
 	pathsDiffer := latest.Node != nil && !slices.Equal(latest.Node.Paths, st.Node.Paths)
 	switch {
-	case latest.Status == task.Done && changed != "":
-		return false, fmt.Errorf("the plan changed node %s (%s) after its runner %s finished: give the changed node a new id", st.Node.ID, changed, latest.ID)
+	case latest.Status == task.Done && how != "":
+		return false, fmt.Errorf("the plan changed node %s (%s) after its runner %s finished: give the changed node a new id", st.Node.ID, how, latest.ID)
 	case latest.Status == task.Done:
 		st.Done = latest
 	case latest.Status == task.Queued || latest.Status == task.Held:
@@ -625,13 +677,13 @@ func keepStep(st *ChainStep, own []*task.Task, want string, after []string, titl
 		}
 		waits := len(latest.After) >= len(after) && slices.Equal(latest.After[:len(after)], after) &&
 			(latest.Worktree == nil || len(latest.After) == len(after))
-		if changed != "" || pathsDiffer || after == nil && len(st.Node.DependsOn) > 0 || !waits || latest.Worktree != nil && branch != want {
+		if how != "" || pathsDiffer || after == nil && len(st.Node.DependsOn) > 0 || !waits || latest.Worktree != nil && branch != want {
 			st.Replace = latest
 			return false, nil
 		}
 		st.Live = latest
-	case !latest.Status.Terminal() && changed != "":
-		return false, fmt.Errorf("%s of %s is %s, but the plan changed node %s (%s): stop %s and chain again", latest.ID, st.Stage, latest.Status, st.Node.ID, changed, latest.ID)
+	case !latest.Status.Terminal() && how != "":
+		return false, fmt.Errorf("%s of %s is %s, but the plan changed node %s (%s): stop %s and chain again", latest.ID, st.Stage, latest.Status, st.Node.ID, how, latest.ID)
 	case !latest.Status.Terminal():
 		st.Live = latest
 		if pathsDiffer {
@@ -642,6 +694,24 @@ func keepStep(st *ChainStep, own []*task.Task, want string, after []string, titl
 		return false, nil
 	}
 	return true, nil
+}
+
+// nodeChange is how a milestone node changed since its latest runner
+// recorded it: its type or title differs. title is ChainInput.Title; nil
+// matches a runner that recorded no node, as the close runner, which the
+// kit lays out itself, always does.
+func nodeChange(title func(stage, title string) string) func(st ChainStep, latest *task.Task) string {
+	return func(st ChainStep, latest *task.Task) string {
+		switch n := latest.Node; {
+		case n != nil && n.Type != st.Node.Type:
+			return fmt.Sprintf("its type from %s to %s", n.Type, st.Node.Type)
+		case n != nil && n.Title != st.Node.Title:
+			return fmt.Sprintf("its title from %q to %q", n.Title, st.Node.Title)
+		case n == nil && title != nil && latest.Title != title(st.Stage, st.Node.Title):
+			return fmt.Sprintf("its title to %q", st.Node.Title)
+		}
+		return ""
+	}
 }
 
 // stepBranch is the branch a chain step works on: the branch of its done

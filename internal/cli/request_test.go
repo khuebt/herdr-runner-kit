@@ -241,7 +241,7 @@ func TestProjectInitiative(t *testing.T) {
 	}
 	got, err = runCLI("project", "initiative", "status", "ai-agent", "--project", "demo-app")
 	if err != nil || !strings.Contains(got, "gate: approved; pack v1 committed; outcome: approved v1 by Sun") ||
-		!strings.Contains(got, "- P1 GCD-41 Shadow pipeline (branch GCD-41-ai-shadow)") || !strings.Contains(got, "initiative run, which arrives in a later release") {
+		!strings.Contains(got, "- P1 GCD-41 Shadow pipeline (branch GCD-41-ai-shadow)") || !strings.Contains(got, "next: its pack is approved; run its phases: hrk project initiative run ai-agent --project demo-app") {
 		t.Fatalf("status: %q %v", got, err)
 	}
 }

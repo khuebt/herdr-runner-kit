@@ -27,8 +27,9 @@ import (
 // version 4 the handbook layout the project adopted, version 5 the live
 // mode and the adoption of an already-live repository, version 6 the gaps
 // the adoption audit found and the user's decision on each, version 7 the
-// requests of a live project, version 8 its initiatives and their gates.
-const ManifestVersion = 8
+// requests of a live project, version 8 its initiatives and their gates,
+// version 9 the day an initiative was closed.
+const ManifestVersion = 9
 
 // Record defaults.
 const (

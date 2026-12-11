@@ -141,6 +141,7 @@ var rules = []struct {
 	{"done-milestone-has-release", doneMilestoneHasRelease},
 	{"done-milestone-has-no-live-runner", doneMilestoneHasNoLiveRunner},
 	{"live-has-no-discovery-runner", liveHasNoDiscoveryRunner},
+	{"initiative-phase-runs-once", initiativePhaseRunsOnce},
 	{"cleanup-spares-live-work", cleanupSparesLiveWork},
 	{"live-task-has-checkout", liveTaskHasCheckout},
 }
@@ -672,6 +673,45 @@ func liveHasNoDiscoveryRunner(c *check) []Violation {
 		}
 		if rec, ok := c.Projects[t.Project]; ok && rec.Live() {
 			out = append(out, taskViolation(t, "%s at stage %s, but the project is live", t.Status, t.Stage))
+		}
+	}
+	return out
+}
+
+// initiativePhaseRunsOnce: at most one runner of each phase of an
+// initiative is live, reviews aside, and once the initiative is closed
+// none is, and each request of its phases is merged or released, or, for
+// a phase a later pack dropped, in the backlog or rejected.
+func initiativePhaseRunsOnce(c *check) []Violation {
+	var out []Violation
+	live := map[[2]string]*task.Task{}
+	for _, t := range c.Tasks {
+		if t.Status.Terminal() || !project.PhaseRunner(t) {
+			continue
+		}
+		k := [2]string{t.Project, t.Ticket}
+		if other := live[k]; other != nil {
+			out = append(out, taskViolation(t, "%s as a runner of phase ticket %s, which %s runs too", t.Status, t.Ticket, other.ID))
+			continue
+		}
+		live[k] = t
+	}
+	for _, name := range c.projectNames() {
+		rec := c.Projects[name]
+		closed := map[string]bool{}
+		for _, in := range rec.Initiatives {
+			closed[in.Slug] = !in.Closed.IsZero()
+		}
+		for _, q := range rec.Requests {
+			if !closed[q.Initiative] || !project.IsPhaseRequest(rec, q) {
+				continue
+			}
+			if !project.PhaseRequestFinished(q) {
+				out = append(out, Violation{Project: name, Detail: fmt.Sprintf("phase request %s of closed initiative %s is %s", q.Key, q.Initiative, q.Status)})
+			}
+			if t := live[[2]string{name, q.Key}]; t != nil {
+				out = append(out, taskViolation(t, "%s as a runner of phase %s of closed initiative %s", t.Status, q.Key, q.Initiative))
+			}
 		}
 	}
 	return out

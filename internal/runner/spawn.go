@@ -137,6 +137,9 @@ type SpawnOptions struct {
 	// carry; it needs a project. Empty means the key the project's process
 	// standard records for Stage, and none for a task without a stage.
 	Ticket string
+	// Node is the plan node the task runs, recorded with the task so a
+	// later run finds it even when the spawn is cut short.
+	Node *task.Node
 	// Keep holds the runner's tab open after the task finishes, so gc
 	// leaves it.
 	Keep bool
@@ -482,7 +485,7 @@ func (r *Runner) newTask(ctx context.Context, o SpawnOptions) (*task.Task, strin
 		Kind: kindName, Agent: spec.String(), Prompt: o.Prompt, Skill: o.Skill, Title: title,
 		Cwd: cwd, Owner: owner, RepoRoot: root, UseWorktree: useWorktree, After: after, Gate: gate, HoldReason: reason,
 		MainWorkspace: workspace, ClaudeConfigDir: configDir, Language: language,
-		Project: project.Name, Stage: stage, Ticket: ticket, Keep: o.Keep,
+		Project: project.Name, Stage: stage, Ticket: ticket, Node: o.Node, Keep: o.Keep,
 		Plan: o.Plan, Phase: o.Phase, CheckoutOf: o.CheckoutOf, Review: o.Review, FixupOf: o.FixupOf,
 		InputLocked: r.Config.RunnerInput == config.InputLocked, MCP: o.MCP || kind.MCP,
 		// Queued until spawn decides: a task with no pending parents moves on

@@ -28,11 +28,14 @@ func newProjectInitiativeCommand() *cobra.Command {
 			"in which migration order, how it rolls out and back, and in which phases. The user owns its " +
 			"gate: approve, changes and reject record their outcome, bound to the content of the pack " +
 			"folder, so a changed pack reopens the gate, and so does a later request of class scope " +
-			"for the initiative.",
+			"for the initiative. Once approved, run starts its phases, each a request on its own " +
+			"branch, and close records it done once every phase is merged; release notes then " +
+			"publish its merged requests.",
 		Args: cobra.NoArgs,
 	}
 	cmd.AddCommand(newInitiativePackCommand(),
 		newInitiativeGateCommand("approve"), newInitiativeGateCommand("changes"), newInitiativeGateCommand("reject"),
+		newInitiativeRunCommand(), newInitiativeCloseCommand(),
 		newInitiativeListCommand(), newInitiativeStatusCommand())
 	return cmd
 }
@@ -372,7 +375,9 @@ func newInitiativeStatusCommand() *cobra.Command {
 		Short: "Show one initiative: its gate, its latest pack and its phases",
 		Long: "status prints the initiative's epic, its gate as the committed packs show it, the " +
 			"recorded outcome, a scope change waiting for a new approval, its latest delta-pack runner, " +
-			"and the phases of its highest committed pack, or why they do not check.",
+			"and the phases of its highest committed pack, or why they do not check; once a pack is " +
+			"approved, the phases of the approved one, each with its latest runner, its request's status " +
+			"and the failed or stopped phase that blocks it.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, p, err := openProject(name)
@@ -387,10 +392,386 @@ func newInitiativeStatusCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			tasks, err := store.List()
+			if err != nil {
+				return err
+			}
+			st.SetRunners(rec, tasks)
 			_, err = io.WriteString(cmd.OutOrStdout(), st.Text(rec.Name))
 			return err
 		},
 	}
 	cmd.Flags().StringVar(&name, "project", "", "project of the initiative (default: the project holding the current folder, else the only one)")
 	return cmd
+}
+
+func newInitiativeRunCommand() *cobra.Command {
+	var o stageRun
+	var dryRun bool
+	var by string
+	cmd := &cobra.Command{
+		Use:   "run <slug> [--dry-run]",
+		Short: "Start the runners of an approved initiative's phases",
+		Long: "run reads the phases of the pack version the user approved, committed at HEAD, and " +
+			"starts one code runner per phase: carrying the phase's ticket, in a worktree on the " +
+			"phase's branch cut from the base branch (branch.base, else origin's HEAD), after the " +
+			"runners of the phases it depends on (--after). An independent review runner follows a " +
+			"phase that has a migration or whose paths meet review.paths. Each phase's ticket gets a " +
+			"request, made or linked, recorded in-progress on the initiative's route; its runner first " +
+			"commits the card at " + project.RequestsDir + "/<KEY>.md (its request runner's draft, else " +
+			"one the kit writes from the pack), and the request moves to in-review on done and to " +
+			"merged when cleanup finds its branch merged. Phases run alongside other requests. Run it " +
+			"again after a phase failed or was stopped: done and running phases are kept, failed and " +
+			"stopped ones run again on <branch>-r<k>, and the phases waiting on them wait on the new " +
+			"runners. It is refused on a project that is not live, while the gate is not approved or " +
+			"was reopened, on a closed initiative, and inside a runner; nothing is committed. --dry-run " +
+			"prints the waves of phases and what run would do, and starts nothing.",
+		Example: `  hrk project initiative run ai-agent --dry-run
+  hrk project initiative run ai-agent`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+				return err
+			}
+			var err error
+			if o.Cwd, err = os.Getwd(); err != nil {
+				return fmt.Errorf("find the current folder: %w", err)
+			}
+			r, err := openRunner()
+			if err != nil {
+				return err
+			}
+			o.Warn = func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), line) }
+			return runInitiative(cmd.Context(), cmd.OutOrStdout(), r, o, args[0], by, dryRun)
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&o.Project, "project", "", "project of the initiative (default: the project holding the current folder, else the only one)")
+	f.BoolVar(&dryRun, "dry-run", false, "print the waves of phases and what run would start, and start nothing")
+	f.StringVar(&by, "by", "", "who started it, kept with the decisions (default: git's author name in the project)")
+	f.StringVar(&o.Agent, "agent", "", "agent spec harness[:model[:effort]], overriding the code kind's default")
+	f.StringVar(&o.ClaudeConfig, "claude-config", "", "Claude config folder of a Claude runner, as a path or a name such as claude2")
+	f.StringVar(&o.Language, "language", "", "language of the runners' report summaries and questions")
+	return cmd
+}
+
+// runInitiative starts the runners of the phases of initiative slug that
+// are not done or running, in dependency order, and records each on its
+// phase's request. Every check runs before the first spawn. It holds the
+// project's milestone lock, so two runs never lay out the phases at once.
+func runInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o stageRun, slug, by string, dryRun bool) error {
+	p, err := resolveProject(r.Store, o.Project, o.Cwd)
+	if err != nil {
+		return err
+	}
+	if p.Reserved {
+		return fmt.Errorf("project %s is still being set up", p.Name)
+	}
+	unlock, err := r.Store.LockProject(p.Name, "milestone")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	tasks, err := r.Store.List()
+	if err != nil {
+		return err
+	}
+	run, err := project.PrepareInitiativeRun(ctx, r.Store, p, slug, tasks, branchTaken(ctx, p.Path))
+	if err != nil {
+		return err
+	}
+	if dryRun {
+		return printWaves(out, p, run)
+	}
+	if by == "" {
+		by = project.Approver(ctx, p.Path)
+	}
+	if err := project.CheckBy(by); err != nil {
+		return err
+	}
+	agent := o.Agent
+	if agent == "" {
+		kind, found := r.Config.Kinds[project.RequestKindCode]
+		if !found {
+			return fmt.Errorf("the config defines no kind %q for the phases of %s", project.RequestKindCode, run.Initiative.Slug)
+		}
+		agent = kind.Agent
+	}
+	if _, err := task.ParseAgentSpec(agent); err != nil {
+		return err
+	}
+	byNode := map[string]*task.Task{}
+	spawned, live := 0, 0
+	for _, st := range run.Steps {
+		label := st.Phase.ID + " " + st.Phase.Ticket
+		if kept := firstTask(st.Done, st.Live); kept != nil {
+			byNode[st.Node.ID] = kept
+			line := fmt.Sprintf("kept %s: %s is %s", label, kept.ID, kept.Status)
+			if st.Live != nil {
+				live++
+				if kept.Status == task.Queued {
+					// Its dependencies may all be done with the follow-up that
+					// starts it lost; settling starts it then.
+					if err := r.Settle(ctx, kept.ID); err != nil {
+						return fmt.Errorf("settle %s: %w; the %d runner(s) above were spawned", kept.ID, err, spawned)
+					}
+					if t, err := r.Store.Get(kept.ID); err == nil && t.Status != task.Queued {
+						line += ", now " + string(t.Status)
+					}
+				}
+			}
+			fmt.Fprintln(out, line)
+			if st.Note != "" {
+				o.Warn(st.Note)
+			}
+			if err := project.LinkPhase(r.Store, p.Name, run, st, kept, time.Now()); err != nil {
+				o.Warn(fmt.Sprintf("warning: %s runs %s, but its request does not record it: %v", kept.ID, label, err))
+			}
+			if st.ReviewMissing {
+				// The review queued with the runner was lost: its queue
+				// failed, or an earlier run stopped before it.
+				fmt.Fprintf(out, "phase %s takes a review (%s), and %s has none: queuing it\n", label, st.ReviewWhy, kept.ID)
+				if id := queueReview(ctx, out, r, o.Warn, kept); id != "" {
+					if err := project.RecordPhaseReview(r.Store, p.Name, run, st, kept, id, by, time.Now()); err != nil {
+						o.Warn(fmt.Sprintf("warning: review %s of %s is queued, but the record does not name it: %v", id, kept.ID, err))
+					}
+				}
+			}
+			continue
+		}
+		if q := st.Replace; q != nil {
+			// A waiting runner has done no work and made no branch. Stopping
+			// it fails what waits on it, which this run replaces too.
+			if _, err := r.Stop(ctx, q.ID, false); err != nil {
+				return fmt.Errorf("replace %s: stop %s: %w; the %d runner(s) above were spawned", label, q.ID, err, spawned)
+			}
+		}
+		if st.Note != "" {
+			o.Warn(st.Note)
+		}
+		if t := st.Ended; t != nil {
+			reason, _, _ := strings.Cut(t.Error, "\n")
+			line := fmt.Sprintf("phase %s runs again: %s %s", label, t.ID, t.Status)
+			if reason = oneLineText(reason); reason != "" {
+				line += " (" + reason + ")"
+			}
+			fmt.Fprintln(out, line)
+		}
+		t, err := spawnPhase(ctx, out, r, o, p, run, st, byNode, by)
+		if err != nil {
+			if spawned > 0 || st.Replace != nil {
+				return fmt.Errorf("phase %s: %w; the %d runner(s) above were spawned: run the initiative again for the rest", label, err, spawned)
+			}
+			return fmt.Errorf("phase %s: %w", label, err)
+		}
+		byNode[st.Node.ID] = t
+		spawned++
+	}
+	switch {
+	case spawned == 0 && live > 0:
+		_, err := fmt.Fprintf(out, "no phase of %s failed or is missing; nothing to run again\n", run.Initiative.Slug)
+		return err
+	case spawned == 0:
+		_, err := fmt.Fprintf(out, "every phase of %s is done; merge their branches through your pull requests, then: hrk project initiative close %s --project %s\n",
+			run.Initiative.Slug, run.Initiative.Slug, p.Name)
+		return err
+	}
+	fmt.Fprintf(out, "initiative %s of %s runs %d phase runner(s) from %s; once every phase is merged: hrk project initiative close %s --project %s\n",
+		run.Initiative.Slug, p.Name, spawned, run.PackPath, run.Initiative.Slug, p.Name)
+	parallelNote(r.Store, p.Name, o.Warn)
+	return nil
+}
+
+// spawnPhase spawns the runner of phase step st after the runners of the
+// phases it depends on, then its review when the phase takes one, and
+// records them on the phase's request.
+func spawnPhase(ctx context.Context, out io.Writer, r *runner.Runner, o stageRun, p state.Project, run project.InitiativeRun,
+	st project.PhaseStep, byNode map[string]*task.Task, by string,
+) (*task.Task, error) {
+	ps, err := project.StartPhase(r.Store, p.Name, run, st, by, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	so := o
+	so.After = nil
+	for _, d := range st.Node.DependsOn {
+		so.After = append(so.After, byNode[d].ID)
+	}
+	t, err := spawnRequestWork(ctx, r, so, p, ps.RequestStart, "", st.TaskNode())
+	if err != nil {
+		if uerr := project.UndoPhaseStart(r.Store, p.Name, ps); uerr != nil {
+			o.Warn(fmt.Sprintf("warning: the start claim on %s stays: %v; record where it stands: hrk project request set %s ready --project %s", st.Phase.Ticket, uerr, st.Phase.Ticket, p.Name))
+		}
+		return nil, err
+	}
+	if st.Replace != nil {
+		fmt.Fprintf(out, "replaced %s: %s → %s\n", project.PhaseLabel(run.Initiative.Slug, st.Phase.ID), st.Replace.ID, t.ID)
+	}
+	fmt.Fprintln(out, spawnLine(t))
+	reviewID := ""
+	if ps.Review {
+		reviewID = queueReview(ctx, out, r, o.Warn, t)
+	}
+	if err := project.RecordPhaseWork(r.Store, p.Name, ps, t, reviewID); err != nil {
+		return t, fmt.Errorf("%s started, but the record does not name it: %w", t.ID, err)
+	}
+	review := "no review"
+	if ps.Review {
+		review = "reviewed (" + ps.ReviewWhy + ")"
+	}
+	after := ""
+	if len(so.After) > 0 {
+		after = ", after " + strings.Join(so.After, ", ")
+	}
+	fmt.Fprintf(out, "phase %s %s of %s is in-progress: code runner %s on branch %s from %s%s, %s; it commits the card as %s first\n",
+		st.Phase.ID, st.Phase.Ticket, run.Initiative.Slug, t.ID, ps.Branch, ps.Base, after, review, project.RequestCardPath(st.Phase.Ticket))
+	return t, nil
+}
+
+func firstTask(ts ...*task.Task) *task.Task {
+	for _, t := range ts {
+		if t != nil {
+			return t
+		}
+	}
+	return nil
+}
+
+// printWaves writes what run would do, wave by wave: a wave holds the
+// phases whose dependencies are all in earlier waves.
+func printWaves(out io.Writer, p state.Project, run project.InitiativeRun) error {
+	fmt.Fprintf(out, "initiative %s of %s: approved pack %s, phases cut from %s\n", run.Initiative.Slug, p.Name, run.PackPath, run.Base)
+	waves := 0
+	for _, st := range run.Steps {
+		waves = max(waves, st.Wave)
+	}
+	for w := 1; w <= waves; w++ {
+		fmt.Fprintf(out, "wave %d:\n", w)
+		for _, st := range run.Steps {
+			if st.Wave != w {
+				continue
+			}
+			ph := st.Phase
+			line := fmt.Sprintf("  %s %s %s: ", ph.ID, ph.Ticket, oneLineText(ph.Title))
+			if kept := firstTask(st.Done, st.Live); kept != nil {
+				line += "kept, " + kept.ID + " is " + string(kept.Status)
+				if st.ReviewMissing {
+					line += ", its review is missing: run queues it (" + st.ReviewWhy + ")"
+				}
+			} else {
+				switch {
+				case st.Replace != nil:
+					line += "replaces waiting " + st.Replace.ID + ", "
+				case st.Ended != nil:
+					line += "runs again after " + st.Ended.ID + " " + string(st.Ended.Status) + ", "
+				}
+				line += "starts on " + st.Branch + " from " + firstNonEmpty(st.Base, run.Base)
+				if len(ph.DependsOn) > 0 {
+					line += " after " + strings.Join(ph.DependsOn, ", ")
+				}
+				if st.Review {
+					line += ", reviewed (" + st.ReviewWhy + ")"
+				} else {
+					line += ", no review"
+				}
+			}
+			fmt.Fprintln(out, line)
+			if st.Note != "" {
+				fmt.Fprintln(out, "  "+st.Note)
+			}
+		}
+	}
+	_, err := fmt.Fprintln(out, "dry run: nothing was started or recorded")
+	return err
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func newInitiativeCloseCommand() *cobra.Command {
+	var name, by string
+	cmd := &cobra.Command{
+		Use:   "close <slug>",
+		Short: "Record an initiative done once every phase is merged",
+		Long: "close first runs cleanup's merged check on the project's finished runners (fetching " +
+			"origin), which marks the request of each phase whose branch is merged into the base as " +
+			"merged, as cleanup does. It then needs every phase of the approved pack to have a done " +
+			"runner and a merged or released request, and refuses with the list of what is missing. It " +
+			"moves the epic and each ready scope request the approved pack took in to merged, records " +
+			"the initiative closed and commits the records on the current branch, which must not be the " +
+			"base. It creates no release branch and never touches the changelog: release notes publish " +
+			"the merged requests. A closed initiative runs nothing more and takes no new pack, outcome or " +
+			"scope change.",
+		Example: `  hrk project initiative close ai-agent`,
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+				return err
+			}
+			cwd, err := os.Getwd()
+			if err != nil {
+				return fmt.Errorf("find the current folder: %w", err)
+			}
+			r, err := openRunner()
+			if err != nil {
+				return err
+			}
+			return closeInitiative(cmd.Context(), cmd.OutOrStdout(), r, stageRun{Project: name, Cwd: cwd}, args[0], by)
+		},
+	}
+	cmd.Flags().StringVar(&name, "project", "", "project of the initiative (default: the project holding the current folder, else the only one)")
+	cmd.Flags().StringVar(&by, "by", "", "who closed it, kept with the decision (default: git's author name in the project)")
+	return cmd
+}
+
+// closeInitiative records initiative slug closed once its phases are
+// merged, after cleanup's merged check moved the merged ones. It holds the
+// project's milestone lock, as run does.
+func closeInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o stageRun, slug, by string) error {
+	p, err := resolveProject(r.Store, o.Project, o.Cwd)
+	if err != nil {
+		return err
+	}
+	if p.Reserved {
+		return fmt.Errorf("project %s is still being set up", p.Name)
+	}
+	unlock, err := r.Store.LockProject(p.Name, "milestone")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if by == "" {
+		by = project.Approver(ctx, p.Path)
+	}
+	c, err := project.CloseInitiative(ctx, r.Store, p, project.InitiativeCloseOptions{
+		Slug: slug, By: by, Now: time.Now(),
+		Settle: func(runners []*task.Task) {
+			for _, t := range runners {
+				if t.Status == task.Done {
+					// A done report whose move to in-review failed moves now.
+					_, _ = project.RequestWorkDone(r.Store, t)
+				}
+			}
+			_, _ = r.Cleanable(ctx, runner.Owners{Owner: task.ProjectOwner(p.Name)}, true)
+		},
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "initiative %s of %s is closed: %s merged", c.Slug, p.Name, strings.Join(c.Phases, ", "))
+	if len(c.Settled) > 0 {
+		fmt.Fprintf(out, "; %s merged with it", strings.Join(c.Settled, ", "))
+	}
+	fmt.Fprintln(out)
+	if c.Commit != "" {
+		fmt.Fprintf(out, "records committed in %s on the current branch\n", c.Commit)
+	}
+	_, err = fmt.Fprintln(out, "no release branch and no changelog entry: release notes publish the merged requests")
+	return err
 }

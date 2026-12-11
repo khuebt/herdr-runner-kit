@@ -16,6 +16,7 @@ import (
 
 	"github.com/khuebt/herdr-runner-kit/internal/redact"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
+	"github.com/khuebt/herdr-runner-kit/internal/task"
 )
 
 // DeltaPackStage is the stage whose runner writes the delta pack of an
@@ -36,7 +37,9 @@ const (
 // initiative, approved through its own delta pack before any of its phases
 // runs. Its gate is a Gate whose Content is the tree id of the decided
 // pack folder, so a changed pack reopens it, and Reapproval is set when a
-// later request changes its approved scope.
+// later request changes its approved scope. Closed is set once initiative
+// close found every phase of the approved pack merged; a closed initiative
+// runs nothing and takes no new pack, outcome or scope change.
 type Initiative struct {
 	Slug string `json:"slug" yaml:"slug"`
 	// Epic is the ticket key of the request the initiative came from.
@@ -45,6 +48,7 @@ type Initiative struct {
 	Opened     time.Time  `json:"opened,omitzero" yaml:"opened,omitempty"`
 	Gate       Gate       `json:"gate" yaml:"gate"`
 	Reapproval Reapproval `json:"reapproval" yaml:"reapproval"`
+	Closed     time.Time  `json:"closed,omitzero" yaml:"closed,omitempty"`
 	// Tasks are the delta-pack runners started for it, oldest first. Task
 	// ids are local to this machine, so they live only in kit state.
 	Tasks []string `json:"tasks,omitempty" yaml:"-"`
@@ -92,6 +96,9 @@ func checkInitiatives(list []Initiative) error {
 		}
 		if in.Gate.Waived {
 			return fmt.Errorf("the gate of initiative %s cannot be waived", in.Slug)
+		}
+		if !in.Closed.IsZero() && (in.Gate.Status != GateApproved || in.Reapproval.Needed) {
+			return fmt.Errorf("initiative %s is closed, so its gate is approved with no re-approval waiting", in.Slug)
 		}
 	}
 	return nil
@@ -150,6 +157,9 @@ func OpenInitiative(ctx context.Context, s *state.Store, p state.Project, o Init
 		return InitiativeOpened{}, err
 	}
 	if in, err := findInitiative(&rec, o.Slug); err == nil {
+		if !in.Closed.IsZero() {
+			return InitiativeOpened{}, fmt.Errorf("initiative %s was closed on %s; take new work as a request of its own", in.Slug, day(in.Closed))
+		}
 		if err := checkPackRunner(s, *in); err != nil {
 			return InitiativeOpened{}, err
 		}
@@ -508,6 +518,9 @@ type InitiativeGate struct {
 	Gate       GateState
 	// Err says why the gate could not be read; Gate is then empty.
 	Err string
+	// Phases are the phases of the approved pack while the gate passes and
+	// the initiative is open, when that pack can be read; nil otherwise.
+	Phases []Phase
 }
 
 // ReadInitiativeGate reads the gate of initiative in from its packs
@@ -539,6 +552,11 @@ func InitiativeGates(ctx context.Context, root string, rec Record) []InitiativeG
 		if err != nil {
 			ig.Err = err.Error()
 		}
+		if err == nil && in.Closed.IsZero() && ig.Status() == GateApproved && ig.Passed() {
+			if run, err := approvedRun(ctx, root, rec, in); err == nil {
+				ig.Phases = run.Pack.Phases
+			}
+		}
 		out = append(out, ig)
 	}
 	return out
@@ -549,11 +567,15 @@ func InitiativeGates(ctx context.Context, root string, rec Record) []InitiativeG
 // recorded.
 const GateReopened = "reopened"
 
-// Status is the initiative's gate status: GateReopened while a scope
-// change waits for a new approval, else the gate's own.
+// Status is the initiative's gate status: GateClosed once it is closed,
+// GateReopened while a scope change waits for a new approval, else the
+// gate's own.
 func (g InitiativeGate) Status() string {
 	if g.Err != "" {
 		return "unknown"
+	}
+	if !g.Initiative.Closed.IsZero() {
+		return GateClosed
 	}
 	if s := g.Gate.Status(); g.Initiative.Reapproval.Needed && (s == GateApproved || s == GateChanged) {
 		return GateReopened
@@ -570,7 +592,7 @@ func (g InitiativeGate) Passed() bool {
 // Waiting reports whether a committed pack version waits for the user's
 // outcome: the highest one has none, or its content changed since.
 func (g InitiativeGate) Waiting() bool {
-	if g.Err != "" || g.Gate.Committed == 0 {
+	if g.Err != "" || g.Gate.Committed == 0 || !g.Initiative.Closed.IsZero() {
 		return false
 	}
 	o := g.Gate.Outcome
@@ -676,6 +698,9 @@ func DecideInitiative(ctx context.Context, s *state.Store, name string, o Initia
 	if err != nil {
 		return InitiativeDecided{}, err
 	}
+	if !in.Closed.IsZero() {
+		return InitiativeDecided{}, fmt.Errorf("initiative %s was closed on %s; its gate takes no new outcome", in.Slug, day(in.Closed))
+	}
 	label := gateLabel(in.Slug)
 	n, content, err := committedPack(ctx, p.Path, InitiativeDir(in.Slug), DeltaPackFile,
 		fmt.Sprintf("write it first: hrk project initiative pack %s --project %s", in.Epic, name))
@@ -757,10 +782,12 @@ func DecideInitiative(ctx context.Context, s *state.Store, name string, o Initia
 // reopenInitiative marks the initiative of request q, when q is of class
 // ClassScope, a change to the initiative's approved scope as for a change
 // request, as needing its pack approved again. The initiative must be recorded and approved: a
-// pack not approved yet takes the change as a revision instead.
+// pack not approved yet takes the change as a revision instead. A request
+// of another class may not name a closed initiative, by --initiative or by
+// its route.
 func reopenInitiative(rec *Record, q Request) error {
 	if q.Class != ClassScope {
-		return nil
+		return checkOpenInitiative(*rec, q)
 	}
 	if q.Initiative == "" {
 		return fmt.Errorf("request %s of class %s changes the scope of an initiative: name it with --initiative <slug>", q.Key, ClassScope)
@@ -768,6 +795,9 @@ func reopenInitiative(rec *Record, q Request) error {
 	in, err := findInitiative(rec, q.Initiative)
 	if err != nil {
 		return fmt.Errorf("request %s of class %s: %w", q.Key, ClassScope, err)
+	}
+	if !in.Closed.IsZero() {
+		return fmt.Errorf("initiative %s was closed on %s; take the change as a request of its own", in.Slug, day(in.Closed))
 	}
 	if in.Gate.Status != GateApproved {
 		return fmt.Errorf("initiative %s has no approved pack to reopen (its gate is %s); ask for the change as a revision of its pack: hrk project initiative changes %s --by <name> --stdin",
@@ -779,6 +809,25 @@ func reopenInitiative(rec *Record, q Request) error {
 		in.Reapproval = Reapproval{Needed: true, Reason: reason}
 	case !namesKey(in.Reapproval.Reason, q.Key):
 		in.Reapproval.Reason += ", " + q.Key
+	}
+	return nil
+}
+
+// checkOpenInitiative refuses request q when it names a closed initiative,
+// by its initiative or its route initiative:<slug>: a closed initiative
+// runs nothing more, so the request could never start.
+func checkOpenInitiative(rec Record, q Request) error {
+	slugs := []string{q.Initiative}
+	if slug, ok := strings.CutPrefix(q.Route, routeInitiative); ok {
+		slugs = append(slugs, slug)
+	}
+	for _, slug := range slugs {
+		if slug == "" {
+			continue
+		}
+		if in, err := findInitiative(&rec, slug); err == nil && !in.Closed.IsZero() {
+			return fmt.Errorf("initiative %s was closed on %s, so it runs nothing more; take %s as a request of its own, on another route or a new initiative's", in.Slug, day(in.Closed), q.Key)
+		}
 	}
 	return nil
 }
@@ -856,6 +905,38 @@ type InitiativeStatus struct {
 	// it does not.
 	Pack    *DeltaPack
 	PackErr string
+	// Approved is the approved pack when it is not the highest committed,
+	// as its phases run; nil otherwise.
+	Approved *DeltaPack
+	// Runners maps each phase's ticket to its latest runner, and Requests
+	// to the status of its request; SetRunners fills them.
+	Runners  map[string]*task.Task
+	Requests map[string]string
+}
+
+// SetRunners fills the phase runners and their requests' statuses of st,
+// from rec and the tasks of every project.
+func (st *InitiativeStatus) SetRunners(rec Record, tasks []*task.Task) {
+	phases := st.runPhases()
+	st.Runners = PhaseRunners(rec.Name, phases, tasks)
+	st.Requests = map[string]string{}
+	for _, ph := range phases {
+		if q, err := findRequest(&rec, ph.Ticket); err == nil {
+			st.Requests[ph.Ticket] = q.Status
+		}
+	}
+}
+
+// runPhases are the phases that run: the approved pack's, else the
+// highest committed pack's.
+func (st InitiativeStatus) runPhases() []Phase {
+	switch {
+	case st.Approved != nil:
+		return st.Approved.Phases
+	case st.Pack != nil:
+		return st.Pack.Phases
+	}
+	return nil
 }
 
 // ReadInitiativeStatus reads initiative slug of rec: its gate from the
@@ -895,6 +976,15 @@ func ReadInitiativeStatus(ctx context.Context, root string, rec Record, slug str
 			break
 		}
 		st.Pack = &pack
+		// The phases run from the approved pack, which a later version
+		// waiting for its outcome does not replace.
+		if n := versionNumber(g.Outcome.Version); g.Outcome.Status == GateApproved && !g.Changed && n > 0 && n != g.Committed {
+			if data, ok, err := committedFile(ctx, root, InitiativePackDir(slug, n)+"/"+DeltaPackFile); err == nil && ok {
+				if approved, err := ParseDeltaPack(data, slug, in.Epic, n, values, base); err == nil {
+					st.Approved = &approved
+				}
+			}
+		}
 	}
 	return st, nil
 }
@@ -923,6 +1013,9 @@ func (st InitiativeStatus) Text(name string) string {
 		fmt.Fprintf(&b, "warning: pack %s changed since it was %s; see what changed: git -C %s diff %s HEAD:%s\n",
 			o.Version, strings.ReplaceAll(o.Status, "-", " "), shellCommand([]string{st.Root}), o.Content, InitiativePackDir(in.Slug, versionNumber(o.Version)))
 	}
+	if !in.Closed.IsZero() {
+		fmt.Fprintf(&b, "closed: %s\n", day(in.Closed))
+	}
 	if t := in.LastTask(); t != "" {
 		fmt.Fprintf(&b, "runner: %s\n", t)
 	}
@@ -930,8 +1023,13 @@ func (st InitiativeStatus) Text(name string) string {
 	case st.PackErr != "":
 		fmt.Fprintf(&b, "phases: pack %s does not check: %s\n", Version(g.Committed), oneLine(st.PackErr))
 	case st.Pack != nil:
-		fmt.Fprintf(&b, "phases: %d, built on %s\n", len(st.Pack.Phases), shortSHA(st.Pack.BuiltOn))
-		for _, ph := range st.Pack.Phases {
+		pack := st.Pack
+		if st.Approved != nil {
+			pack = st.Approved
+			fmt.Fprintf(&b, "note: pack %s waits for its outcome; the phases below are those of approved pack %s, which run\n", Version(g.Committed), Version(pack.Version))
+		}
+		fmt.Fprintf(&b, "phases: %d, built on %s\n", len(pack.Phases), shortSHA(pack.BuiltOn))
+		for _, ph := range pack.Phases {
 			line := fmt.Sprintf("- %s %s %s (branch %s", ph.ID, ph.Ticket, ph.Title, ph.Branch)
 			if len(ph.DependsOn) > 0 {
 				line += ", after " + strings.Join(ph.DependsOn, ", ")
@@ -942,11 +1040,34 @@ func (st InitiativeStatus) Text(name string) string {
 			if ph.Flag != "" {
 				line += ", flag " + ph.Flag
 			}
-			b.WriteString(line + ")\n")
+			b.WriteString(line + ")" + st.phaseState(ph, pack.Phases, name) + "\n")
 		}
 	}
 	fmt.Fprintf(&b, "next: %s\n", st.next(name))
 	return b.String()
+}
+
+// phaseState is the state of phase ph's latest runner, as " · t5 done,
+// request in-review", and for a phase blocked by a dependency that failed
+// or was stopped, which phase blocks it and how to run it again; "" when
+// SetRunners was not called.
+func (st InitiativeStatus) phaseState(ph Phase, phases []Phase, name string) string {
+	if st.Runners == nil {
+		return ""
+	}
+	t := st.Runners[ph.Ticket]
+	text := " · not run"
+	if t != nil {
+		text = fmt.Sprintf(" · %s %s", t.ID, t.Status)
+	}
+	if q := st.Requests[ph.Ticket]; q != "" && t != nil {
+		text += ", request " + q
+	}
+	if id, bt := blockedBy(ph, phases, st.Runners); id != "" && (t == nil || t.Status != task.Done) {
+		text += fmt.Sprintf("; blocked by %s, whose runner %s %s: run them again with hrk project initiative run %s --project %s",
+			id, bt.ID, bt.Status, st.Initiative.Slug, name)
+	}
+	return text
 }
 
 // next is the initiative's next step.
@@ -954,6 +1075,8 @@ func (st InitiativeStatus) next(name string) string {
 	in, g := st.Initiative, st.Gate
 	again := fmt.Sprintf("hrk project initiative pack %s --project %s --stdin", in.Epic, name)
 	switch status := st.Status(); {
+	case status == GateClosed:
+		return fmt.Sprintf("closed on %s with every phase merged; its merged requests go into the next release notes", day(in.Closed))
 	case g.Committed == 0:
 		return fmt.Sprintf("no pack is committed yet; wait for its runner, or start one: hrk project initiative pack %s --project %s", in.Epic, name)
 	case st.Waiting():
@@ -966,7 +1089,47 @@ func (st InitiativeStatus) next(name string) string {
 	case status == GateRejected:
 		return "the user rejected its pack; write another only when they ask: " + again
 	}
-	return "its pack is approved; its phases run with hrk project initiative run, which arrives in a later release"
+	return st.runNext(name)
+}
+
+// runNext is the next step of an initiative whose gate passed: run its
+// phases, again where one failed or was stopped, merge their branches,
+// then close it.
+func (st InitiativeStatus) runNext(name string) string {
+	slug := st.Initiative.Slug
+	run := fmt.Sprintf("hrk project initiative run %s --project %s", slug, name)
+	phases := st.runPhases()
+	if st.Runners == nil || len(phases) == 0 {
+		return "its pack is approved; run its phases: " + run
+	}
+	var never, ended, busy, open []string
+	for _, ph := range phases {
+		t := st.Runners[ph.Ticket]
+		switch q := st.Requests[ph.Ticket]; {
+		case t == nil:
+			never = append(never, ph.ID)
+		case t.Status == task.Failed || t.Status == task.Stopped:
+			ended = append(ended, ph.ID+" ("+t.ID+" "+string(t.Status)+")")
+		case !t.Status.Terminal():
+			busy = append(busy, ph.ID)
+		case q != RequestMerged && q != RequestReleased:
+			open = append(open, ph.ID)
+		}
+	}
+	switch {
+	case len(ended) > 0:
+		return fmt.Sprintf("phase %s ended without done, which blocks the phases after it; run them again: %s", strings.Join(ended, ", "), run)
+	case len(never) == len(phases):
+		return "its pack is approved; run its phases: " + run
+	case len(never) > 0:
+		return fmt.Sprintf("phase %s has no runner yet; run it: %s", strings.Join(never, ", "), run)
+	case len(busy) > 0:
+		return fmt.Sprintf("the runners of phase %s are at work: hrk wait", strings.Join(busy, ", "))
+	case len(open) > 0:
+		return fmt.Sprintf("merge the branch of phase %s through your pull request; cleanup marks each merged, then close the initiative: hrk project initiative close %s --project %s",
+			strings.Join(open, ", "), slug, name)
+	}
+	return fmt.Sprintf("every phase is merged; close the initiative: hrk project initiative close %s --project %s", slug, name)
 }
 
 // scopeWaiting reports whether scope request q still waits for a new pack

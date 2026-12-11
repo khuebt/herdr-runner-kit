@@ -255,6 +255,10 @@ func CheckRequestKey(values map[string]string, key string) error {
 	return nil
 }
 
+// CheckBy refuses a --by value that looks like it holds a secret or
+// personal contact details, as the decisions it goes into are committed.
+func CheckBy(by string) error { return checkCommittable(map[string]string{"--by": oneLine(by)}) }
+
 // checkCommittable refuses a request field that looks like it holds a
 // secret or personal contact details: the record reaches the repository.
 // The error names the field, never the value.
@@ -856,6 +860,9 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 		}
 		if o.Status == RequestReady {
 			if err := checkReady(*q); err != nil {
+				return err
+			}
+			if err := checkOpenInitiative(*rec, *q); err != nil {
 				return err
 			}
 			// A request taken in as a scope change reopened the gate then,

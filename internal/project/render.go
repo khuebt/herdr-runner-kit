@@ -96,6 +96,9 @@ func renderSnapshot(rec Record) ([]byte, error) {
 			if in.Reapproval.Needed {
 				fmt.Fprintf(&b, "; re-approval needed: %s", orDash(oneLine(in.Reapproval.Reason)))
 			}
+			if !in.Closed.IsZero() {
+				fmt.Fprintf(&b, "; closed %s", day(in.Closed))
+			}
 			b.WriteString("\n")
 		}
 	} else {
