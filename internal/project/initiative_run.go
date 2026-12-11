@@ -47,6 +47,9 @@ type PhaseStep struct {
 	// review.paths; ReviewWhy says which.
 	Review    bool
 	ReviewWhy string
+	// ReviewMissing is set when the phase takes a review and its kept
+	// runner has none, so run queues it.
+	ReviewMissing bool
 	// Ended is the phase's latest runner when it failed or was stopped,
 	// so the phase runs again; nil otherwise.
 	Ended *task.Task
@@ -78,17 +81,27 @@ func PrepareInitiativeRun(ctx context.Context, s *state.Store, p state.Project, 
 	if err != nil {
 		return InitiativeRun{}, err
 	}
+	if dropped := droppedPhases(rec, in.Slug, run.Pack.Phases, p.Name, tasks); len(dropped) > 0 {
+		return InitiativeRun{}, fmt.Errorf("initiative %s cannot run while phases its approved pack %s no longer holds are unfinished:\n%s",
+			in.Slug, in.Gate.Version, strings.Join(dropped, "\n"))
+	}
 	steps, err := PlanPhases(PhaseInput{
 		Project: p.Name, Slug: in.Slug, Phases: run.Pack.Phases, Tasks: tasks, Base: run.Base, BranchTaken: taken,
 	})
 	if err != nil {
 		return InitiativeRun{}, err
 	}
+	get := listedTask(tasks)
 	for i := range steps {
 		st := &steps[i]
 		st.Review, st.ReviewWhy = phaseReview(st.Phase, run.Values)
+		kept := st.Done
+		if kept == nil {
+			kept = st.Live
+		}
+		st.ReviewMissing = st.Review && kept != nil && ReviewOf(tasks, kept.ID) == nil
 		if st.Done == nil && st.Live == nil {
-			if err := checkPhaseRequest(rec, in, st.Phase); err != nil {
+			if err := checkPhaseRequest(rec, in, st.Phase, "", get); err != nil {
 				return InitiativeRun{}, err
 			}
 		}
@@ -165,8 +178,10 @@ type PhaseInput struct {
 // on the phase's own branch cut from the base, waiting with --after for
 // the runners of the phases it depends on. A phase's runners are the tasks
 // carrying its ticket that recorded a phase node. A done or running runner
-// is kept, a waiting one while it still waits for the newest runners of
-// the phase's dependencies on the phase's branch with the phase's paths,
+// is kept, unless the pack changed the phase's title or migration since,
+// which is refused; a waiting one is kept while it still matches the
+// phase and waits for the newest runners of the phase's dependencies on
+// the phase's branch with the phase's paths,
 // and a failed or stopped phase runs again, on <branch>-r<k> once its
 // earlier runner created the branch, from the base again: cleanup finds a
 // phase merged by its branch reaching the base it was cut from, so a
@@ -195,11 +210,19 @@ func PlanPhases(in PhaseInput) ([]PhaseStep, error) {
 		}
 		return own
 	}
+	for _, ph := range in.Phases {
+		if err := refuseChangedPhase(in.Slug, ph, own(ph.ID)); err != nil {
+			return nil, err
+		}
+	}
 	chain, _, err := layoutSteps(topological(nodes), stepLayout{
-		Stage:       func(n BlockNode) string { return PhaseLabel(in.Slug, n.ID) },
-		Own:         func(_ string, n BlockNode) []*task.Task { return own(n.ID) },
-		Want:        func(n BlockNode) (string, error) { return n.Branch, nil },
-		Base:        func(BlockNode) string { return in.Base },
+		Stage: func(n BlockNode) string { return PhaseLabel(in.Slug, n.ID) },
+		Own:   func(_ string, n BlockNode) []*task.Task { return own(n.ID) },
+		Want:  func(n BlockNode) (string, error) { return n.Branch, nil },
+		Base:  func(BlockNode) string { return in.Base },
+		Changed: func(st ChainStep, latest *task.Task) string {
+			return phaseChange(byID[st.Node.ID], latest.Node)
+		},
 		BranchTaken: in.BranchTaken,
 	})
 	if err != nil {
@@ -237,6 +260,68 @@ func PlanPhases(in PhaseInput) ([]PhaseStep, error) {
 		steps = append(steps, ps)
 	}
 	return steps, nil
+}
+
+// phaseChange says how phase ph changed since its runner recorded node
+// n: its title or its migration flag, which turns its review on or off;
+// "" when neither did. Its paths are compared as a milestone node's are.
+func phaseChange(ph Phase, n *task.Node) string {
+	switch {
+	case n == nil:
+		return ""
+	case n.Title != ph.Title:
+		return fmt.Sprintf("its title from %q to %q", n.Title, ph.Title)
+	case n.Migration != ph.Migration:
+		return fmt.Sprintf("its migration from %t to %t", n.Migration, ph.Migration)
+	}
+	return ""
+}
+
+// refuseChangedPhase refuses a phase of initiative slug that changed after
+// its latest runner of own finished, or while it runs: its work answers
+// the phase as it was. A waiting runner of a changed phase is replaced
+// instead.
+func refuseChangedPhase(slug string, ph Phase, own []*task.Task) error {
+	if len(own) == 0 {
+		return nil
+	}
+	t := own[len(own)-1]
+	how := phaseChange(ph, t.Node)
+	switch {
+	case how == "":
+	case t.Status == task.Done:
+		return fmt.Errorf("the approved pack changed phase %s %s (%s) after its runner %s finished: give the changed work a phase with a ticket and a branch of its own in a new pack",
+			ph.ID, ph.Ticket, how, t.ID)
+	case !t.Status.Terminal() && t.Status != task.Queued && t.Status != task.Held:
+		return fmt.Errorf("%s runs phase %s %s, but the approved pack changed it (%s): stop it (hrk stop %s), then run the initiative again: hrk project initiative run %s",
+			t.ID, ph.ID, ph.Ticket, how, t.ID, slug)
+	}
+	return nil
+}
+
+// TaskNode is the node a phase runner records: the chain step's, with the
+// phase's migration flag.
+func (st PhaseStep) TaskNode() *task.Node {
+	n := st.ChainStep.TaskNode()
+	n.Migration = st.Phase.Migration
+	return n
+}
+
+// listedTask returns a lookup of tasks by id, nil for an unknown id.
+func listedTask(tasks []*task.Task) func(string) *task.Task {
+	return func(id string) *task.Task { return taskByID(tasks, id) }
+}
+
+// storedTask returns a lookup of the tasks of s by id, nil for one that
+// cannot be read.
+func storedTask(s *state.Store) func(string) *task.Task {
+	return func(id string) *task.Task {
+		t, err := s.Get(id)
+		if err != nil {
+			return nil
+		}
+		return t
+	}
 }
 
 // PhaseLabel names phase id of initiative slug in messages.
@@ -301,12 +386,27 @@ func under(p, dir string) bool {
 
 // checkPhaseRequest refuses to run phase ph of initiative in when the
 // request its ticket names cannot be its card: one of another initiative,
-// a scope change, a request already merged or released, a rejected one, or
-// one whose own start is under way.
-func checkPhaseRequest(rec Record, in Initiative, ph Phase) error {
+// a scope change, a request already merged or released, a rejected one,
+// one whose start is under way under a claim other than claim, one that
+// lists a work runner that is not a phase runner, or one in progress or in
+// review with no phase runner: that work is the request's own. get looks
+// a task up by id.
+func checkPhaseRequest(rec Record, in Initiative, ph Phase, claim string, get func(string) *task.Task) error {
 	q, err := findRequest(&rec, ph.Ticket)
 	if err != nil {
 		return nil
+	}
+	own := fmt.Sprintf("give the phase a ticket of its own in a new pack, and leave %s to its own work", q.Key)
+	phaseRun := false
+	for _, id := range q.Tasks {
+		t := get(id)
+		switch {
+		case t == nil || !RequestWorkTask(t):
+		case !phaseTask(t):
+			return fmt.Errorf("phase %s takes ticket %s, whose request has work of its own: runner %s, %s; %s", ph.ID, q.Key, t.ID, t.Status, own)
+		default:
+			phaseRun = true
+		}
 	}
 	switch {
 	case q.Initiative != "" && q.Initiative != in.Slug:
@@ -317,8 +417,11 @@ func checkPhaseRequest(rec Record, in Initiative, ph Phase) error {
 		return fmt.Errorf("phase %s takes ticket %s, whose request is %s with no runner of this phase; give the phase a ticket of its own in a new pack, or record the request's state with hrk project request set", ph.ID, q.Key, q.Status)
 	case q.Status == RequestRejected:
 		return fmt.Errorf("phase %s takes ticket %s, which the user rejected; make it ready first (hrk project request set %s ready), or give the phase another ticket in a new pack", ph.ID, q.Key, q.Key)
-	case q.Starting != "":
-		return fmt.Errorf("hrk project request start is starting %s; wait for it, then run the initiative again", q.Key)
+	case q.Starting != "" && q.Starting != claim:
+		return fmt.Errorf("another start of %s (hrk project request start or initiative run) is under way; wait for it, then run the initiative again, or, when it stopped half way, record where %s stands: hrk project request set %s ready --project %s",
+			q.Key, q.Key, q.Key, rec.Name)
+	case (q.Status == RequestInProgress || q.Status == RequestInReview) && !phaseRun:
+		return fmt.Errorf("phase %s takes ticket %s, whose request is %s with work that is not a phase's; %s", ph.ID, q.Key, q.Status, own)
 	}
 	return nil
 }
@@ -337,15 +440,16 @@ type PhaseStart struct {
 // StartPhase prepares the runner of step st of run: its request, the
 // draft card it copies first (the one its ticket's request runner
 // drafted, else one the kit writes from the pack into the kit's state),
-// the kind, the review and the branch and base. Nothing is recorded:
-// RecordPhaseWork does that once the runner is spawned.
+// the kind, the review and the branch and base. An existing request is
+// claimed, as request start claims one, so request start cannot start it
+// meanwhile; the runner is recorded by RecordPhaseWork once it is spawned.
 func StartPhase(s *state.Store, name string, run InitiativeRun, st PhaseStep, by string, now time.Time) (PhaseStart, error) {
 	rec, err := Load(s, name)
 	if err != nil {
 		return PhaseStart{}, err
 	}
 	in, ph := run.Initiative, st.Phase
-	if err := checkPhaseRequest(rec, in, ph); err != nil {
+	if err := checkPhaseRequest(rec, in, ph, "", storedTask(s)); err != nil {
 		return PhaseStart{}, err
 	}
 	by = oneLine(by)
@@ -372,7 +476,41 @@ func StartPhase(s *state.Store, name string, run InitiativeRun, st PhaseStep, by
 	if ps.Draft, err = phaseCard(s, name, run, nq, ph); err != nil {
 		return PhaseStart{}, err
 	}
+	if ps.Created {
+		return ps, nil
+	}
+	// The claim keeps request start off the ticket until RecordPhaseWork
+	// records the runner, or UndoPhaseStart takes it back.
+	if ps.token, err = claimToken(); err != nil {
+		return PhaseStart{}, err
+	}
+	_, err = update(s, name, func(rec *Record) error {
+		q, err := findRequest(rec, ph.Ticket)
+		if err != nil {
+			return err
+		}
+		if err := checkPhaseRequest(*rec, in, ph, "", storedTask(s)); err != nil {
+			return err
+		}
+		if q.Status != ps.Before.Status || q.LastTask() != ps.Before.LastTask() {
+			return fmt.Errorf("%s moved to %s while phase %s was being started; run the initiative again", q.Key, q.Status, ph.ID)
+		}
+		q.Starting = ps.token
+		return nil
+	})
+	if err != nil {
+		return PhaseStart{}, err
+	}
 	return ps, nil
+}
+
+// UndoPhaseStart takes back the claim StartPhase took on the request of
+// phase start ps when its runner could not be spawned.
+func UndoPhaseStart(s *state.Store, name string, ps PhaseStart) error {
+	if ps.token == "" {
+		return nil
+	}
+	return UndoRequestStart(s, name, ps.RequestStart)
 }
 
 // phaseCard returns the draft card the runner of phase ph copies first:
@@ -453,24 +591,24 @@ func phaseBlock(ph Phase) string {
 // ticket has none, else the existing one linked to the initiative. A
 // runner the request already lists changes nothing; another one becomes
 // its latest, the request moving to in-progress, or to in-review when the
-// runner is already done. The first phase runner moves the epic from
-// ready to in-progress. reviewID is the review runner that follows t, or
-// "".
+// runner is already done, and the claim StartPhase took is released. The
+// first phase runner moves the epic from ready to in-progress. reviewID is
+// the review runner that follows t, or "".
 func RecordPhaseWork(s *state.Store, name string, ps PhaseStart, t *task.Task, reviewID string) error {
 	_, err := Update(s, name, func(rec *Record) error {
 		q, err := findRequest(rec, ps.Phase.Ticket)
-		if err != nil {
-			rec.Requests = append(rec.Requests, Request{Key: ps.Phase.Ticket, Opened: ps.Now, Status: RequestInProgress})
-			q = &rec.Requests[len(rec.Requests)-1]
-		}
-		if slices.Contains(q.Tasks, t.ID) {
+		if err == nil && slices.Contains(q.Tasks, t.ID) {
 			return errUnchangedRecord
 		}
 		if in, err := findInitiative(rec, ps.Slug); err != nil || !in.Closed.IsZero() {
 			return fmt.Errorf("initiative %s is no longer open", ps.Slug)
 		}
-		if err := checkPhaseRequest(*rec, Initiative{Slug: ps.Slug}, ps.Phase); err != nil {
+		if err := checkPhaseRequest(*rec, Initiative{Slug: ps.Slug}, ps.Phase, ps.token, storedTask(s)); err != nil {
 			return err
+		}
+		if err != nil {
+			rec.Requests = append(rec.Requests, Request{Key: ps.Phase.Ticket, Opened: ps.Now, Status: RequestInProgress})
+			q = &rec.Requests[len(rec.Requests)-1]
 		}
 		nq := ps.Request
 		q.Initiative, q.Route, q.Class, q.Title = nq.Initiative, nq.Route, firstOf(q.Class, nq.Class), firstOf(q.Title, nq.Title)
@@ -500,6 +638,21 @@ func RecordPhaseWork(s *state.Store, name string, ps PhaseStart, t *task.Task, r
 	if errors.Is(err, errUnchangedRecord) {
 		return nil
 	}
+	return err
+}
+
+// RecordPhaseReview records review runner reviewID, which run queued for
+// t, the kept runner of phase st whose review was missing, as when its
+// spawn failed or run stopped before it.
+func RecordPhaseReview(s *state.Store, name string, run InitiativeRun, st PhaseStep, t *task.Task, reviewID, by string, now time.Time) error {
+	text := fmt.Sprintf("request %s: review %s queued for runner %s of phase %s of initiative %s (%s)", st.Phase.Ticket, reviewID, t.ID, st.Phase.ID, run.Initiative.Slug, st.ReviewWhy)
+	if by = oneLine(by); by != "" {
+		text += " by " + by
+	}
+	_, err := Update(s, name, func(rec *Record) error {
+		rec.Decisions = append(rec.Decisions, Decision{At: stamp(now), Text: text})
+		return nil
+	})
 	return err
 }
 
@@ -597,23 +750,11 @@ func CloseInitiative(ctx context.Context, s *state.Store, p state.Project, o Ini
 	for _, ph := range run.Pack.Phases {
 		tickets[ph.Ticket] = true
 	}
-	latest := func() (map[string]*task.Task, error) {
-		tasks, err := s.List()
-		if err != nil {
-			return nil, err
-		}
-		by := map[string]*task.Task{}
-		for _, t := range tasks {
-			if t.Project == p.Name && tickets[t.Ticket] && PhaseRunner(t) {
-				by[t.Ticket] = t
-			}
-		}
-		return by, nil
-	}
-	runners, err := latest()
+	tasks, err := s.List()
 	if err != nil {
 		return InitiativeClosed{}, err
 	}
+	runners := PhaseRunners(p.Name, run.Pack.Phases, tasks)
 	if o.Settle != nil {
 		list := make([]*task.Task, 0, len(runners))
 		for _, ph := range run.Pack.Phases {
@@ -622,9 +763,10 @@ func CloseInitiative(ctx context.Context, s *state.Store, p state.Project, o Ini
 			}
 		}
 		o.Settle(list)
-		if runners, err = latest(); err != nil {
+		if tasks, err = s.List(); err != nil {
 			return InitiativeClosed{}, err
 		}
+		runners = PhaseRunners(p.Name, run.Pack.Phases, tasks)
 	}
 	out := InitiativeClosed{Slug: in.Slug, Epic: in.Epic}
 	_, err = Update(s, p.Name, func(rec *Record) error {
@@ -639,12 +781,13 @@ func CloseInitiative(ctx context.Context, s *state.Store, p state.Project, o Ini
 		out.Phases = out.Phases[:0]
 		for _, ph := range run.Pack.Phases {
 			out.Phases = append(out.Phases, ph.ID+" "+ph.Ticket)
-			if why := phaseMissing(*rec, in.Slug, ph, runners[ph.Ticket]); why != "" {
+			if why := phaseMissing(*rec, in.Slug, ph, runners[ph.Ticket], run.Values, tasks); why != "" {
 				missing = append(missing, "- "+ph.ID+" "+ph.Ticket+": "+why)
 			}
 		}
+		missing = append(missing, droppedPhases(*rec, in.Slug, run.Pack.Phases, p.Name, tasks)...)
 		if len(missing) > 0 {
-			return fmt.Errorf("initiative %s cannot close yet; every phase of pack %s needs a done runner and its branch merged:\n%s",
+			return fmt.Errorf("initiative %s cannot close yet; every phase of pack %s needs a done runner, its review when it takes one, and its branch merged, and no phase the pack dropped may be unfinished:\n%s",
 				in.Slug, in.Gate.Version, strings.Join(missing, "\n"))
 		}
 		out.Settled = out.Settled[:0]
@@ -681,9 +824,10 @@ func CloseInitiative(ctx context.Context, s *state.Store, p state.Project, o Ini
 }
 
 // phaseMissing says what phase ph of initiative slug still lacks before
-// the initiative closes, given t, the latest runner of the phase: "" when
-// its runner is done and its request merged or released.
-func phaseMissing(rec Record, slug string, ph Phase, t *task.Task) string {
+// the initiative closes, given t, the latest runner of the phase, the
+// process values and every task: "" when its runner is done, followed by a
+// review when the phase takes one, and its request merged or released.
+func phaseMissing(rec Record, slug string, ph Phase, t *task.Task, values map[string]string, tasks []*task.Task) string {
 	run := "run it: hrk project initiative run " + slug
 	if t == nil {
 		return "never run; " + run
@@ -693,6 +837,9 @@ func phaseMissing(rec Record, slug string, ph Phase, t *task.Task) string {
 			return fmt.Sprintf("its runner %s is %s; run it again: hrk project initiative run %s", t.ID, t.Status, slug)
 		}
 		return fmt.Sprintf("its runner %s is %s; wait for its report (hrk wait)", t.ID, t.Status)
+	}
+	if ok, why := phaseReview(ph, values); ok && ReviewOf(tasks, t.ID) == nil {
+		return fmt.Sprintf("its runner %s has no review, which the phase takes (%s); queue it: hrk project initiative run %s", t.ID, why, slug)
 	}
 	q, err := findRequest(&rec, ph.Ticket)
 	switch {
@@ -705,6 +852,61 @@ func phaseMissing(rec Record, slug string, ph Phase, t *task.Task) string {
 	}
 	return fmt.Sprintf("branch %s of %s is not merged into the base yet (request %s); merge it through your pull request, then close again: cleanup's check marks it merged, or record it: hrk project request set %s merged --by <name>",
 		branchOf(t), t.ID, q.Status, q.Key)
+}
+
+// ReviewOf returns the latest review runner of task id among tasks, nil
+// when it has none.
+func ReviewOf(tasks []*task.Task, id string) *task.Task {
+	var review *task.Task
+	for _, t := range tasks {
+		if t.Review != nil && t.Review.Of == id {
+			review = t
+		}
+	}
+	return review
+}
+
+// PhaseRequestFinished reports whether phase request q needs nothing more
+// before its initiative closes: merged or released, or, for a phase a
+// later pack dropped, recorded in the backlog or rejected.
+func PhaseRequestFinished(q Request) bool {
+	return slices.Contains([]string{RequestMerged, RequestReleased, RequestBacklog, RequestRejected}, q.Status)
+}
+
+// droppedPhases lists, one line each, the phase requests of initiative
+// slug of project name that phases, the approved pack's, no longer hold
+// and that are unfinished, with any phase runner of their tickets still at
+// work among tasks: the pack dropped them while their work went on, so the
+// user stops it and records where the request stands. A request merged,
+// released, in the backlog or rejected is finished.
+func droppedPhases(rec Record, slug string, phases []Phase, name string, tasks []*task.Task) []string {
+	held := map[string]bool{}
+	for _, ph := range phases {
+		held[ph.Ticket] = true
+	}
+	var lines []string
+	for _, q := range rec.Requests {
+		if q.Initiative != slug || held[q.Key] || !IsPhaseRequest(rec, q) {
+			continue
+		}
+		var live []string
+		for _, t := range tasks {
+			if t.Project == name && t.Ticket == q.Key && PhaseRunner(t) && !t.Status.Terminal() {
+				live = append(live, t.ID)
+			}
+		}
+		if PhaseRequestFinished(q) && len(live) == 0 {
+			continue
+		}
+		line := fmt.Sprintf("- %s: a phase the approved pack no longer holds, request %s", q.Key, q.Status)
+		if len(live) > 0 {
+			line += fmt.Sprintf(", its runner %s still at work; stop it (hrk stop %s), then", strings.Join(live, ", "), strings.Join(live, " "))
+		} else {
+			line += ";"
+		}
+		lines = append(lines, line+fmt.Sprintf(" record where the request stands: hrk project request set %s backlog|rejected --project %s, or merged once its branch is merged", q.Key, rec.Name))
+	}
+	return lines
 }
 
 // PhaseRunners maps the ticket of each phase to its latest runner among

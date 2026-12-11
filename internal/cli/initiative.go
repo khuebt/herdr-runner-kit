@@ -527,6 +527,16 @@ func runInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o stage
 			if err := project.LinkPhase(r.Store, p.Name, run, st, kept, time.Now()); err != nil {
 				o.Warn(fmt.Sprintf("warning: %s runs %s, but its request does not record it: %v", kept.ID, label, err))
 			}
+			if st.ReviewMissing {
+				// The review queued with the runner was lost: its queue
+				// failed, or an earlier run stopped before it.
+				fmt.Fprintf(out, "phase %s takes a review (%s), and %s has none: queuing it\n", label, st.ReviewWhy, kept.ID)
+				if id := queueReview(ctx, out, r, o.Warn, kept); id != "" {
+					if err := project.RecordPhaseReview(r.Store, p.Name, run, st, kept, id, by, time.Now()); err != nil {
+						o.Warn(fmt.Sprintf("warning: review %s of %s is queued, but the record does not name it: %v", id, kept.ID, err))
+					}
+				}
+			}
 			continue
 		}
 		if q := st.Replace; q != nil {
@@ -589,6 +599,9 @@ func spawnPhase(ctx context.Context, out io.Writer, r *runner.Runner, o stageRun
 	}
 	t, err := spawnRequestWork(ctx, r, so, p, ps.RequestStart, "", st.TaskNode())
 	if err != nil {
+		if uerr := project.UndoPhaseStart(r.Store, p.Name, ps); uerr != nil {
+			o.Warn(fmt.Sprintf("warning: the start claim on %s stays: %v; record where it stands: hrk project request set %s ready --project %s", st.Phase.Ticket, uerr, st.Phase.Ticket, p.Name))
+		}
 		return nil, err
 	}
 	if st.Replace != nil {
@@ -640,12 +653,12 @@ func printWaves(out io.Writer, p state.Project, run project.InitiativeRun) error
 			}
 			ph := st.Phase
 			line := fmt.Sprintf("  %s %s %s: ", ph.ID, ph.Ticket, oneLineText(ph.Title))
-			switch {
-			case st.Done != nil:
-				line += "kept, " + st.Done.ID + " is done"
-			case st.Live != nil:
-				line += "kept, " + st.Live.ID + " is " + string(st.Live.Status)
-			default:
+			if kept := firstTask(st.Done, st.Live); kept != nil {
+				line += "kept, " + kept.ID + " is " + string(kept.Status)
+				if st.ReviewMissing {
+					line += ", its review is missing: run queues it (" + st.ReviewWhy + ")"
+				}
+			} else {
 				switch {
 				case st.Replace != nil:
 					line += "replaces waiting " + st.Replace.ID + ", "

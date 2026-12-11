@@ -34,7 +34,7 @@ var phaseList = []Phase{
 func phaseRunner(ph Phase, status task.Status, branch string, created bool, after ...string) *task.Task {
 	return &task.Task{
 		ID: "t-" + ph.ID + "-" + string(status), Project: "demo-app", Ticket: ph.Ticket, Status: status, After: after,
-		Node:     &task.Node{ID: ph.ID, Type: NodePhase, Title: ph.Title, DependsOn: ph.DependsOn, Paths: ph.Paths},
+		Node:     &task.Node{ID: ph.ID, Type: NodePhase, Title: ph.Title, DependsOn: ph.DependsOn, Paths: ph.Paths, Migration: ph.Migration},
 		Worktree: &task.Worktree{Branch: branch, Base: "main", BranchCreated: &created},
 	}
 }
@@ -359,6 +359,19 @@ func TestInitiativeRunRefusals(t *testing.T) {
 	}
 }
 
+// reviewOf records a review runner of tk, done.
+func reviewOf(t *testing.T, s *state.Store, tk *task.Task) *task.Task {
+	t.Helper()
+	rt := &task.Task{
+		Kind: "code", Agent: "codex", Title: "review of " + tk.ID, Owner: task.ProjectOwner("demo-app"), Project: "demo-app",
+		Gate: task.GateAuto, Status: task.Done, After: []string{tk.ID}, Review: &task.Review{Of: tk.ID},
+	}
+	if err := s.Create(rt); err != nil {
+		t.Fatal(err)
+	}
+	return rt
+}
+
 // mergePhase commits the card of phase runner tk's ticket on its branch,
 // merges the branch into main and marks tk done with the request merged,
 // as cleanup's hook does.
@@ -422,9 +435,14 @@ func TestCloseInitiative(t *testing.T) {
 	mergePhase(t, s, dir, t1)
 	settled := 0
 	_, err = closeIt(func(runners []*task.Task) { settled = len(runners) })
-	if err == nil || settled != 2 || strings.Contains(err.Error(), "P1 GCD-41") ||
+	if err == nil || settled != 2 ||
+		!strings.Contains(err.Error(), "- P1 GCD-41: its runner "+t1.ID+" has no review, which the phase takes (it has a migration); queue it: hrk project initiative run ai-agent") ||
 		!strings.Contains(err.Error(), "- P2 GCD-42: its runner "+t2.ID+" is failed; run it again: hrk project initiative run ai-agent") {
 		t.Errorf("P2 failed: %d %v", settled, err)
+	}
+	reviewOf(t, s, t1)
+	if _, err := closeIt(nil); err == nil || strings.Contains(err.Error(), "P1 GCD-41") {
+		t.Errorf("P1 reviewed: %v", err)
 	}
 
 	// Run again: P1 is kept, P2 runs again.
@@ -500,6 +518,26 @@ func TestCloseInitiative(t *testing.T) {
 	if _, err := openRequest(s, p, "GCD-50", func(o *RequestOptions) { o.Class, o.Initiative = ClassScope, "ai-agent" }); err == nil || !strings.Contains(err.Error(), "was closed on") {
 		t.Errorf("scope after close: %v", err)
 	}
+	// Nor any other request naming it, at intake or by its route.
+	for _, class := range []string{"small", "large"} {
+		if _, err := openRequest(s, p, "GCD-51", func(o *RequestOptions) { o.Class, o.Initiative = class, "ai-agent" }); err == nil ||
+			!strings.Contains(err.Error(), "initiative ai-agent was closed on 2026-12-11, so it runs nothing more; take GCD-51 as a request of its own") {
+			t.Errorf("%s request on the closed initiative: %v", class, err)
+		}
+	}
+	if _, err := openRequest(s, p, "GCD-52"); err != nil {
+		t.Fatal(err)
+	}
+	requestRunner(t, s, "GCD-52")
+	if _, err := SetRequest(s, "demo-app", RequestMove{Key: "GCD-52", Status: RequestReady, Class: "large", Route: "initiative:ai-agent", By: "Lan", Now: requestAt}); err == nil ||
+		!strings.Contains(err.Error(), "initiative ai-agent was closed on") {
+		t.Errorf("ready on the closed initiative's route: %v", err)
+	}
+	// A phase runner recorded after the close is refused.
+	ps := PhaseStart{Slug: "ai-agent", Epic: "GCD-19", Phase: run2.Steps[1].Phase}
+	if err := RecordPhaseWork(s, "demo-app", ps, &task.Task{ID: "t-late", Ticket: "GCD-42"}, ""); err == nil || !strings.Contains(err.Error(), "initiative ai-agent is no longer open") {
+		t.Errorf("record after close: %v", err)
+	}
 	g := initiativeGate(t, s, dir)
 	if g.Status() != GateClosed || g.Waiting() {
 		t.Errorf("gate %s waiting %v", g.Status(), g.Waiting())
@@ -562,5 +600,236 @@ func TestRecordRefusesAClosedInitiativeThatIsNotApproved(t *testing.T) {
 	rec.Initiatives[0].Gate = Gate{Status: GateApproved, Version: "v1"}
 	if err := rec.Validate(); err != nil {
 		t.Errorf("validate: %v", err)
+	}
+}
+
+func TestCheckPhaseRequest(t *testing.T) {
+	ph := Phase{ID: "P2", Ticket: "GCD-42"}
+	in := Initiative{Slug: "ai-agent", Epic: "GCD-19"}
+	work := &task.Task{ID: "tw", Project: "demo-app", Ticket: "GCD-42", Status: task.Done}
+	phase := phaseRunner(phaseList[1], task.Failed, "GCD-42-replies", true)
+	drafter := &task.Task{ID: "td", Project: "demo-app", Ticket: "GCD-42", Stage: RequestStage, Status: task.Done}
+	get := listedTask([]*task.Task{work, phase, drafter})
+	route := routeInitiative + "ai-agent"
+	for _, c := range []struct {
+		name  string
+		q     Request
+		claim string
+		want  string
+	}{
+		{"none", Request{Key: "GCD-1"}, "", ""},
+		{"ready", Request{Key: "GCD-42", Status: RequestReady, Tasks: []string{drafter.ID}}, "", ""},
+		{"another initiative", Request{Key: "GCD-42", Status: RequestReady, Initiative: "billing", Route: routeInitiative + "billing"}, "", "phase P2 takes ticket GCD-42, a request of initiative billing"},
+		{"scope", Request{Key: "GCD-42", Status: RequestReady, Class: ClassScope}, "", "a scope change of initiative -"},
+		{"merged", Request{Key: "GCD-42", Status: RequestMerged}, "", "whose request is merged with no runner of this phase"},
+		{"released", Request{Key: "GCD-42", Status: RequestReleased}, "", "whose request is released"},
+		{"rejected", Request{Key: "GCD-42", Status: RequestRejected}, "", "which the user rejected; make it ready first"},
+		{"starting", Request{Key: "GCD-42", Status: RequestReady, Starting: "c1"}, "", "another start of GCD-42 (hrk project request start or initiative run) is under way"},
+		{"own claim", Request{Key: "GCD-42", Status: RequestReady, Starting: "c1"}, "c1", ""},
+		{
+			"work of its own in review",
+			Request{Key: "GCD-42", Status: RequestInReview, Class: "small", Route: RouteFix, Tasks: []string{drafter.ID, work.ID}},
+			"",
+			"phase P2 takes ticket GCD-42, whose request has work of its own: runner tw, done; give the phase a ticket of its own in a new pack",
+		},
+		{"work of its own, backlog", Request{Key: "GCD-42", Status: RequestBacklog, Tasks: []string{work.ID}}, "", "has work of its own: runner tw"},
+		{
+			"in progress with no phase runner",
+			Request{Key: "GCD-42", Status: RequestInProgress, Tasks: []string{drafter.ID}},
+			"",
+			"whose request is in-progress with work that is not a phase's",
+		},
+		{"the phase's own", Request{Key: "GCD-42", Status: RequestInProgress, Initiative: "ai-agent", Route: route, Tasks: []string{phase.ID}}, "", ""},
+	} {
+		rec := Record{Name: "demo-app", Requests: []Request{c.q}, Initiatives: []Initiative{in}}
+		err := checkPhaseRequest(rec, in, ph, c.claim, get)
+		if (c.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
+func TestInitiativeRunLeavesARequestWithWorkOfItsOwn(t *testing.T) {
+	s, p, _ := approvedInitiative(t)
+	work := &task.Task{
+		Kind: "code", Agent: "claude", Title: "GCD-42", Owner: task.ProjectOwner("demo-app"), Project: "demo-app",
+		Ticket: "GCD-42", Gate: task.GateAuto, Status: task.Done, UseWorktree: true,
+		Worktree: &task.Worktree{Branch: "fix/GCD-42-own", Base: "main"},
+	}
+	if err := s.Create(work); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := update(s, "demo-app", func(rec *Record) error {
+		rec.Requests = append(rec.Requests, Request{Key: "GCD-42", Class: "small", Route: RouteFix, Status: RequestInReview, Branch: "fix/GCD-42-own", Tasks: []string{work.ID}})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runPhases(s, p); err == nil || !strings.Contains(err.Error(), "phase P2 takes ticket GCD-42, whose request has work of its own: runner "+work.ID+", done") {
+		t.Fatalf("run over a request in review: %v", err)
+	}
+	rec := load(t, s)
+	if q, _ := findRequest(&rec, "GCD-42"); q.Status != RequestInReview || q.Route != RouteFix || q.Branch != "fix/GCD-42-own" || !slices.Equal(q.Tasks, []string{work.ID}) {
+		t.Errorf("request changed: %+v", q)
+	}
+}
+
+func TestStartPhaseClaimsTheRequest(t *testing.T) {
+	s, p, _ := approvedInitiative(t)
+	draftRequest(t, s, p, "GCD-42", draftedCard("GCD-42", "src/chat/replies.ts"), "class -> medium", "route -> code+review")
+	run, err := runPhases(s, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimOf := func() string {
+		rec := load(t, s)
+		q, _ := findRequest(&rec, "GCD-42")
+		return q.Starting
+	}
+	ps, err := StartPhase(s, "demo-app", run, run.Steps[1], "Lan", initiativeAt)
+	if err != nil || claimOf() == "" {
+		t.Fatalf("claim %q: %v", claimOf(), err)
+	}
+	// request start and a second run cannot start it meanwhile.
+	if _, err := StartPhase(s, "demo-app", run, run.Steps[1], "Lan", initiativeAt); err == nil || !strings.Contains(err.Error(), "another start of GCD-42") {
+		t.Errorf("second start: %v", err)
+	}
+	if _, err := StartRequest(context.Background(), s, p, RequestStartOptions{Key: "GCD-42", Branch: "feat/GCD-42-replies", By: "Lan", Now: requestAt}); err == nil || !strings.Contains(err.Error(), "starting GCD-42") {
+		t.Errorf("request start meanwhile: %v", err)
+	}
+	// A spawn that failed takes the claim back.
+	if err := UndoPhaseStart(s, "demo-app", ps); err != nil || claimOf() != "" {
+		t.Fatalf("undo: %q %v", claimOf(), err)
+	}
+	// The record of the runner releases it.
+	_, tk := startPhase(t, s, run, 1, task.Queued)
+	rec := load(t, s)
+	if q, _ := findRequest(&rec, "GCD-42"); q.Starting != "" || q.Status != RequestInProgress || q.LastTask() != tk.ID {
+		t.Errorf("recorded: %+v", q)
+	}
+	// A new request has nothing to claim.
+	if ps, err := StartPhase(s, "demo-app", run, run.Steps[0], "Lan", initiativeAt); err != nil || !ps.Created || ps.token != "" {
+		t.Errorf("new request: %+v %v", ps, err)
+	}
+}
+
+func TestPlanPhasesRefusesAChangedPhase(t *testing.T) {
+	changed := func(status task.Status, mutate func(n *task.Node)) *task.Task {
+		tk := phaseRunner(phaseList[0], status, "GCD-41-shadow", true)
+		mutate(tk.Node)
+		return tk
+	}
+	noMigration := func(n *task.Node) { n.Migration = false }
+	retitled := func(n *task.Node) { n.Title = "Old title" }
+	if _, err := planPhases([]*task.Task{changed(task.Done, noMigration)}, "GCD-41-shadow"); err == nil ||
+		!strings.Contains(err.Error(), "the approved pack changed phase P1 GCD-41 (its migration from false to true) after its runner t-P1-done finished: give the changed work a phase with a ticket and a branch of its own") {
+		t.Errorf("done: %v", err)
+	}
+	if _, err := planPhases([]*task.Task{changed(task.Running, retitled)}, "GCD-41-shadow"); err == nil ||
+		!strings.Contains(err.Error(), `t-P1-running runs phase P1 GCD-41, but the approved pack changed it (its title from "Old title" to "Shadow pipeline"): stop it (hrk stop t-P1-running)`) {
+		t.Errorf("running: %v", err)
+	}
+	waiting := changed(task.Queued, noMigration)
+	waiting.Worktree.BranchCreated = new(false)
+	steps, err := planPhases([]*task.Task{waiting})
+	if err != nil || steps[0].Replace != waiting {
+		t.Errorf("waiting: %+v %v", steps, err)
+	}
+	// A phase that ran again after a failure is compared no more.
+	if steps, err := planPhases([]*task.Task{changed(task.Failed, noMigration)}, "GCD-41-shadow"); err != nil || steps[0].Ended == nil {
+		t.Errorf("failed: %+v %v", steps, err)
+	}
+}
+
+// onePhase is twoPhases without P2.
+const onePhase = `phases:
+  - id: P1
+    ticket: GCD-41
+    title: Shadow pipeline, no replies to customers
+    dependsOn: []
+    branch: GCD-41-ai-shadow-pipeline
+    paths: [apps/server/src/modules/ai-agent/**]
+    migration: true
+    flag: ai_agent_shadow
+`
+
+func TestCloseRefusesAPhaseThePackDropped(t *testing.T) {
+	s, p, dir := approvedInitiative(t)
+	run1, err := runPhases(s, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, t1 := startPhase(t, s, run1, 0, task.Starting)
+	_, t2 := startPhase(t, s, run1, 1, task.Running, t1.ID)
+	// Pack v2 drops P2 while its runner works.
+	commitDeltaPack(t, dir, 2, onePhase)
+	if _, err := decideInitiative(s, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	mergePhase(t, s, dir, t1)
+	reviewOf(t, s, t1)
+	report := func() Report {
+		rec := load(t, s)
+		return Report{Name: "demo-app", Record: &rec, Initiatives: []InitiativeGate{initiativeGate(t, s, dir)}}
+	}
+	dropped := "- GCD-42: a phase the approved pack no longer holds, request in-progress, its runner " + t2.ID + " still at work; stop it (hrk stop " + t2.ID +
+		"), then record where the request stands: hrk project request set GCD-42 backlog|rejected --project demo-app, or merged once its branch is merged"
+	closeIt := func() (InitiativeClosed, error) {
+		return CloseInitiative(context.Background(), s, p, InitiativeCloseOptions{Slug: "ai-agent", By: "Lan Pham", Now: initiativeAt.Add(time.Hour)})
+	}
+	if _, err := closeIt(); err == nil || !strings.Contains(err.Error(), dropped) || strings.Contains(err.Error(), "P1 GCD-41") {
+		t.Errorf("close: %v", err)
+	}
+	if _, err := runPhases(s, p); err == nil || !strings.Contains(err.Error(), "initiative ai-agent cannot run while phases its approved pack v2 no longer holds are unfinished:\n"+dropped) {
+		t.Errorf("run: %v", err)
+	}
+	if next := report().initiativeNext(); next != "" {
+		t.Errorf("next with a dropped phase at work: %q", next)
+	}
+	// Stopped and rejected, it no longer holds the initiative.
+	if _, err := s.Update(t2.ID, func(x *task.Task) error { x.Status = task.Stopped; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := closeIt(); err == nil || !strings.Contains(err.Error(), "- GCD-42: a phase the approved pack no longer holds, request in-progress; record where") {
+		t.Errorf("close with the runner stopped: %v", err)
+	}
+	if _, err := SetRequest(s, "demo-app", RequestMove{Key: "GCD-42", Status: RequestRejected, Note: "dropped from the pack", By: "Lan", Now: requestAt}); err != nil {
+		t.Fatal(err)
+	}
+	if next := report().initiativeNext(); !strings.Contains(next, "every phase request of initiative ai-agent is merged: close it") {
+		t.Errorf("next: %q", next)
+	}
+	if c, err := closeIt(); err != nil || !slices.Equal(c.Phases, []string{"P1 GCD-41"}) {
+		t.Errorf("close: %+v %v", c, err)
+	}
+}
+
+func TestInitiativeNextCountsTheApprovedPhases(t *testing.T) {
+	s, p, dir := approvedInitiative(t)
+	next := func() string {
+		rec := load(t, s)
+		return Report{Name: "demo-app", Record: &rec, Initiatives: []InitiativeGate{initiativeGate(t, s, dir)}}.initiativeNext()
+	}
+	if got := next(); !strings.Contains(got, "run its phases: hrk project initiative run ai-agent") {
+		t.Errorf("before the run: %q", got)
+	}
+	// A run that stopped after P1: P1 merged, P2 never started.
+	run, err := runPhases(s, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, t1 := startPhase(t, s, run, 0, task.Starting)
+	mergePhase(t, s, dir, t1)
+	if got := next(); got != "" {
+		t.Errorf("with P2 never run: %q", got)
+	}
+}
+
+func TestInitiativeRunRefusesAMissingApprovedPack(t *testing.T) {
+	s, p, dir := approvedInitiative(t)
+	run(t, dir, "rm", "-q", "-r", InitiativePackDir("ai-agent", 1))
+	run(t, dir, "commit", "-q", "-m", "drop the pack")
+	if _, err := runPhases(s, p); err == nil || !strings.Contains(err.Error(), "initiative ai-agent pack v1 is no longer committed at handbook/product/initiatives/ai-agent/pack-v1, so its approval no longer holds") {
+		t.Errorf("missing pack: %v", err)
 	}
 }

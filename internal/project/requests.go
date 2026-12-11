@@ -862,6 +862,9 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 			if err := checkReady(*q); err != nil {
 				return err
 			}
+			if err := checkOpenInitiative(*rec, *q); err != nil {
+				return err
+			}
 			// A request taken in as a scope change reopened the gate then,
 			// unless it was rejected or put in the backlog since, which
 			// took it back.

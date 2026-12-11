@@ -343,6 +343,7 @@ func TestCheckInvariants(t *testing.T) {
 			[]string{"initiative-phase-runs-once"},
 		},
 		{"closed initiative with its phases merged", initiativeProject(invSnap(invTask("t1", task.Done, phaseOf("GCD-41"))), invT0, project.RequestReleased), nil},
+		{"closed initiative with a dropped phase rejected", initiativeProject(invSnap(invTask("t1", task.Stopped, phaseOf("GCD-41"))), invT0, project.RequestRejected), nil},
 
 		// cleanup-spares-live-work
 		{"live task in a removed shared checkout", invSnap(

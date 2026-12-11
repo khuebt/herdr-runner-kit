@@ -110,8 +110,9 @@ func TestProjectInitiativeRun(t *testing.T) {
 		}
 	}
 	review := tasks[slices.IndexFunc(tasks, func(x *task.Task) bool { return x.Review != nil && x.Review.Of == p1.ID })]
-	if !strings.Contains(p1.Prompt, "This request is phase P1 of initiative ai-agent") || strings.Contains(p3.Prompt, "independent review") {
-		t.Errorf("prompts:\n%s\n---\n%s", p1.Prompt, p3.Prompt)
+	if !strings.Contains(p1.Prompt, "This request is phase P1 of initiative ai-agent") || strings.Contains(p3.Prompt, "independent review") ||
+		!strings.Contains(p2.Prompt, "You start once the runners of phases P1 are done, not once their work is merged: your branch is cut from main, so it does not hold their work until the user merges it into main.") {
+		t.Errorf("prompts:\n%s\n---\n%s\n---\n%s", p1.Prompt, p2.Prompt, p3.Prompt)
 	}
 	for _, line := range []string{
 		"phase P1 GCD-41 of ai-agent is in-progress: code runner " + p1.ID + " on branch GCD-41-ai-shadow from main, reviewed (it has a migration); it commits the card as handbook/product/requests/GCD-41.md first",
@@ -243,5 +244,62 @@ func TestProjectInitiativeRun(t *testing.T) {
 		if v.Rule == "initiative-phase-runs-once" {
 			t.Errorf("invariant: %v", v)
 		}
+	}
+}
+
+func TestProjectInitiativeRunQueuesAMissingReview(t *testing.T) {
+	r, _ := approvedPhases(t)
+	var out bytes.Buffer
+	var warnings []string
+	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(w string) { warnings = append(warnings, w) }}
+	run := func(dryRun bool) error {
+		out.Reset()
+		return runInitiative(t.Context(), &out, r, o, "ai-agent", "Lan", dryRun)
+	}
+	reviews := func(id string) int {
+		_, tasks := phaseTasks(t, r)
+		n := 0
+		for _, tk := range tasks {
+			if tk.Review != nil && tk.Review.Of == id {
+				n++
+			}
+		}
+		return n
+	}
+
+	// The review of P1 cannot be queued: the phase runs, with a warning.
+	r.Config.Review.Agent = "no such agent"
+	if err := run(false); err != nil {
+		t.Fatal(err)
+	}
+	p1 := func() *task.Task { by, _ := phaseTasks(t, r); return by["GCD-41"] }()
+	if reviews(p1.ID) != 0 || !slices.ContainsFunc(warnings, func(w string) bool {
+		return strings.HasPrefix(w, "warning: "+p1.ID+" started, but its review could not be queued: review agent:")
+	}) {
+		t.Fatalf("warnings %q", warnings)
+	}
+
+	// The next run keeps P1 and queues its review, once.
+	r.Config.Review.Agent = ""
+	if err := run(true); err != nil || !strings.Contains(out.String(), "  P1 GCD-41 Shadow pipeline: kept, "+p1.ID+" is starting, its review is missing: run queues it (it has a migration)\n") {
+		t.Fatalf("dry run: %v\n%s", err, out.String())
+	}
+	if err := run(false); err != nil {
+		t.Fatal(err)
+	}
+	if reviews(p1.ID) != 1 || !strings.Contains(out.String(), "phase P1 GCD-41 takes a review (it has a migration), and "+p1.ID+" has none: queuing it\n") {
+		t.Fatalf("reviews %d:\n%s", reviews(p1.ID), out.String())
+	}
+	rec, err := project.Load(r.Store, "demo-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(rec.Decisions, func(d project.Decision) bool {
+		return strings.HasPrefix(d.Text, "request GCD-41: review ") && strings.HasSuffix(d.Text, " queued for runner "+p1.ID+" of phase P1 of initiative ai-agent (it has a migration) by Lan")
+	}) {
+		t.Errorf("decisions: %+v", rec.Decisions)
+	}
+	if err := run(false); err != nil || reviews(p1.ID) != 1 {
+		t.Errorf("third run: %d reviews, %v", reviews(p1.ID), err)
 	}
 }

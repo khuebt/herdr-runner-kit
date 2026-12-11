@@ -65,6 +65,9 @@ type Node struct {
 	Title     string   `json:"title"`
 	DependsOn []string `json:"dependsOn,omitempty"`
 	Paths     []string `json:"paths,omitempty"`
+	// Migration is an initiative phase's migration flag, which turns its
+	// review on.
+	Migration bool `json:"migration,omitempty"`
 }
 
 // Worktree describes the git worktree a task runs in.

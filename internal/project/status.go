@@ -616,28 +616,31 @@ func (r Report) liveNext() string {
 }
 
 // initiativeNext is the next step of the first initiative whose gate
-// passed and that is not closed: run its phases when none has a request
-// yet, close it once every phase request is merged; "" otherwise.
+// passed and that is not closed, measured against the phases of its
+// approved pack: run its phases when none has a request yet, close it
+// once every one has a merged request and no phase the pack dropped is
+// unfinished; "" otherwise.
 func (r Report) initiativeNext() string {
 	for _, g := range r.Initiatives {
-		if g.Status() != GateApproved || !g.Passed() {
+		if g.Status() != GateApproved || !g.Passed() || len(g.Phases) == 0 {
 			continue
 		}
 		slug := g.Initiative.Slug
-		phases, merged := 0, 0
-		for _, q := range r.Record.Requests {
-			if q.Initiative != slug || !IsPhaseRequest(*r.Record, q) {
+		started, merged := 0, 0
+		for _, ph := range g.Phases {
+			q, err := findRequest(r.Record, ph.Ticket)
+			if err != nil || q.Initiative != slug || !IsPhaseRequest(*r.Record, *q) {
 				continue
 			}
-			phases++
+			started++
 			if q.Status == RequestMerged || q.Status == RequestReleased {
 				merged++
 			}
 		}
 		switch {
-		case phases == 0:
+		case started == 0:
 			return fmt.Sprintf("the pack of initiative %s is approved: run its phases: hrk project initiative run %s --project %s", slug, slug, r.Name)
-		case merged == phases:
+		case merged == len(g.Phases) && len(droppedPhases(*r.Record, slug, g.Phases, r.Name, nil)) == 0:
 			return fmt.Sprintf("every phase request of initiative %s is merged: close it: hrk project initiative close %s --project %s", slug, slug, r.Name)
 		}
 	}

@@ -518,6 +518,9 @@ type InitiativeGate struct {
 	Gate       GateState
 	// Err says why the gate could not be read; Gate is then empty.
 	Err string
+	// Phases are the phases of the approved pack while the gate passes and
+	// the initiative is open, when that pack can be read; nil otherwise.
+	Phases []Phase
 }
 
 // ReadInitiativeGate reads the gate of initiative in from its packs
@@ -548,6 +551,11 @@ func InitiativeGates(ctx context.Context, root string, rec Record) []InitiativeG
 		ig := InitiativeGate{Initiative: in, Gate: g}
 		if err != nil {
 			ig.Err = err.Error()
+		}
+		if err == nil && in.Closed.IsZero() && ig.Status() == GateApproved && ig.Passed() {
+			if run, err := approvedRun(ctx, root, rec, in); err == nil {
+				ig.Phases = run.Pack.Phases
+			}
 		}
 		out = append(out, ig)
 	}
@@ -774,10 +782,12 @@ func DecideInitiative(ctx context.Context, s *state.Store, name string, o Initia
 // reopenInitiative marks the initiative of request q, when q is of class
 // ClassScope, a change to the initiative's approved scope as for a change
 // request, as needing its pack approved again. The initiative must be recorded and approved: a
-// pack not approved yet takes the change as a revision instead.
+// pack not approved yet takes the change as a revision instead. A request
+// of another class may not name a closed initiative, by --initiative or by
+// its route.
 func reopenInitiative(rec *Record, q Request) error {
 	if q.Class != ClassScope {
-		return nil
+		return checkOpenInitiative(*rec, q)
 	}
 	if q.Initiative == "" {
 		return fmt.Errorf("request %s of class %s changes the scope of an initiative: name it with --initiative <slug>", q.Key, ClassScope)
@@ -799,6 +809,25 @@ func reopenInitiative(rec *Record, q Request) error {
 		in.Reapproval = Reapproval{Needed: true, Reason: reason}
 	case !namesKey(in.Reapproval.Reason, q.Key):
 		in.Reapproval.Reason += ", " + q.Key
+	}
+	return nil
+}
+
+// checkOpenInitiative refuses request q when it names a closed initiative,
+// by its initiative or its route initiative:<slug>: a closed initiative
+// runs nothing more, so the request could never start.
+func checkOpenInitiative(rec Record, q Request) error {
+	slugs := []string{q.Initiative}
+	if slug, ok := strings.CutPrefix(q.Route, routeInitiative); ok {
+		slugs = append(slugs, slug)
+	}
+	for _, slug := range slugs {
+		if slug == "" {
+			continue
+		}
+		if in, err := findInitiative(&rec, slug); err == nil && !in.Closed.IsZero() {
+			return fmt.Errorf("initiative %s was closed on %s, so it runs nothing more; take %s as a request of its own, on another route or a new initiative's", in.Slug, day(in.Closed), q.Key)
+		}
 	}
 	return nil
 }

@@ -680,7 +680,8 @@ func liveHasNoDiscoveryRunner(c *check) []Violation {
 
 // initiativePhaseRunsOnce: at most one runner of each phase of an
 // initiative is live, reviews aside, and once the initiative is closed
-// none is, and each request of its phases is merged or released.
+// none is, and each request of its phases is merged or released, or, for
+// a phase a later pack dropped, in the backlog or rejected.
 func initiativePhaseRunsOnce(c *check) []Violation {
 	var out []Violation
 	live := map[[2]string]*task.Task{}
@@ -705,7 +706,7 @@ func initiativePhaseRunsOnce(c *check) []Violation {
 			if !closed[q.Initiative] || !project.IsPhaseRequest(rec, q) {
 				continue
 			}
-			if q.Status != project.RequestMerged && q.Status != project.RequestReleased {
+			if !project.PhaseRequestFinished(q) {
 				out = append(out, Violation{Project: name, Detail: fmt.Sprintf("phase request %s of closed initiative %s is %s", q.Key, q.Initiative, q.Status)})
 			}
 			if t := live[[2]string{name, q.Key}]; t != nil {
