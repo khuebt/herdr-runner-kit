@@ -201,6 +201,7 @@ func runnerActive(s task.Status) bool {
 // commitPaths commits exactly paths. Hooks run: --no-verify is never
 // passed.
 func commitPaths(ctx context.Context, root, message string, paths []string) (string, error) {
+	warnNeutral(ctx, noKeyOut, root, paths)
 	args := append([]string{"commit", "--only", "-m", message, "--"}, paths...)
 	if out, err := gitLocked(ctx, root, args...); err != nil {
 		return "", &commitError{reason: firstLine(out, err), command: shellCommand(append([]string{"git", "-C", root}, args...))}

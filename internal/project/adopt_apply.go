@@ -55,9 +55,9 @@ func adoptWritesHandbook(stage string) bool {
 	return stage == AdoptDocsStage || stage == AdoptBaselineStage
 }
 
-// gapProcessKey reports whether the area of a gap is a process key, so
+// GapProcessKey reports whether the area of a gap is a process key, so
 // that adopt apply records its value with process set.
-func gapProcessKey(area string) bool {
+func GapProcessKey(area string) bool {
 	_, known := ProcessItemByKey(area)
 	return known || epicKey.MatchString(area)
 }
@@ -75,7 +75,7 @@ func GapValues(rec Record, committed map[string]string) (map[string]string, erro
 	}
 	from := map[string]Gap{}
 	for _, g := range rec.Adoption.Gaps {
-		if g.Choice == "" || g.Choice == GapSkip || g.Value == "" || !gapProcessKey(g.Area) {
+		if g.Choice == "" || g.Choice == GapSkip || g.Value == "" || !GapProcessKey(g.Area) {
 			continue
 		}
 		if prev, ok := from[g.Area]; ok && prev.Value != g.Value {
@@ -145,7 +145,7 @@ func ApplyAdoption(ctx context.Context, s *state.Store, name string, dryRun bool
 		return AdoptApplied{}, err
 	}
 	for _, g := range rec.Adoption.Gaps {
-		if g.Choice != GapSkip && !gapProcessKey(g.Area) {
+		if g.Choice != GapSkip && !GapProcessKey(g.Area) {
 			a.Other = append(a.Other, g)
 		}
 	}

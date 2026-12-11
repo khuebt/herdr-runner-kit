@@ -679,7 +679,7 @@ func writeRuleRepo(t *testing.T, values map[string]string, tracked []string, ign
 func TestPreambleWriteRuleOfALiveProject(t *testing.T) {
 	const (
 		brief        = "agent folders or " + BriefDir + "/."
-		kit          = " Never edit CHANGELOG.md or handbook/product/backlog.md: only the kit writes them, at its commit points (hrk project request sync and hrk project release notes); when your change needs a changelog line, write it, or \"internal\" when users see no change, in the Changelog line section of its request card under handbook/product/requests/, which release notes collects, and in your report when it has no card."
+		kit          = " Never edit CHANGELOG.md or handbook/product/backlog.md: only the kit writes them, at its commit points (request sync and release notes); when your change needs a changelog line, write it, or \"internal\" when users see no change, in the Changelog line section of its request card under handbook/product/requests/, which release notes collects, and in your report when it has no card."
 		plans        = " A skill may write under plans/; copy what you keep into the paths above and leave plans/ uncommitted."
 		handbookOnly = "files under handbook/ that your task names"
 	)
@@ -741,7 +741,7 @@ func TestPreambleWriteRuleOfALiveProject(t *testing.T) {
 			name: "live, recorded changelog and no other path", rec: liveRecord(), values: map[string]string{"files.changelog": "docs/CHANGELOG.md"},
 			tracked: []string{"docs/CHANGELOG.md"},
 			want: "Write and commit only these paths: files under handbook/, docs/ that your task names. Never commit plans/, " + brief +
-				" Never edit docs/CHANGELOG.md or handbook/product/backlog.md: only the kit writes them, at its commit points (hrk project request sync and hrk project release notes); when your change needs a changelog line, write it, or \"internal\" when users see no change, in the Changelog line section of its request card under handbook/product/requests/, which release notes collects, and in your report when it has no card." + plans,
+				" Never edit docs/CHANGELOG.md or handbook/product/backlog.md: only the kit writes them, at its commit points (request sync and release notes); when your change needs a changelog line, write it, or \"internal\" when users see no change, in the Changelog line section of its request card under handbook/product/requests/, which release notes collects, and in your report when it has no card." + plans,
 		},
 	} {
 		dir := writeRuleRepo(t, c.values, c.tracked, c.ignore)

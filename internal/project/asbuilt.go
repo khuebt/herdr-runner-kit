@@ -31,17 +31,22 @@ type AsBuilt struct {
 var (
 	// evidenceMark opens the evidence of a statement.
 	evidenceMark = regexp.MustCompile(`(?i)\bevidence:`)
-	codeSpan     = regexp.MustCompile("`([^`\n]+)`")
-	// lineSuffix is a line or line range after an evidence path:
-	// :42, :42-50, #L42 or #L42-L50.
-	lineSuffix = regexp.MustCompile(`(:[0-9]+(-[0-9]+)?|#L[0-9]+(-L?[0-9]+)?)$`)
+	// codeSpan is a code span: one or two backticks, so a path holding a
+	// backtick can be cited as ``a`b.ts``.
+	codeSpan = regexp.MustCompile("``\\s?([^\n]+?)\\s?``|`([^`\n]+)`")
+	// lineSuffix is the lines an evidence path cites after it: :42,
+	// :42-50, :42:7, several of them comma-separated such as
+	// :52,238,466 or :87-90,103-106, or #L42, #L42-L50 and #L42C7.
+	lineSuffix = regexp.MustCompile(`(:L?[0-9]+(-L?[0-9]+)?(:[0-9]+)?(,\s*L?[0-9]+(-L?[0-9]+)?(:[0-9]+)?)*|#L[0-9]+(C[0-9]+)?(-L?[0-9]+(C[0-9]+)?)?(,\s*L?[0-9]+(-L?[0-9]+)?)*)$`)
 	commitSHA  = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 )
 
 // ParseAsBuilt reads an as-built description: built-on in its front
 // matter, a commit sha, then per "## " section the repository paths in
-// backticks after "Evidence:" on each line. A path loses a line suffix
-// such as :42 or #L42; a commit sha, a path outside the repository and
+// backticks that its statements cite as evidence: after "Evidence:" on a
+// line, which may be a sub-line under its statement, or in the Evidence
+// column of a table. A path loses the lines it cites, such as :42,
+// :52,238 or #L42; a commit sha, a path outside the repository and
 // anything that is not a plain relative path is not an evidence file.
 func ParseAsBuilt(data []byte) (AsBuilt, error) {
 	front, body, err := splitFrontMatter(data)
@@ -61,6 +66,8 @@ func ParseAsBuilt(data []byte) (AsBuilt, error) {
 	}
 	sec := -1
 	fence := false
+	// A table's first row names its columns; evCol is its Evidence column.
+	inTable, evCol := false, -1
 	var seen map[string]bool
 	sc := bufio.NewScanner(bytes.NewReader(body))
 	// A line holds as many evidence spans as it likes: the buffer takes
@@ -82,12 +89,23 @@ func ParseAsBuilt(data []byte) (AsBuilt, error) {
 		case sec < 0:
 			continue
 		}
-		loc := evidenceMark.FindStringIndex(line)
-		if loc == nil {
-			continue
+		var cited string
+		if loc := evidenceMark.FindStringIndex(line); loc != nil {
+			cited = line[loc[1]:]
+		} else if strings.HasPrefix(trimmed, "|") {
+			cells := tableCells(trimmed)
+			switch {
+			case !inTable:
+				inTable, evCol = true, slices.IndexFunc(cells, func(c string) bool { return strings.EqualFold(strings.Trim(c, "*_ "), "evidence") })
+			case evCol >= 0 && evCol < len(cells):
+				cited = cells[evCol]
+			}
 		}
-		for _, m := range codeSpan.FindAllStringSubmatch(line[loc[1]:], -1) {
-			if p, ok := evidencePath(m[1]); ok && !seen[p] {
+		if !strings.HasPrefix(trimmed, "|") {
+			inTable, evCol = false, -1
+		}
+		for _, m := range codeSpan.FindAllStringSubmatch(cited, -1) {
+			if p, ok := evidencePath(m[1] + m[2]); ok && !seen[p] {
 				seen[p] = true
 				doc.Sections[sec].Evidence = append(doc.Sections[sec].Evidence, p)
 			}
@@ -100,16 +118,20 @@ func ParseAsBuilt(data []byte) (AsBuilt, error) {
 }
 
 // evidencePath is the repository path a code span of evidence names, and
-// whether it names one: a plain relative path, without its line suffix,
-// that stays inside the repository, is no commit sha and is neither the
-// repository root nor inside its .git folder, which git tracks no file of.
+// whether it names one: a plain relative path, without the lines it
+// cites, that stays inside the repository, is no commit sha and is
+// neither the repository root nor inside its .git folder, which git
+// tracks no file of. A path with a space must hold a folder, so a command
+// such as `pnpm lint` is not read as a file.
 func evidencePath(span string) (string, bool) {
 	p := lineSuffix.ReplaceAllString(strings.TrimSpace(span), "")
 	p = strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/")
 	switch {
 	case p == "" || commitSHA.MatchString(p) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "-") || strings.HasPrefix(p, ":"):
 		return "", false
-	case strings.ContainsFunc(p, func(r rune) bool { return r < 0x20 || r == 0x7f || r == ' ' || r == '\\' }):
+	case strings.ContainsFunc(p, func(r rune) bool { return r < 0x20 || r == 0x7f || r == '\\' }):
+		return "", false
+	case strings.Contains(p, " ") && (!strings.Contains(p, "/") || strings.Contains(p, " -") || strings.HasPrefix(p, "~")):
 		return "", false
 	case path.Clean(p) != p || p == "." || p == ".." || strings.HasPrefix(p, "../"):
 		return "", false
@@ -117,6 +139,36 @@ func evidencePath(span string) (string, bool) {
 		return "", false
 	}
 	return p, true
+}
+
+// tableCells splits a markdown table row into its cells, at each pipe
+// that is not escaped as \| and not inside a code span.
+func tableCells(row string) []string {
+	row = strings.TrimSpace(row)
+	row = strings.TrimPrefix(row, "|")
+	if strings.HasSuffix(row, "|") && !strings.HasSuffix(row, "\\|") {
+		row = row[:len(row)-1]
+	}
+	var cells []string
+	var cell strings.Builder
+	code := false
+	for i := 0; i < len(row); i++ {
+		c := row[i]
+		switch {
+		case c == '\\' && i+1 < len(row) && row[i+1] == '|':
+			cell.WriteByte('|')
+			i++
+			continue
+		case c == '`':
+			code = !code
+		case c == '|' && !code:
+			cells = append(cells, strings.TrimSpace(cell.String()))
+			cell.Reset()
+			continue
+		}
+		cell.WriteByte(c)
+	}
+	return append(cells, strings.TrimSpace(cell.String()))
 }
 
 // StaleSection is a section of the as-built description whose evidence

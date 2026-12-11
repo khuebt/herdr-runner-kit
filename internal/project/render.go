@@ -23,12 +23,17 @@ const (
 // RenderedPaths lists every rendered file, in commit order.
 var RenderedPaths = []string{SnapshotPath, DecisionsPath, BacklogPath, RoadmapPath}
 
-// header marks a rendered file, so readers know edits belong in the kit.
-const header = "<!-- written by herdr-runner-kit from its project record; change it through herdr-runner-kit, not by hand -->\n"
+// header marks a rendered file, so readers know a hand edit is lost at
+// the next render. It names no tool: the committed files are read by a
+// team that need not know the kit. Nothing reads it back, so files
+// rendered with the earlier header need no migration; the next render
+// replaces it.
+const header = "<!-- Generated from the project record. Do not edit by hand. -->\n"
 
 // Render returns the content of the rendered file at path, one of
 // RenderedPaths.
 func Render(rec Record, path string) ([]byte, error) {
+	rec = neutralRecord(rec)
 	switch path {
 	case SnapshotPath:
 		return renderSnapshot(rec)

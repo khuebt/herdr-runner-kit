@@ -23,7 +23,10 @@ func newProjectCheckCommand() *cobra.Command {
 			"A missing required item blocks approve spec and milestone start " + project.ScaffoldMilestone +
 			"; a missing recommended item only warns, as does a missing handbook file until the project adopts " +
 			"the handbook layout with hrk project handbook apply. It exits non-zero while a required item is missing. " +
-			"It changes nothing.",
+			"It also warns, without failing, about each line of the handbook committed at HEAD that names the kit " +
+			"(herdr, hrk), a runner task id or a home path: the handbook holds every file the kit and its stage " +
+			"runners write, and is read by a team that does not know them. The repository's other docs are not " +
+			"checked. It changes nothing.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := ""
@@ -43,8 +46,26 @@ func newProjectCheckCommand() *cobra.Command {
 				return fmt.Errorf("read the process standard: %w", err)
 			}
 			printProcess(cmd.OutOrStdout(), c)
+			printNeutral(cmd.Context(), cmd.OutOrStdout(), p.Path)
 			return c.Err()
 		},
+	}
+}
+
+// printNeutral warns about the committed handbook lines at root that are
+// not tool-neutral.
+func printNeutral(ctx context.Context, out io.Writer, root string) {
+	found, err := project.CheckNeutral(ctx, root)
+	if err != nil {
+		fmt.Fprintf(out, "warning: could not check the handbook for tool names: %v\n", err)
+		return
+	}
+	if len(found) == 0 {
+		return
+	}
+	fmt.Fprintf(out, "warning: %d committed handbook line(s) name the kit, a runner task id or a home path; reword them for the team (generated records are rewritten at their next commit):\n", len(found))
+	for _, f := range found {
+		fmt.Fprintf(out, "  %s\n", f)
 	}
 }
 

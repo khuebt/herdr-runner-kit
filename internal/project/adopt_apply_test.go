@@ -219,12 +219,13 @@ func TestAdoptStagesRender(t *testing.T) {
 			"Reverse documentation for project demo-app in " + dir, "Never reconstruct the original requirement",
 			`"Cần bổ sung"`, `"không rõ" in ` + AsBuiltPath, `"Accepted, ghi lại lúc adopt"`, "Number each after the highest existing ADR",
 			"Evidence section", "Link to AGENTS.md", "never copy them", "set built-on to the merge base with the base branch (git merge-base HEAD main)",
-			"it is not the base branch main", "The template of " + AsBuiltPath + ":\n```markdown\n---\nbuilt-on:", "hrk project adopt stale",
+			"it is not the base branch main", "The template of " + AsBuiltPath + ":\n```markdown\n---\nbuilt-on:", "### groups of short bullets",
+			"| Limit or issue | Impact | Evidence |", "  Evidence: `src/orders/service.ts:42`", "language the repository's docs are written in",
 			"docs(handbook): reverse documentation at adoption",
 		},
 		AdoptBaselineStage: {
-			"Adoption baseline for project demo-app in " + dir, "hrk project adopt finish waits for it", "git merge-base HEAD main",
-			"hrk heavy -- <command>", "never fix them", "Cần bổ sung", "git grep -n", "set adopted-at", "docs(handbook): adoption baseline",
+			"Adoption baseline for project demo-app in " + dir, "the adoption does not finish without it", "git merge-base HEAD main",
+			"the repository's own command, such as pnpm lint, never with a wrapper", "never fix them", "Cần bổ sung", "git grep -n", "set adopted-at", "docs(handbook): adoption baseline",
 			"The template of " + AdoptionPath + ":\n```markdown\n---\nadopted-at:", "## Skipped gaps", "## Decided gaps",
 		},
 	}
@@ -401,7 +402,7 @@ func TestParseAsBuilt(t *testing.T) {
 	if doc.BuiltOn != "1a2b3c4d" || len(doc.Sections) != 2 {
 		t.Fatalf("doc = %+v", doc)
 	}
-	if got := strings.Join(doc.Sections[0].Evidence, ","); got != "src/orders/pay.ts,prisma/schema.prisma" {
+	if got := strings.Join(doc.Sections[0].Evidence, ","); got != "src/orders/pay.ts,prisma/schema.prisma,src/a b.go" {
 		t.Errorf("orders evidence = %s", got)
 	}
 	if got := strings.Join(doc.Sections[1].Evidence, ","); got != "src/auth,src/auth/login.ts" {
@@ -416,6 +417,101 @@ func TestParseAsBuilt(t *testing.T) {
 		if _, err := ParseAsBuilt([]byte(bad)); err == nil {
 			t.Errorf("parsed %q", bad)
 		}
+	}
+}
+
+// evidenceForms are the ways a statement cites a file, each with the
+// file it names, "" when it names none.
+var evidenceForms = []struct{ span, want string }{
+	{"packages/db/prisma/schema.prisma:52,238,466,778", "packages/db/prisma/schema.prisma"},
+	{"packages/shared/src/channels.ts:87-90,103-106", "packages/shared/src/channels.ts"},
+	{"src/a.ts:13", "src/a.ts"},
+	{"src/a.ts:10-20", "src/a.ts"},
+	{"src/a.ts:10-20,30-40", "src/a.ts"},
+	{"src/a.ts:10-20, 30-40", "src/a.ts"},
+	{"src/a.ts:10:5", "src/a.ts"},
+	{"src/a.ts:L10-L20", "src/a.ts"},
+	{"src/a.ts#L10", "src/a.ts"},
+	{"src/a.ts#L10-L20", "src/a.ts"},
+	{"src/a.ts#L10C5-L12C3", "src/a.ts"},
+	{"src/v2/file10.ts", "src/v2/file10.ts"},
+	{"config/app:prod.yaml", "config/app:prod.yaml"},
+	{"docs/user guide/setup.md:4", "docs/user guide/setup.md"},
+	{"src/odd`name.ts:3", "src/odd`name.ts"},
+	{"pnpm lint", ""},
+	{"git log -- src/x", ""},
+	{"9f8e7d6", ""},
+}
+
+// evidenceSpan cites span as markdown does: one backtick, or two when it
+// holds one.
+func evidenceSpan(span string) string {
+	if strings.Contains(span, "`") {
+		return "`` " + span + " ``"
+	}
+	return "`" + span + "`"
+}
+
+func TestEvidenceFormsInBulletsAndTables(t *testing.T) {
+	for _, c := range evidenceForms {
+		bullet := "---\nbuilt-on: 1a2b3c4d\n---\n# As built\n\n| Area | Today |\n|---|---|\n| Orders | `summary.ts` |\n\n" +
+			"## Features\n\n### Orders\n\n- Orders are paid by card.\n  Evidence: " + evidenceSpan(c.span) + "\n"
+		table := "---\nbuilt-on: 1a2b3c4d\n---\n## Limits and known issues\n\n| Limit or issue | Impact | Evidence |\n|---|---|---|\n" +
+			"| Exports stop at 10 000 rows \\| no paging | admins | " + evidenceSpan(c.span) + " |\n\nAfter the table: `not/cited.ts`\n"
+		for layout, text := range map[string]string{"bullet": bullet, "table": table} {
+			doc, err := ParseAsBuilt([]byte(text))
+			if err != nil || len(doc.Sections) != 1 {
+				t.Fatalf("%s %q: %+v %v", layout, c.span, doc, err)
+			}
+			if got := strings.Join(doc.Sections[0].Evidence, ","); got != c.want {
+				t.Errorf("%s %q: evidence = %q, want %q", layout, c.span, got, c.want)
+			}
+		}
+	}
+}
+
+func TestParseAsBuiltReadsBothLayouts(t *testing.T) {
+	doc, err := ParseAsBuilt([]byte("---\nbuilt-on: 1a2b3c4d\n---\n# As built\n\nCách sản phẩm chạy hôm nay.\n\n" +
+		"| Area | Today |\n|---|---|\n| Features | Orders and refunds |\n\n" +
+		"## Features\n\n### Orders\n\n- Orders are paid by card.\n  Evidence: `src/orders/pay.ts:42`, `prisma/schema.prisma:52,238`\n" +
+		"- Old layout line. Evidence: `src/orders/refund.ts`\n\n" +
+		"## Limits and known issues\n\n| Limit or issue | Impact | Evidence |\n|---|---|---|\n" +
+		"| Exports stop at 10 000 rows | admins | `src/export.ts:12-20`, `src/export/limits.ts` |\n| Slow search | users | không rõ |\n" +
+		"| Old cell | users | Evidence: `src/search.ts` |\n"))
+	if err != nil || len(doc.Sections) != 2 {
+		t.Fatalf("doc = %+v %v", doc, err)
+	}
+	if got := strings.Join(doc.Sections[0].Evidence, ","); got != "src/orders/pay.ts,prisma/schema.prisma,src/orders/refund.ts" {
+		t.Errorf("features evidence = %s", got)
+	}
+	if got := strings.Join(doc.Sections[1].Evidence, ","); got != "src/export.ts,src/export/limits.ts,src/search.ts" {
+		t.Errorf("limits evidence = %s", got)
+	}
+}
+
+// The as-built template, filled in, is read the same as written: each
+// section's evidence, none of it missing.
+func TestCheckAsBuiltOfTheTemplateLayout(t *testing.T) {
+	dir := newRepo(t)
+	ctx := context.Background()
+	writeFile(t, dir, "packages/db/prisma/schema.prisma", "model Order {}\n")
+	writeFile(t, dir, "packages/shared/src/channels.ts", "export const channels = []\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-q", "-m", "feat: orders")
+	base := run(t, dir, "rev-parse", "HEAD")
+	writeFile(t, dir, AsBuiltPath, "---\nbuilt-on: "+base+"\n---\n# As built\n\n## Data\n\n### Orders\n\n- An order belongs to one channel.\n"+
+		"  Evidence: `packages/db/prisma/schema.prisma:52,238,466,778`, `packages/shared/src/channels.ts:87-90,103-106`\n\n"+
+		"## Limits and known issues\n\n| Limit or issue | Impact | Evidence |\n|---|---|---|\n| Ten channels at most | admins | `packages/shared/src/channels.ts#L3` |\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-q", "-m", "docs: as built")
+	st, err := CheckAsBuilt(ctx, dir)
+	if err != nil || len(st.Missing) != 0 || strings.Join(st.Current, ",") != "Data,Limits and known issues" || st.Files != 2 {
+		t.Fatalf("filled template: %+v %v", st, err)
+	}
+	writeFile(t, dir, "packages/shared/src/channels.ts", "export const channels = [\"chat\"]\n")
+	run(t, dir, "commit", "-q", "-am", "feat: chat channel")
+	if st, err = CheckAsBuilt(ctx, dir); err != nil || strings.Join(st.StaleTitles(), ",") != "Data,Limits and known issues" {
+		t.Fatalf("after a change: %+v %v", st, err)
 	}
 }
 

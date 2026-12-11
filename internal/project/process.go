@@ -124,7 +124,7 @@ var Checklist = []ProcessItem{
 		Example: "feature branches from main, merged by pull request; release/<date> to main", Levels: [3]string{should, must, must},
 	},
 	{
-		Key: "branch.base", Kind: KindValue, Title: "the branch work is cut from and merges back into; the kit never commits on it",
+		Key: "branch.base", Kind: KindValue, Title: "the branch work is cut from and merges back into; the process tool never commits on it",
 		Example: "main", Levels: [3]string{should, should, should},
 	},
 	{
@@ -169,7 +169,7 @@ var Checklist = []ProcessItem{
 	},
 	{
 		// Optional: unset, the kit writes the changelog of a live project.
-		Key: releaseNotesKey, Kind: KindValue, Title: "who writes the changelog at a release: kit, or the command of the repository's own release tool",
+		Key: releaseNotesKey, Kind: KindValue, Title: "who writes the changelog at a release: kit when the process tool writes it, or the command of the repository's own release tool",
 		Example: "pnpm release:prepare",
 	},
 	{
@@ -251,7 +251,7 @@ var Checklist = []ProcessItem{
 		Paths: []string{"CHANGELOG.md", "CHANGES.md", "docs/CHANGELOG.md"}, Levels: [3]string{"", should, should},
 	},
 	{
-		Key: "files.backlog", Kind: KindFile, Title: "backlog of requests and ideas, which the kit writes with the project records",
+		Key: "files.backlog", Kind: KindFile, Title: "backlog of requests and ideas, written with the project records",
 		Paths: []string{BacklogPath}, Levels: [3]string{should, should, should}, KitWrites: true,
 	},
 	{
@@ -754,9 +754,9 @@ func RenderProcess(values map[string]string) ([]byte, error) {
 		return nil, fmt.Errorf("encode %s: %w", ProcessPath, err)
 	}
 	b.WriteString("---\n")
-	b.WriteString("<!-- written by herdr-runner-kit; record values with hrk project process set. Links, keys, patterns and short rules only: never a secret. -->\n\n")
+	b.WriteString("<!-- Generated from the project record. Do not edit by hand. Links, keys, patterns and short rules only: never a secret. -->\n\n")
 	b.WriteString("# Process standard\n\n")
-	b.WriteString("The team size is kept in the project record. `hrk project check` lists what is missing for it.\n\n")
+	b.WriteString("The team size is kept in the project record, and the process tool's check lists what is missing for it.\n\n")
 	b.WriteString(ProcessTable(values))
 	return b.Bytes(), nil
 }

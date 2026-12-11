@@ -181,7 +181,7 @@ func adoptRegistered(ctx context.Context, s *state.Store, p state.Project, dir s
 }
 
 func newProjectAdoptDecideCommand() *cobra.Command {
-	var flagName string
+	var flagName, by string
 	var stdin, accept bool
 	var gapsFile string
 	cmd := &cobra.Command{
@@ -201,7 +201,14 @@ func newProjectAdoptDecideCommand() *cobra.Command {
 			"option and the audit's value for every undecided gap that is not for the user, after " +
 			"the --stdin lines; it is refused while a gap for the user is undecided. Nothing is " +
 			"recorded when a line is refused. The decisions are committed with adopt finish, which " +
-			"refuses while a gap is undecided.",
+			"refuses while a gap is undecided.\n\n" +
+			"On a live project the gaps are decided already, and --stdin with --by corrects the value " +
+			"of a decided gap, such as one that names a tool the team does not use: each line keeps " +
+			"the gap's option and gives the new value. The decision log names who corrected which gap; " +
+			"the records are committed at the next commit point, request sync, on a branch other than the " +
+			"base. A gap whose area is a process key also needs process set to change the committed " +
+			"standard. A value that names the kit, a runner task id or a home path is recorded with a " +
+			"warning, since it is copied into the committed records.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
@@ -224,6 +231,44 @@ func newProjectAdoptDecideCommand() *cobra.Command {
 			if gapsFile != "" {
 				return importGaps(cmd, store, p.Name, gapsFile)
 			}
+			rec, err := project.Load(store, p.Name)
+			if err != nil {
+				return err
+			}
+			if rec.Live() {
+				if !stdin || accept {
+					return project.RefuseAdoptionDone(rec)
+				}
+				text, err := promptText(cmd, nil, true)
+				if err != nil {
+					return err
+				}
+				decisions, err := project.ParseGapDecisions(text)
+				if err != nil {
+					return err
+				}
+				amended, err := project.AmendGaps(store, p.Name, decisions, by, time.Now())
+				if err != nil {
+					return err
+				}
+				out := cmd.OutOrStdout()
+				if len(amended) == 0 {
+					_, err = fmt.Fprintln(out, "nothing to correct: every value is recorded already")
+					return err
+				}
+				for _, g := range amended {
+					fmt.Fprintf(out, "corrected %s %s%s\n", g.ID, g.Choice, gapValue(g.Value))
+					if project.GapProcessKey(g.Area) {
+						fmt.Fprintf(out, "  %s is a process key: record it in the process standard too: hrk project process set %s --project %s\n",
+							g.Area, project.ShellCommand([]string{g.Area + "=" + g.Value}), p.Name)
+					}
+				}
+				_, err = fmt.Fprintf(out, "records: %s\n", project.RecordsCommitRoute(store, p.Name))
+				return err
+			}
+			if by != "" {
+				return errors.New("--by goes with corrections on a live project; before it goes live, decide with --stdin alone")
+			}
 			var decisions []project.GapDecision
 			if stdin {
 				text, err := promptText(cmd, nil, true)
@@ -244,6 +289,7 @@ func newProjectAdoptDecideCommand() *cobra.Command {
 	cmd.Flags().StringVar(&gapsFile, "import-gaps", "", "gaps.yaml written by the adopt-audit runner")
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read decisions from stdin, one per line: A1 keep|move|skip \"<value>\"")
 	cmd.Flags().BoolVar(&accept, "accept-recommended", false, "record the recommended option of every undecided gap that is not for the user")
+	cmd.Flags().StringVar(&by, "by", "", "who corrects the gap values of a live project")
 	cmd.Flags().StringVar(&flagName, "project", "", "project, the same as the name argument")
 	return cmd
 }

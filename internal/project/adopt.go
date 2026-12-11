@@ -244,7 +244,7 @@ func UndecidedGaps(rec Record) []Gap {
 func RefuseAdoptionDone(r Record) error {
 	switch {
 	case r.Live():
-		return fmt.Errorf("%s is a live project already: its adoption gaps were decided before it went live and stay as recorded", r.Name)
+		return fmt.Errorf("%s is a live project already: its adoption gaps were decided before it went live; correct a recorded value with: hrk project adopt decide %s --stdin --by <who>, one line per gap such as A1 keep \"<value>\"", r.Name, r.Name)
 	case r.Graduated != nil:
 		return fmt.Errorf("%s graduated on %s and left the kit's lifecycle", r.Name, day(r.Graduated.At))
 	}
@@ -473,7 +473,91 @@ func DecideGaps(s *state.Store, name string, decisions []GapDecision, accept boo
 	if errors.Is(err, errUnchangedRecord) {
 		return done, nil
 	}
+	if err == nil {
+		for _, g := range append(slices.Clone(done.Decided), done.Accepted...) {
+			warnNeutralValue(noKeyOut, "the value of "+g.ID, g.Value)
+		}
+	}
 	return done, err
+}
+
+// AmendGaps corrects the recorded values of decided adoption gaps of live
+// project name, such as one that names a tool the team does not use: each
+// decision keeps its gap's option and gives the new value, which goes
+// through the checks of adopt decide. Who corrected them goes into the
+// decision log; the old values stay in the history of the committed
+// records, and are not repeated in the log. The change is committed with the
+// project's records at the next commit point, which refuses on the base
+// branch. A gap whose area is a process key keeps the value the process
+// standard holds until process set records the new one. Nothing is recorded
+// when a line is refused; a value that names the tool, a runner task id or
+// a home path is recorded with a warning.
+func AmendGaps(s *state.Store, name string, decisions []GapDecision, by string, now time.Time) ([]Gap, error) {
+	by = oneLine(by)
+	switch {
+	case len(decisions) == 0:
+		return nil, errors.New("give the corrections on stdin, one per line such as A1 keep \"<value>\"")
+	case by == "":
+		return nil, errors.New("give --by, who corrects the gaps of a live project")
+	}
+	var amended []Gap
+	at := stamp(now)
+	_, err := Update(s, name, func(r *Record) error {
+		amended = nil
+		if !r.Live() {
+			return fmt.Errorf("%s is not live yet: decide its gaps with %s", name, DecideCommand(name))
+		}
+		if r.Adoption == nil || len(r.Adoption.Gaps) == 0 {
+			return fmt.Errorf("%s was adopted with no gaps to correct", name)
+		}
+		a := *r.Adoption
+		a.Gaps = slices.Clone(a.Gaps)
+		for _, d := range decisions {
+			i := slices.IndexFunc(a.Gaps, func(g Gap) bool { return g.ID == d.ID })
+			if i < 0 {
+				return fmt.Errorf("%s has no gap %s", name, d.ID)
+			}
+			g := &a.Gaps[i]
+			switch {
+			case d.Choice != g.Choice:
+				return fmt.Errorf("%s was decided %s before %s went live, and only its value can be corrected now: give %s %s \"<value>\"", g.ID, orDash(g.Choice), name, g.ID, orDash(g.Choice))
+			case g.Choice == GapSkip:
+				return fmt.Errorf("%s was skipped and records no value to correct", g.ID)
+			case !d.HasValue:
+				return fmt.Errorf("give the corrected value of %s, such as %s %s \"<value>\"", g.ID, g.ID, g.Choice)
+			case d.Value == g.Value:
+				continue
+			}
+			if err := checkGapValue(*g, d.Value); err != nil {
+				return err
+			}
+			if g.Proposed == g.Value {
+				g.Proposed = d.Value // the audit's wording was the one corrected
+			}
+			g.Value, g.At = d.Value, at
+			amended = append(amended, *g)
+		}
+		if len(amended) == 0 {
+			return errUnchangedRecord
+		}
+		r.Adoption = &a
+		ids := make([]string, len(amended))
+		for i, g := range amended {
+			ids[i] = g.ID
+		}
+		text := fmt.Sprintf("adoption gap value corrected by %s: %s", by, strings.Join(ids, ", "))
+		r.Decisions = append(r.Decisions, Decision{At: at, Text: clip(text, maxNote)})
+		return nil
+	})
+	if errors.Is(err, errUnchangedRecord) {
+		return nil, nil
+	}
+	if err == nil {
+		for _, g := range amended {
+			warnNeutralValue(noKeyOut, "the value of "+g.ID, g.Value)
+		}
+	}
+	return amended, err
 }
 
 // auditValue is the value the audit proposed for gap g's recommended

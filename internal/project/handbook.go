@@ -481,7 +481,7 @@ func applyHandbook(ctx context.Context, s *state.Store, name string, dryRun, goi
 			r.Handbook = HandbookVersion
 			r.Decisions = append(r.Decisions, Decision{
 				At:   stamp(time.Now()),
-				Text: fmt.Sprintf("adopted the standard handbook layout (hrk project handbook apply, %d file(s) changed)", len(paths)),
+				Text: fmt.Sprintf("adopted the standard handbook layout, %d file(s) changed", len(paths)),
 			})
 			return nil
 		}); err != nil {
