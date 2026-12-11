@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.1](https://github.com/khuebt/herdr-runner-kit/compare/v0.21.0...v0.21.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* live-project flow findings from the end-to-end dry run ([#141](https://github.com/khuebt/herdr-runner-kit/issues/141)) ([85070a7](https://github.com/khuebt/herdr-runner-kit/commit/85070a7e5ffc3eda03fdea65afd49fa4cb9a19c0))
+
 ## [0.21.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.20.0...v0.21.0) (2026-12-11)
 
 
