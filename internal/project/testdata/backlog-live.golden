@@ -1,0 +1,18 @@
+<!-- written by herdr-runner-kit from its project record; change it through herdr-runner-kit, not by hand -->
+
+# Backlog
+
+## Requests
+
+| Key | Title | Class | Status | Source | Opened | Released |
+|---|---|---|---|---|---|---|
+| [GCD-9](requests/GCD-9.md) | Fix \| pipe in title | small | released | Jira GCD-9 | 2026-12-11 | v1.2.0 (2026-12-01) |
+| [GCD-10](requests/GCD-10.md) | Filter chats by agent | small | merged | Jira GCD-10; chat | 2026-12-11 | - |
+| [GCD-11](requests/GCD-11.md) | - | - | intake | - | - | - |
+| [GCD-12](requests/GCD-12.md) | Old import | - | released | - | 2026-12-11 | yes |
+| [GCD-30](requests/GCD-30.md) | Export chats | medium | backlog | B2 | 2026-12-11 | - |
+
+## Ideas
+
+- B1 [open] Dark mode
+- B2 [planned] Export chats (to GCD-30)

@@ -115,7 +115,7 @@ func TestProjectAdoptFinish(t *testing.T) {
 
 	// A record change names finish as its commit route, status warns while
 	// it is pending, and running finish again commits it.
-	route := "committed when you run hrk project adopt finish demo-app on a branch other than the base"
+	route := "committed when you run hrk project request sync --project demo-app on a branch other than the base"
 	out, err = runIn("use SQLite\n", "project", "decide", "--project", "demo-app", "--stdin")
 	if err != nil || out != "recorded the decision for demo-app; "+route+"\n" {
 		t.Fatalf("decide on a live project: %q %v", out, err)

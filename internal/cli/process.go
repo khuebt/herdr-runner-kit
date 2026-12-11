@@ -122,7 +122,7 @@ func newProjectTeamCommand() *cobra.Command {
 		Short: "Set the team size the process checklist scales with",
 		Long: "team records the " + project.TeamHelp + ". The process checklist hrk project check " +
 			"shows follows it. Nothing is committed until the next gate outcome or milestone; on a " +
-			"live project, until hrk project adopt finish runs again.",
+			"live project, until the next hrk project request sync or release notes.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {

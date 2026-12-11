@@ -198,7 +198,8 @@ func checkLiveOldBase(ctx context.Context, root string, rec Record, committed ma
 
 // RecordsCommitRoute says when a change to the record of project name
 // reaches its repository: with the next gate outcome or milestone, or, for
-// a live project, which has neither, when adopt finish runs again.
+// a live project, which has neither, with the next request sync or release
+// notes, or when adopt finish runs again.
 func RecordsCommitRoute(s *state.Store, name string) string {
 	if rec, err := Load(s, name); err == nil && rec.Live() {
 		return liveCommitRoute(name)
@@ -207,7 +208,7 @@ func RecordsCommitRoute(s *state.Store, name string) string {
 }
 
 func liveCommitRoute(name string) string {
-	return fmt.Sprintf("committed when you run hrk project adopt finish %s on a branch other than the base", name)
+	return fmt.Sprintf("committed when you run hrk project request sync --project %s on a branch other than the base", name)
 }
 
 // AdoptFinished is what AdoptFinish recorded.

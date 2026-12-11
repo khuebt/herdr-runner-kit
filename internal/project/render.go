@@ -130,10 +130,17 @@ func renderDecisions(rec Record) []byte {
 	return b.Bytes()
 }
 
+// renderBacklog lists the backlog's ideas. A live project, or one with
+// requests, first gets a table of its requests, sorted by key, with each
+// key linking to its card, and its ideas under their own heading.
 func renderBacklog(rec Record) []byte {
 	var b bytes.Buffer
 	b.WriteString(header)
 	b.WriteString("\n# Backlog\n\n")
+	if rec.Live() || len(rec.Requests) > 0 {
+		writeRequests(&b, rec)
+		b.WriteString("\n## Ideas\n\n")
+	}
 	if len(rec.Backlog) == 0 {
 		b.WriteString("Empty.\n")
 	}
@@ -145,6 +152,30 @@ func renderBacklog(rec Record) []byte {
 		b.WriteString("\n")
 	}
 	return b.Bytes()
+}
+
+// writeRequests writes the table of rec's requests. Released names the
+// version and day release notes released a request in.
+func writeRequests(b *bytes.Buffer, rec Record) {
+	b.WriteString("## Requests\n\n")
+	if len(rec.Requests) == 0 {
+		b.WriteString("None yet.\n")
+		return
+	}
+	released := releases(rec)
+	b.WriteString("| Key | Title | Class | Status | Source | Opened | Released |\n|---|---|---|---|---|---|---|\n")
+	for _, q := range sortedRequests(rec.Requests) {
+		rel := orDash(released[q.Key])
+		if rel == "-" && q.Status == RequestReleased {
+			rel = "yes"
+		}
+		opened := "-"
+		if !q.Opened.IsZero() {
+			opened = day(q.Opened)
+		}
+		fmt.Fprintf(b, "| [%s](requests/%s.md) | %s | %s | %s | %s | %s | %s |\n", q.Key, q.Key,
+			cell(orDash(q.Title)), orDash(q.Class), q.Status, cell(orDash(q.Source)), opened, rel)
+	}
 }
 
 // writeChanges lists the change requests and their files.
