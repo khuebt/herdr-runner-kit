@@ -214,8 +214,8 @@ func newProjectAdoptDecideCommand() *cobra.Command {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
 				return err
 			}
-			if gapsFile != "" && (stdin || accept) {
-				return errors.New("--import-gaps goes alone: import the gaps, read them, then decide them")
+			if gapsFile != "" && (stdin || accept || by != "") {
+				return errors.New("--import-gaps goes alone: import the gaps, read them, then decide them; --by goes with --stdin corrections on a live project")
 			}
 			if gapsFile == "" && !stdin && !accept {
 				return errors.New("give --import-gaps FILE, --stdin or --accept-recommended")
@@ -237,7 +237,7 @@ func newProjectAdoptDecideCommand() *cobra.Command {
 			}
 			if rec.Live() {
 				if !stdin || accept {
-					return project.RefuseAdoptionDone(rec)
+					return fmt.Errorf("%w; %s", project.RefuseAdoptionDone(rec), project.CorrectGapsHint(p.Name))
 				}
 				text, err := promptText(cmd, nil, true)
 				if err != nil {
@@ -631,6 +631,9 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 			}
 			for _, line := range st.MissingLines() {
 				fmt.Fprintf(out, "missing evidence %s\n", line)
+			}
+			for _, line := range st.UnreadLines() {
+				fmt.Fprintf(out, "unread evidence %s\n", line)
 			}
 			if len(st.Unchecked) > 0 {
 				fmt.Fprintf(out, "without evidence: %s\n", strings.Join(st.Unchecked, ", "))

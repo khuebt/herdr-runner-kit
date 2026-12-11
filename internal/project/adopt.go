@@ -244,7 +244,7 @@ func UndecidedGaps(rec Record) []Gap {
 func RefuseAdoptionDone(r Record) error {
 	switch {
 	case r.Live():
-		return fmt.Errorf("%s is a live project already: its adoption gaps were decided before it went live; correct a recorded value with: hrk project adopt decide %s --stdin --by <who>, one line per gap such as A1 keep \"<value>\"", r.Name, r.Name)
+		return fmt.Errorf("%s is a live project already: its adoption gaps were decided before it went live and stay as recorded", r.Name)
 	case r.Graduated != nil:
 		return fmt.Errorf("%s graduated on %s and left the kit's lifecycle", r.Name, day(r.Graduated.At))
 	}
@@ -408,6 +408,9 @@ func DecideGaps(s *state.Store, name string, decisions []GapDecision, accept boo
 	_, err := Update(s, name, func(r *Record) error {
 		done = DecidedGaps{}
 		if err := RefuseAdoptionDone(*r); err != nil {
+			if r.Live() {
+				err = fmt.Errorf("%w; %s", err, CorrectGapsHint(name))
+			}
 			return err
 		}
 		if r.Adoption == nil || len(r.Adoption.Gaps) == 0 {
@@ -531,9 +534,6 @@ func AmendGaps(s *state.Store, name string, decisions []GapDecision, by string, 
 			if err := checkGapValue(*g, d.Value); err != nil {
 				return err
 			}
-			if g.Proposed == g.Value {
-				g.Proposed = d.Value // the audit's wording was the one corrected
-			}
 			g.Value, g.At = d.Value, at
 			amended = append(amended, *g)
 		}
@@ -558,6 +558,12 @@ func AmendGaps(s *state.Store, name string, decisions []GapDecision, by string, 
 		}
 	}
 	return amended, err
+}
+
+// CorrectGapsHint says how to correct a recorded gap value of live
+// project name, for a user whose decision was refused because it is live.
+func CorrectGapsHint(name string) string {
+	return fmt.Sprintf("correct a recorded value with: hrk project adopt decide %s --stdin --by <who>, one line per gap such as A1 keep \"<value>\"", name)
 }
 
 // auditValue is the value the audit proposed for gap g's recommended

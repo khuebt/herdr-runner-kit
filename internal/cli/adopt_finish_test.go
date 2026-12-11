@@ -143,7 +143,8 @@ func TestProjectAdoptFinish(t *testing.T) {
 		want string
 	}{
 		{[]string{"--stdin"}, "give --by"},
-		{[]string{"--accept-recommended"}, "demo-app is a live project already"},
+		{[]string{"--accept-recommended"}, "stay as recorded; correct a recorded value with: hrk project adopt decide demo-app --stdin --by <who>"},
+		{[]string{"--import-gaps", "gaps.yaml", "--by", "Lan"}, "--by goes with --stdin corrections on a live project"},
 		{[]string{"--stdin", "--by", "Lan"}, "demo-app was adopted with no gaps to correct"},
 	} {
 		if _, err := runIn("A1 keep \"x\"\n", append([]string{"project", "adopt", "decide", "demo-app"}, c.args...)...); err == nil || !strings.Contains(err.Error(), c.want) {

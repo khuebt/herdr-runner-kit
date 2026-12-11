@@ -438,8 +438,18 @@ var evidenceForms = []struct{ span, want string }{
 	{"config/app:prod.yaml", "config/app:prod.yaml"},
 	{"docs/user guide/setup.md:4", "docs/user guide/setup.md"},
 	{"src/odd`name.ts:3", "src/odd`name.ts"},
+	{"src/a.ts:10–20", "src/a.ts"},
+	{"src/a.ts:10–20,30–40", "src/a.ts"},
+	{"src/a.ts (line 10)", "src/a.ts"},
+	{"src/a.ts (lines 10-20)", "src/a.ts"},
+	{"src/a.ts L10", "src/a.ts"},
+	{"src/a.ts lines 10-20", "src/a.ts"},
 	{"pnpm lint", ""},
 	{"git log -- src/x", ""},
+	{"node scripts/build.js", ""},
+	{"go test ./internal/...", ""},
+	{"bash scripts/x.sh", ""},
+	{"scripts/run.sh --fast", ""},
 	{"9f8e7d6", ""},
 }
 
@@ -467,6 +477,36 @@ func TestEvidenceFormsInBulletsAndTables(t *testing.T) {
 				t.Errorf("%s %q: evidence = %q, want %q", layout, c.span, got, c.want)
 			}
 		}
+	}
+}
+
+// Evidence under a translated or annotated word is read; what looks like
+// evidence but names no path is listed with its line and why.
+func TestParseAsBuiltReadsEvidenceWordsAndListsWhatItCannot(t *testing.T) {
+	doc, err := ParseAsBuilt([]byte("---\nbuilt-on: 1a2b3c4d\n---\n# As built\n\n" +
+		"## Tính năng\n\n- Đơn hàng trả bằng thẻ.\n  Bằng chứng: `src/orders/pay.ts:42`\n" +
+		"- Refunds.\n  Evidence (path): `src/orders/refund.ts`\n" +
+		"- Exports.\n  Evidence: src/export.ts\n" +
+		"- Search.\n  Evidence `src/search.ts`\n" +
+		"- Lint.\n  Evidence: `pnpm lint`, `9f8e7d6`\n" +
+		"- Billing.\n  Evidence: không rõ\n\n" +
+		"## Giới hạn\n\n| Giới hạn | Bằng chứng |\n|---|---|\n| Mười kênh | `src/channels.ts#L3` |\n| Chậm | không rõ |\n\n" +
+		"| Limit | Evidence (path) |\n|---|---|\n| Rows | `src/rows.ts` |\n| Paging | see the code |\n"))
+	if err != nil || len(doc.Sections) != 2 {
+		t.Fatalf("doc = %+v %v", doc, err)
+	}
+	if got := strings.Join(doc.Sections[0].Evidence, ","); got != "src/orders/pay.ts,src/orders/refund.ts" {
+		t.Errorf("features evidence = %s", got)
+	}
+	want := "line 13: evidence with no path in backticks|line 15: evidence with no colon after it, as Evidence: `path`|line 17: `pnpm lint` is no path in the repository"
+	if got := strings.Join(doc.Sections[0].Unread, "|"); got != want {
+		t.Errorf("features unread = %q, want %q", got, want)
+	}
+	if got := strings.Join(doc.Sections[1].Evidence, ","); got != "src/channels.ts,src/rows.ts" {
+		t.Errorf("limits evidence = %s", got)
+	}
+	if got := strings.Join(doc.Sections[1].Unread, "|"); got != "line 31: evidence with no path in backticks" {
+		t.Errorf("limits unread = %q", got)
 	}
 }
 

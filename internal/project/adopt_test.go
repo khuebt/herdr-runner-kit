@@ -311,10 +311,14 @@ func TestGapsRefusedOnALiveProject(t *testing.T) {
 	if err := Save(s, rec); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ImportGaps(s, "demo-app", []byte(gapsYAML), AuditSource{}, adoptedAt); err == nil || !strings.Contains(err.Error(), "demo-app is a live project already") {
+	// Only a refused decision says how to correct a value.
+	hint := "correct a recorded value with: hrk project adopt decide demo-app --stdin --by <who>"
+	if _, err := ImportGaps(s, "demo-app", []byte(gapsYAML), AuditSource{}, adoptedAt); err == nil || !strings.Contains(err.Error(), "demo-app is a live project already") ||
+		strings.Contains(err.Error(), hint) {
 		t.Errorf("import on a live project: %v", err)
 	}
-	if _, err := decideGaps(s, "A1 keep", false); err == nil || !strings.Contains(err.Error(), "demo-app is a live project already") {
+	if _, err := decideGaps(s, "A1 keep", false); err == nil || !strings.Contains(err.Error(), "demo-app is a live project already") ||
+		!strings.Contains(err.Error(), hint) {
 		t.Errorf("decide on a live project: %v", err)
 	}
 }
@@ -388,7 +392,9 @@ func TestRecordVersion6RoundTripsAnAdoptionUnderWay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The audit's own text stays in the kit's record.
 	rec.Pending = 0
+	rec = neutralRecord(rec)
 	if !same(got, rec) {
 		t.Fatalf("round trip:\n got %+v\nwant %+v", got.Adoption, rec.Adoption)
 	}
@@ -692,7 +698,7 @@ func TestAmendGapsOnALiveProject(t *testing.T) {
 		t.Errorf("warned on a neutral value: %q", warned.String())
 	}
 	rec := load(t, s)
-	if g := gapByID(t, rec, "A18"); g.Value != good || g.Proposed != good || g.Choice != GapKeep || !g.At.Equal(adoptedAt.Add(time.Hour)) {
+	if g := gapByID(t, rec, "A18"); g.Value != good || g.Proposed != bad || g.Choice != GapKeep || !g.At.Equal(adoptedAt.Add(time.Hour)) {
 		t.Errorf("A18 = %+v", g)
 	}
 	if d := rec.Decisions[len(rec.Decisions)-1]; d.Text != "adoption gap value corrected by Lan: A18" {

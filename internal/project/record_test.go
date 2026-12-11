@@ -131,6 +131,7 @@ func TestRecordLiveSnapshotRoundTrip(t *testing.T) {
 		t.Errorf("the snapshot holds local task ids:\n%s", data)
 	}
 	rec.Changes[0].Task, rec.Requests[0].Tasks, rec.Initiatives[0].Tasks = "", nil, nil
+	rec = neutralRecord(rec) // the audit's own text stays in the kit's record
 	if !reflect.DeepEqual(got, rec) || !got.Live() {
 		t.Fatalf("round trip:\n got %+v\nwant %+v", got, rec)
 	}

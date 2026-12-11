@@ -12,22 +12,15 @@ adoption:
   gaps:
     - id: A1
       area: release.process
-      documented: nothing
-      actual: tags on main
-      evidence: process survey, 2026-12-11
       options:
         - keep
         - move
       recommended: keep
-      proposed: tag vX.Y.Z on main
       choice: keep
       value: tag vX.Y.Z on main
       at: 2026-12-11T04:48:00Z
     - id: A2
       area: deploy
-      documented: nothing
-      actual: none
-      evidence: facts
       options:
         - keep
         - skip
@@ -56,7 +49,7 @@ decisions:
   - at: 2026-12-11T04:48:00Z
     text: project created
   - at: 2026-12-11T04:48:00Z
-    text: adopted the standard handbook layout (7 file(s) changed)
+    text: adopted the standard handbook layout, 7 file(s) changed
   - at: 2026-12-11T04:48:00Z
     text: adopted as a live project at 0123456789ab
   - at: 2026-12-11T04:48:00Z
@@ -67,6 +60,8 @@ decisions:
     text: request GCD-32 runs phase P2 of initiative chat-filter on branch GCD-32-api from main
   - at: 2026-12-11T04:48:00Z
     text: 'adoption gap value corrected by Lan: A1'
+  - at: 2026-12-11T04:48:00Z
+    text: 'spec approved by Lan: covers Task T1-T4; review T3 of the plan'
 requests:
   - key: GCD-31
     title: Filter chats

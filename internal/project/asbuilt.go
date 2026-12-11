@@ -19,6 +19,9 @@ import (
 type AsBuiltSection struct {
 	Title    string
 	Evidence []string
+	// Unread says, per line, what looked like evidence but names no
+	// repository path, such as a command or a path without backticks.
+	Unread []string
 }
 
 // AsBuilt is the as-built description: the commit it was checked against
@@ -28,26 +31,51 @@ type AsBuilt struct {
 	Sections []AsBuiltSection
 }
 
+// EvidenceWords are the words that open a statement's evidence, as
+// "Evidence:" or "Evidence (path):", and name a table's evidence column,
+// in the languages the handbook is written in.
+var EvidenceWords = []string{"evidence", "bằng chứng", "chứng cứ"}
+
 var (
 	// evidenceMark opens the evidence of a statement.
-	evidenceMark = regexp.MustCompile(`(?i)\bevidence:`)
+	evidenceMark = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + strings.Join(EvidenceWords, "|") + `)\s*(?:\([^)]*\))?\s*:`)
+	// evidenceWord is a mention of evidence without its colon.
+	evidenceWord = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:` + strings.Join(EvidenceWords, "|") + `)(?:[^\pL]|$)`)
 	// codeSpan is a code span: one or two backticks, so a path holding a
 	// backtick can be cited as ``a`b.ts``.
 	codeSpan = regexp.MustCompile("``\\s?([^\n]+?)\\s?``|`([^`\n]+)`")
 	// lineSuffix is the lines an evidence path cites after it: :42,
-	// :42-50, :42:7, several of them comma-separated such as
-	// :52,238,466 or :87-90,103-106, or #L42, #L42-L50 and #L42C7.
-	lineSuffix = regexp.MustCompile(`(:L?[0-9]+(-L?[0-9]+)?(:[0-9]+)?(,\s*L?[0-9]+(-L?[0-9]+)?(:[0-9]+)?)*|#L[0-9]+(C[0-9]+)?(-L?[0-9]+(C[0-9]+)?)?(,\s*L?[0-9]+(-L?[0-9]+)?)*)$`)
-	commitSHA  = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+	// :42-50 (or an en dash), :42:7, several of them comma-separated
+	// such as :52,238,466 or :87-90,103-106, or #L42, #L42-L50 and #L42C7.
+	lineSuffix = regexp.MustCompile(`(:L?[0-9]+([-–]L?[0-9]+)?(:[0-9]+)?(,\s*L?[0-9]+([-–]L?[0-9]+)?(:[0-9]+)?)*|#L[0-9]+(C[0-9]+)?([-–]L?[0-9]+(C[0-9]+)?)?(,\s*L?[0-9]+([-–]L?[0-9]+)?)*)$`)
+	// lineNote is the lines a path cites written as words after it:
+	// " (line 10)", " (lines 10-20)", " lines 10-20" or " L10".
+	lineNote  = regexp.MustCompile(`\s+(\((?i:lines?|L)\s*[0-9][^)]*\)|(?i:lines?)\s+[0-9][0-9,\s–-]*|L[0-9]+([-–]L?[0-9]+)?)$`)
+	commitSHA = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+	// noEvidence is what a statement says when the repository shows none.
+	noEvidence = regexp.MustCompile(`(?i)^[\s_*.:;,-]*(không rõ|unknown|none|n/a|-)?[\s_*.:;,-]*$`)
 )
+
+// isEvidenceHeader reports whether a table header cell names the
+// evidence column: one of EvidenceWords, in any case, maybe with a note
+// in parentheses such as "Evidence (path)".
+func isEvidenceHeader(cell string) bool {
+	c := strings.Trim(cell, "*_ :")
+	if i := strings.Index(c, "("); i > 0 {
+		c = strings.TrimSpace(c[:i])
+	}
+	return slices.ContainsFunc(EvidenceWords, func(w string) bool { return strings.EqualFold(c, w) })
+}
 
 // ParseAsBuilt reads an as-built description: built-on in its front
 // matter, a commit sha, then per "## " section the repository paths in
 // backticks that its statements cite as evidence: after "Evidence:" on a
 // line, which may be a sub-line under its statement, or in the Evidence
-// column of a table. A path loses the lines it cites, such as :42,
-// :52,238 or #L42; a commit sha, a path outside the repository and
-// anything that is not a plain relative path is not an evidence file.
+// column of a table; EvidenceWords lists the words read as "Evidence". A
+// path loses the lines it cites, such as :42, :52,238, #L42 or
+// " (line 42)"; a commit sha, a path outside the repository and anything
+// that is not a plain relative path is not an evidence file. A section's
+// Unread lists, per line, the evidence it could not read as a path.
 func ParseAsBuilt(data []byte) (AsBuilt, error) {
 	front, body, err := splitFrontMatter(data)
 	if err != nil {
@@ -73,7 +101,11 @@ func ParseAsBuilt(data []byte) (AsBuilt, error) {
 	// A line holds as many evidence spans as it likes: the buffer takes
 	// the whole body.
 	sc.Buffer(make([]byte, 0, 64*1024), max(len(body)+1, 64*1024))
+	// n counts the lines of the whole file: the front matter and its two
+	// --- lines come first.
+	n := bytes.Count(front, []byte("\n")) + 2
 	for sc.Scan() {
+		n++
 		line := sc.Text()
 		trimmed := strings.TrimSpace(line)
 		switch {
@@ -90,24 +122,40 @@ func ParseAsBuilt(data []byte) (AsBuilt, error) {
 			continue
 		}
 		var cited string
+		citing := false
 		if loc := evidenceMark.FindStringIndex(line); loc != nil {
-			cited = line[loc[1]:]
+			cited, citing = line[loc[1]:], true
 		} else if strings.HasPrefix(trimmed, "|") {
 			cells := tableCells(trimmed)
 			switch {
 			case !inTable:
-				inTable, evCol = true, slices.IndexFunc(cells, func(c string) bool { return strings.EqualFold(strings.Trim(c, "*_ "), "evidence") })
+				inTable, evCol = true, slices.IndexFunc(cells, isEvidenceHeader)
 			case evCol >= 0 && evCol < len(cells):
-				cited = cells[evCol]
+				cited, citing = cells[evCol], true
 			}
 		}
 		if !strings.HasPrefix(trimmed, "|") {
 			inTable, evCol = false, -1
 		}
-		for _, m := range codeSpan.FindAllStringSubmatch(cited, -1) {
-			if p, ok := evidencePath(m[1] + m[2]); ok && !seen[p] {
+		unread := func(why string) {
+			doc.Sections[sec].Unread = append(doc.Sections[sec].Unread, fmt.Sprintf("line %d: %s", n, why))
+		}
+		spans := codeSpan.FindAllStringSubmatch(cited, -1)
+		switch {
+		case citing && len(spans) == 0 && !noEvidence.MatchString(codeSpan.ReplaceAllString(cited, "")):
+			unread("evidence with no path in backticks")
+		case !citing && evidenceWord.MatchString(line) && codeSpan.MatchString(line) && !strings.HasPrefix(trimmed, "|"):
+			unread("evidence with no colon after it, as Evidence: `path`")
+		}
+		for _, m := range spans {
+			span := m[1] + m[2]
+			p, ok := evidencePath(span)
+			switch {
+			case ok && !seen[p]:
 				seen[p] = true
 				doc.Sections[sec].Evidence = append(doc.Sections[sec].Evidence, p)
+			case !ok && !commitSHA.MatchString(strings.TrimSpace(span)):
+				unread(fmt.Sprintf("`%s` is no path in the repository", clip(oneLine(span), 80)))
 			}
 		}
 	}
@@ -121,17 +169,20 @@ func ParseAsBuilt(data []byte) (AsBuilt, error) {
 // whether it names one: a plain relative path, without the lines it
 // cites, that stays inside the repository, is no commit sha and is
 // neither the repository root nor inside its .git folder, which git
-// tracks no file of. A path with a space must hold a folder, so a command
-// such as `pnpm lint` is not read as a file.
+// tracks no file of. A span with a space is a path only when it looks
+// like one, its first word holding a folder and its last part a file name
+// with no option, so a command such as `node scripts/build.js` or
+// `go test ./...` is not read as a file.
 func evidencePath(span string) (string, bool) {
-	p := lineSuffix.ReplaceAllString(strings.TrimSpace(span), "")
+	p := lineNote.ReplaceAllString(strings.TrimSpace(span), "")
+	p = lineSuffix.ReplaceAllString(p, "")
 	p = strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/")
 	switch {
 	case p == "" || commitSHA.MatchString(p) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "-") || strings.HasPrefix(p, ":"):
 		return "", false
 	case strings.ContainsFunc(p, func(r rune) bool { return r < 0x20 || r == 0x7f || r == '\\' }):
 		return "", false
-	case strings.Contains(p, " ") && (!strings.Contains(p, "/") || strings.Contains(p, " -") || strings.HasPrefix(p, "~")):
+	case strings.Contains(p, " ") && !spacedPath(p):
 		return "", false
 	case path.Clean(p) != p || p == "." || p == ".." || strings.HasPrefix(p, "../"):
 		return "", false
@@ -139,6 +190,16 @@ func evidencePath(span string) (string, bool) {
 		return "", false
 	}
 	return p, true
+}
+
+// spacedPath reports whether p, which holds a space, looks like a file
+// path rather than a command: its first word holds a folder, no word is
+// an option, and its last part is a file name with an extension.
+func spacedPath(p string) bool {
+	first, _, _ := strings.Cut(p, " ")
+	base := path.Base(p)
+	return strings.Contains(first, "/") && !strings.Contains(p, " -") && !strings.HasPrefix(p, "~") &&
+		strings.Contains(strings.TrimPrefix(base, "."), ".") && !strings.HasSuffix(base, ".")
 }
 
 // tableCells splits a markdown table row into its cells, at each pipe
@@ -208,6 +269,10 @@ type Staleness struct {
 	Current   []string
 	Unchecked []string
 	Missing   []MissingEvidence
+	// Unread lists the sections with evidence that names no repository
+	// path, each with its lines and why, so a section is not left
+	// unchecked without a word.
+	Unread []AsBuiltSection
 	// Files counts the evidence files checked; Cut names the sections
 	// whose evidence files past MaxEvidenceFiles were left unchecked.
 	Files int
@@ -243,6 +308,11 @@ func CheckAsBuilt(ctx context.Context, root string) (Staleness, error) {
 		return Staleness{}, err
 	}
 	st := Staleness{Found: true, BuiltOn: doc.BuiltOn}
+	for _, sec := range doc.Sections {
+		if len(sec.Unread) > 0 {
+			st.Unread = append(st.Unread, AsBuiltSection{Title: sec.Title, Unread: sec.Unread})
+		}
+	}
 	if st.Since, err = git(ctx, root, "log", "-1", "--format=%H", "HEAD", "--", ":(literal)"+AsBuiltPath); err != nil || st.Since == "" {
 		return st, fmt.Errorf("find the commit that last changed %s: %v", AsBuiltPath, err)
 	}
@@ -403,6 +473,16 @@ func (st Staleness) MissingLines() []string {
 	lines := make([]string, 0, len(st.Missing))
 	for _, m := range st.Missing {
 		lines = append(lines, fmt.Sprintf("## %s: %s", m.Title, strings.Join(m.Files, ", ")))
+	}
+	return lines
+}
+
+// UnreadLines describes each section with evidence it could not read on
+// one line: its title and each line with why.
+func (st Staleness) UnreadLines() []string {
+	lines := make([]string, 0, len(st.Unread))
+	for _, u := range st.Unread {
+		lines = append(lines, fmt.Sprintf("## %s: %s", u.Title, strings.Join(u.Unread, "; ")))
 	}
 	return lines
 }

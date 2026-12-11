@@ -63,7 +63,7 @@ func printNeutral(ctx context.Context, out io.Writer, root string) {
 	if len(found) == 0 {
 		return
 	}
-	fmt.Fprintf(out, "warning: %d committed handbook line(s) name the kit, a runner task id or a home path; reword them for the team (generated records are rewritten at their next commit):\n", len(found))
+	fmt.Fprintf(out, "warning: %d committed handbook line(s) name the kit, a runner task id or a home path; reword them for the team; the generated records, and the opening lines of the process standard an earlier release wrote, are rewritten at the next records commit (hrk project request sync on a live project):\n", len(found))
 	for _, f := range found {
 		fmt.Fprintf(out, "  %s\n", f)
 	}

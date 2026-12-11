@@ -16,14 +16,25 @@ import (
 // team, who need not know the kit, its runners or the owner's machine. It
 // names no tool, no runner task id and no home path; those stay in terminal
 // output, news and runner reports.
+//
+// The rules aim at what the kit and its runners leave behind, and keep
+// clear of a team's own words: a task id is the kit's lowercase t<digits>
+// next to a word such as runner or task, or in parentheses, so "Task T1"
+// of a team's plan is not one; a home path is ~/, /root/, C:\Users\ or
+// /home/<user>/ (or /Users/<user>/) followed by a folder a home holds,
+// so a web route such as /home/feed is not one.
 var neutralRules = []struct {
 	what string
 	re   *regexp.Regexp
 }{
 	{"names the tool", regexp.MustCompile(`(?i)\b(herdr-runner-kit|herdr|hrk)\b`)},
-	{"names a runner task id", regexp.MustCompile(`(?i)\b(runners?|tasks?|reviews?|reviewers?|audits?)\s+#?t[0-9]+\b`)},
-	{"holds a home path", regexp.MustCompile(`(^|[\s("'` + "`" + `=:,\[])(~/|/home/|/Users/)`)},
+	{"names a runner task id", regexp.MustCompile(`\b([Rr]unners?|[Tt]asks?|[Rr]eviews?|[Rr]eviewers?|[Aa]udits?)[\s-]+#?t[0-9]+\b|\(t[0-9]+\)`)},
+	{"holds a home path", regexp.MustCompile(`(^|[\s("'` + "`" + `=:,\[])(~/|/root/|[A-Za-z]:\\Users\\|/(home|Users)/[A-Za-z0-9._-]+/(\.[A-Za-z]|(` + homeFolders + `)\b))`)},
 }
+
+// homeFolders are the folders under a home that a path into it usually
+// starts with.
+const homeFolders = `Work|work|src|code|projects|repos|git|go|dev|Documents|Downloads|Desktop|bin|tmp`
 
 // NeutralFinding is one line of committed text that is not tool-neutral.
 type NeutralFinding struct {
@@ -73,9 +84,10 @@ const NeutralScope = "handbook"
 // that name the tool, a runner task id or a home path. It is a warning:
 // a project's own handbook text may have a reason to.
 func CheckNeutral(ctx context.Context, root string) ([]NeutralFinding, error) {
-	// git grep narrows the files; the rules above decide each line.
-	cmd := exec.CommandContext(ctx, "git", "-C", root, "grep", "-I", "-n", "-i", "-E", "--full-name",
-		"herdr|hrk|t[0-9]|~/|/home/|/Users/", "HEAD", "--", NeutralScope)
+	// git grep narrows the files; the rules above decide each line. -z
+	// keeps a path that holds a colon or a non-ASCII letter as it is.
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "grep", "-z", "-I", "-n", "-i", "-E", "--full-name",
+		`herdr|hrk|t[0-9]|~/|/home/|/Users/|/root/|Users\\`, "HEAD", "--", NeutralScope)
 	out, err := cmd.Output()
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return nil, nil // no line matches, or there is no handbook
@@ -84,16 +96,14 @@ func CheckNeutral(ctx context.Context, root string) ([]NeutralFinding, error) {
 	}
 	var found []NeutralFinding
 	for line := range strings.SplitSeq(string(out), "\n") {
-		// HEAD:<path>:<line>:<text>
-		rest, ok := strings.CutPrefix(line, "HEAD:")
-		if !ok {
+		// HEAD:<path> NUL <line> NUL <text>
+		f := strings.SplitN(line, "\x00", 3)
+		if len(f) < 3 {
 			continue
 		}
-		path, rest, _ := strings.Cut(rest, ":")
-		num, text, _ := strings.Cut(rest, ":")
-		if what := neutralWhat(text); what != "" {
-			n, _ := strconv.Atoi(num)
-			found = append(found, NeutralFinding{Path: path, Line: n, What: what})
+		if what := neutralWhat(f[2]); what != "" {
+			n, _ := strconv.Atoi(f[1])
+			found = append(found, NeutralFinding{Path: strings.TrimPrefix(f[0], "HEAD:"), Line: n, What: what})
 		}
 	}
 	return found, nil
@@ -102,21 +112,29 @@ func CheckNeutral(ctx context.Context, root string) ([]NeutralFinding, error) {
 // warnNeutral warns on w about each added line of the changes staged in
 // root under paths that is not tool-neutral, before the kit commits them.
 func warnNeutral(ctx context.Context, w io.Writer, root string, paths []string) {
-	diff, err := git(ctx, root, append([]string{"diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--"}, paths...)...)
+	diff, err := git(ctx, root, append([]string{
+		"-c", "core.quotePath=false", "diff", "--cached", "-U0", "--no-color", "--no-ext-diff",
+		"--src-prefix=a/", "--dst-prefix=b/", "--",
+	}, paths...)...)
 	if err != nil {
 		return
 	}
-	file, n := "", 0
+	// A file's header runs from its diff --git line to its first hunk; an
+	// added line that starts with ++ inside a hunk is content.
+	file, n, header := "", 0, false
 	for line := range strings.SplitSeq(diff, "\n") {
 		switch {
-		case strings.HasPrefix(line, "+++ "):
+		case strings.HasPrefix(line, "diff --git "):
+			header = true
+		case header && strings.HasPrefix(line, "+++ "):
 			file = strings.TrimPrefix(strings.TrimPrefix(line, "+++ "), "b/")
 		case strings.HasPrefix(line, "@@ "):
+			header = false
 			// @@ -a,b +c,d @@
 			if f := strings.Fields(line); len(f) > 2 {
 				n, _ = strconv.Atoi(strings.SplitN(strings.TrimPrefix(f[2], "+"), ",", 2)[0])
 			}
-		case strings.HasPrefix(line, "+"):
+		case !header && strings.HasPrefix(line, "+"):
 			if what := neutralWhat(line[1:]); what != "" {
 				fmt.Fprintf(w, "warning: %s, about to be committed; committed text should be tool-neutral\n", NeutralFinding{Path: file, Line: n, What: what})
 			}
@@ -134,18 +152,21 @@ func warnNeutralValue(w io.Writer, label, value string) {
 }
 
 // Decision lines recorded before the records were tool-neutral, and the
-// task ids the kit's own record keeps, are rewritten when rendered.
+// task ids the kit's own record keeps, are rewritten when rendered. Only
+// the forms the kit itself wrote are matched, from the start of the line,
+// so a user's note is left as written.
 var neutralDecisionRewrites = []struct {
 	re   *regexp.Regexp
 	with string
 }{
-	{regexp.MustCompile(`\s*\(hrk [^,()]*\)`), ""},
-	{regexp.MustCompile(`\(hrk [^,()]*, `), "("},
-	{regexp.MustCompile(`review t[0-9]+ queued for runner t[0-9]+ of`), "review queued for"},
-	{regexp.MustCompile(` as t[0-9]+ on branch `), " on branch "},
-	{regexp.MustCompile(`, reviewed by t[0-9]+`), ", with an independent review"},
-	{regexp.MustCompile(`, again after t[0-9]+`), ", again"},
-	{regexp.MustCompile(`(?i)\b(runners?|tasks?|reviews?|reviewers?|audits?)\s+#?t[0-9]+\b`), "$1"},
+	{regexp.MustCompile(`^project created \(hrk new\)`), "project created"},
+	{regexp.MustCompile(`^(adopted as a live project at [0-9a-f]+) \(hrk project adopt finish\)`), "$1"},
+	{regexp.MustCompile(`^adopted the standard handbook layout \(hrk project handbook apply, ([0-9]+ file\(s\) changed)\)`), "adopted the standard handbook layout, $1"},
+	{regexp.MustCompile(`^(request \S+: )review t[0-9]+ queued for runner t[0-9]+ of`), "${1}review queued for"},
+	{regexp.MustCompile(`^(request \S+ (?:started|set ready and started) \([^)]*\)) as t[0-9]+ on branch `), "$1 on branch "},
+	{regexp.MustCompile(`^(request \S+ runs phase \S+ of initiative \S+) as t[0-9]+ on branch `), "$1 on branch "},
+	{regexp.MustCompile(`^(request \S+ .+? on branch \S+ from \S+), reviewed by t[0-9]+`), "$1, with an independent review"},
+	{regexp.MustCompile(`^(request \S+ .+? on branch \S+ from \S+(?:, with an independent review)?), again after t[0-9]+`), "$1, again"},
 }
 
 // neutralDecision is decision text as the committed records show it.
@@ -157,16 +178,24 @@ func neutralDecision(text string) string {
 }
 
 // neutralRecord is rec as the committed records show it: its decision
-// lines tool-neutral. The kit's own record keeps them as recorded.
+// lines tool-neutral, and its adoption gaps without the audit's own text,
+// which may name what the team does not use. The kit's own record keeps
+// both as recorded.
 func neutralRecord(rec Record) Record {
-	if len(rec.Decisions) == 0 {
-		return rec
-	}
 	ds := make([]Decision, len(rec.Decisions))
 	for i, d := range rec.Decisions {
 		d.Text = neutralDecision(d.Text)
 		ds[i] = d
 	}
 	rec.Decisions = ds
+	if rec.Adoption != nil {
+		a := *rec.Adoption
+		a.Gaps = make([]Gap, len(rec.Adoption.Gaps))
+		for i, g := range rec.Adoption.Gaps {
+			g.Documented, g.Actual, g.Evidence, g.Proposed = "", "", "", ""
+			a.Gaps[i] = g
+		}
+		rec.Adoption = &a
+	}
 	return rec
 }

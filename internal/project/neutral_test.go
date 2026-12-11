@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 	"github.com/khuebt/herdr-runner-kit/skill"
 )
@@ -21,11 +23,21 @@ func TestNeutralFindings(t *testing.T) {
 		{"herdr main session coordinates agent work", "names the tool"},
 		{"audit t2083 found 4 gaps", "names a runner task id"},
 		{"reviewed by runner t12", "names a runner task id"},
+		{"Runner t12 wrote it", "names a runner task id"},
+		{"from the audit (t2083)", "names a runner task id"},
+		{"see runner-t2083 for the log", "names a runner task id"},
 		{"see ~/.local/state/x/tasks/t3/out/audit.md", "holds a home path"},
-		{"the report is at /home/ken/out/audit.md", "holds a home path"},
+		{"the report is at /home/ken/.local/state/out/audit.md", "holds a home path"},
+		{"cloned into /home/ken/Work/shop", "holds a home path"},
+		{"cache at /root/.npm", "holds a home path"},
+		{`the setup at C:\Users\ken\shop`, "holds a home path"},
+		{"under /Users/ken/projects/shop", "holds a home path"},
 		{"deploy with deploy.sh; process survey, 2026-12-11", ""},
 		{"pnpm lint passes; T-shirt sizes t2 and t3 shirts", ""},
 		{"the shrkey and therdrum words, src/home/page.tsx", ""},
+		{"Task T1: set up the DB; review T3 of the plan", ""},
+		{"the app redirects to /home/feed and `/home/settings`", ""},
+		{"the route /home/ken/profile shows a user", ""},
 	} {
 		got := ""
 		if f := NeutralFindings("x.md", c.text); len(f) > 0 {
@@ -69,6 +81,7 @@ func neutralRecordFixture() Record {
 		{At: adoptedAt, Text: "request GCD-31: review t43 queued for runner t41 of phase P1 of initiative chat-filter (risk paths)"},
 		{At: adoptedAt, Text: "request GCD-32 runs phase P2 of initiative chat-filter as t44 on branch GCD-32-api from main"},
 		{At: adoptedAt, Text: "adoption gap value corrected by Lan: A1"},
+		{At: adoptedAt, Text: "spec approved by Lan: covers Task T1-T4; review T3 of the plan"},
 	}
 	return rec
 }
@@ -189,6 +202,8 @@ func TestCheckNeutral(t *testing.T) {
 	writeFile(t, dir, "handbook/product/adoption.md", "# Adoption\n\nChecks ran with herdr-runner-kit heavy -- pnpm lint.\nSource: audit t2083, out folder ~/.local/state/x.\nT-shirt t2 sizes.\n")
 	writeFile(t, dir, "handbook/foundation/process.md", "# Process\n\nNothing to see.\n")
 	writeFile(t, dir, "docs/tools.md", "We use hrk and herdr in our own docs.\n")
+	writeFile(t, dir, "handbook/product/a:b.md", "# A\n\nRun by hrk.\n")
+	writeFile(t, dir, "handbook/product/thiết-kế.md", "# Thiết kế\n\nherdr\n")
 	run(t, dir, "add", ".")
 	run(t, dir, "commit", "-q", "-m", "docs: handbook")
 	found, err := CheckNeutral(ctx, dir)
@@ -199,7 +214,8 @@ func TestCheckNeutral(t *testing.T) {
 	for _, f := range found {
 		got = append(got, f.String())
 	}
-	want := "handbook/product/adoption.md:3 names the tool|handbook/product/adoption.md:4 names a runner task id, holds a home path"
+	want := "handbook/product/a:b.md:3 names the tool|handbook/product/adoption.md:3 names the tool|" +
+		"handbook/product/adoption.md:4 names a runner task id, holds a home path|handbook/product/thiết-kế.md:3 names the tool"
 	if strings.Join(got, "|") != want {
 		t.Errorf("findings = %q, want %q", strings.Join(got, "|"), want)
 	}
@@ -220,12 +236,93 @@ func TestCommitPointWarnsOnToolNames(t *testing.T) {
 	if warned.Len() != 0 {
 		t.Errorf("warned on neutral text: %q", warned.String())
 	}
-	writeFile(t, dir, CharterPath, "# Charter\n\nOwned by the team.\nCoordinated by the hrk main session.\n")
+	writeFile(t, dir, CharterPath, "# Charter\n\nOwned by the team.\nCoordinated by the hrk main session.\n++ a line that looks like a diff header\nUpdated by herdr.\n")
 	run(t, dir, "add", CharterPath)
 	if _, err := commitPaths(context.Background(), dir, "docs: charter", []string{CharterPath}); err != nil {
 		t.Fatal(err)
 	}
-	if got := warned.String(); got != "warning: "+CharterPath+":4 names the tool, about to be committed; committed text should be tool-neutral\n" {
+	want := "warning: " + CharterPath + ":4 names the tool, about to be committed; committed text should be tool-neutral\n" +
+		"warning: " + CharterPath + ":6 names the tool, about to be committed; committed text should be tool-neutral\n"
+	if got := warned.String(); got != want {
 		t.Errorf("warning = %q", got)
+	}
+}
+
+// The committed snapshot keeps a gap's id, area, options, decision, value
+// and time, not the audit's own text; it reads back, and so does one
+// committed with that text before.
+func TestSnapshotLeavesOutTheAuditText(t *testing.T) {
+	rec := neutralRecordFixture()
+	rec.Adoption.Gaps[0].Actual = "herdr-runner-kit main session coordinates agent work (AGENTS.md:12)"
+	rec.Adoption.Gaps[0].Evidence = "audit t2083"
+	got := render(t, rec, SnapshotPath)
+	for _, bad := range []string{"documented:", "actual:", "evidence:", "proposed:", "herdr", "t2083"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("snapshot holds %q:\n%s", bad, got)
+		}
+	}
+	back, err := ParseSnapshot([]byte(got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := back.Adoption.Gaps[0]; g.ID != "A1" || g.Area != "release.process" || g.Choice != GapKeep || g.Value != "tag vX.Y.Z on main" ||
+		!g.At.Equal(adoptedAt) || len(g.Options) != 2 || g.Recommended != GapKeep || g.Actual != "" {
+		t.Errorf("gap read back = %+v", g)
+	}
+	rec.ManifestVersion = ManifestVersion
+	legacy, err := yaml.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := ParseSnapshot([]byte("---\n" + string(legacy) + "---\n\n# demo-app\n"))
+	if err != nil || old.Adoption.Gaps[0].Actual != rec.Adoption.Gaps[0].Actual || old.Adoption.Gaps[0].Proposed != "tag vX.Y.Z on main" {
+		t.Errorf("snapshot committed with the audit text: %+v %v", old.Adoption, err)
+	}
+}
+
+// A process standard an earlier release wrote opens with lines naming the
+// kit; the next records commit replaces those lines alone, and leaves a
+// file the user is changing as it is.
+func TestRecordsCommitRefreshesAnOldProcessHeader(t *testing.T) {
+	values := map[string]string{"branch.base": "main", "repo.host": "github"}
+	s, _, dir := teamProject(t, TeamSolo, values)
+	ctx := context.Background()
+	data, err := RenderProcess(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := string(data)
+	for _, l := range legacyProcessLines {
+		legacy = strings.Replace(legacy, l[1], l[0], 1)
+	}
+	legacy += "| `team.note` | a row the user added by hand | - | - | - | kept |\n"
+	writeFile(t, dir, ProcessPath, legacy)
+	run(t, dir, "commit", "-q", "-am", "docs: process of an earlier release")
+
+	// A change of the user's in the file keeps it out of the commit.
+	writeFile(t, dir, ProcessPath, legacy+"draft\n")
+	addDecision(t, s, "use SQLite")
+	if _, err := Commit(ctx, s, "demo-app", "docs: records"); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, dir, "show", "HEAD:"+ProcessPath); got != strings.TrimSpace(legacy) {
+		t.Errorf("a file being changed was committed:\n%s", got)
+	}
+	writeFile(t, dir, ProcessPath, legacy)
+
+	addDecision(t, s, "use Postgres")
+	if _, err := Commit(ctx, s, "demo-app", "docs: records"); err != nil {
+		t.Fatal(err)
+	}
+	got := run(t, dir, "show", "HEAD:"+ProcessPath)
+	want := strings.Replace(strings.Replace(legacy, legacyProcessLines[0][0], processHeader, 1), legacyProcessLines[1][0], processIntro, 1)
+	if got != strings.TrimSpace(want) || strings.Contains(got, "hrk") || !strings.Contains(got, "a row the user added by hand") {
+		t.Errorf("process standard after the records commit:\n%s", got)
+	}
+	if files := run(t, dir, "show", "--name-only", "--format=", "HEAD"); !strings.Contains(files, ProcessPath) || !strings.Contains(files, DecisionsPath) {
+		t.Errorf("records commit holds %q", files)
+	}
+	if found, err := CheckNeutral(ctx, dir); err != nil || len(found) != 0 {
+		t.Errorf("handbook after the refresh: %v %v", found, err)
 	}
 }

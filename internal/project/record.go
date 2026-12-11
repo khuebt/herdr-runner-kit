@@ -229,12 +229,17 @@ type Adoption struct {
 // Gap is one difference the adoption audit found between what a
 // repository's docs say and what it does, with the options for it and,
 // once decided, the user's choice and the value to record.
+//
+// The audit's own text (documented, actual, evidence and proposed) stays
+// in the kit's record: the committed snapshot leaves it out, so its
+// wording never reaches the repository, and a snapshot read back holds
+// none, as one committed before may.
 type Gap struct {
 	ID          string   `json:"id" yaml:"id"`
 	Area        string   `json:"area" yaml:"area"`
-	Documented  string   `json:"documented" yaml:"documented"`
-	Actual      string   `json:"actual" yaml:"actual"`
-	Evidence    string   `json:"evidence" yaml:"evidence"`
+	Documented  string   `json:"documented" yaml:"documented,omitempty"`
+	Actual      string   `json:"actual" yaml:"actual,omitempty"`
+	Evidence    string   `json:"evidence" yaml:"evidence,omitempty"`
 	Options     []string `json:"options" yaml:"options"`
 	Recommended string   `json:"recommended" yaml:"recommended"`
 	// Proposed is the audit's value for the recommended option, as the

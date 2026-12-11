@@ -3,9 +3,10 @@
 # Decisions
 
 - 2026-12-11: project created
-- 2026-12-11: adopted the standard handbook layout (7 file(s) changed)
+- 2026-12-11: adopted the standard handbook layout, 7 file(s) changed
 - 2026-12-11: adopted as a live project at 0123456789ab
 - 2026-12-11: request GCD-31 started (small, fix) on branch GCD-31-filter from main, with an independent review, again by Lan
 - 2026-12-11: request GCD-31: review queued for phase P1 of initiative chat-filter (risk paths)
 - 2026-12-11: request GCD-32 runs phase P2 of initiative chat-filter on branch GCD-32-api from main
 - 2026-12-11: adoption gap value corrected by Lan: A1
+- 2026-12-11: spec approved by Lan: covers Task T1-T4; review T3 of the plan

@@ -181,10 +181,11 @@ func TestProjectAdoptStale(t *testing.T) {
 	// neither makes the description stale.
 	zero := strings.Repeat("0", 40)
 	commitFiles(t, dir, map[string]string{project.AsBuiltPath: "---\nbuilt-on: " + zero + "\n---\n# As built\n\n" +
-		"## Orders\n- Paid by card. Evidence: `src/orders.ts:1`\n## Exports\n- CSV. Evidence: `src/export.ts`\n"})
+		"## Orders\n- Paid by card. Evidence: `src/orders.ts:1`\n## Exports\n- CSV. Evidence: `src/export.ts`\n- PDF. Evidence: `pnpm export:pdf`\n"})
 	out, err = runCLI("project", "adopt", "stale", "demo-app")
 	if err != nil || !strings.Contains(out, "warning: built-on "+zero+" of "+project.AsBuiltPath+" is no commit of this repository") ||
-		!strings.Contains(out, "missing evidence ## Exports: src/export.ts\n") || strings.Contains(out, "stale ##") {
+		!strings.Contains(out, "missing evidence ## Exports: src/export.ts\n") || strings.Contains(out, "stale ##") ||
+		!strings.Contains(out, "unread evidence ## Exports: line 10: `pnpm export:pdf` is no path in the repository\n") {
 		t.Fatalf("stale with missing evidence: %q %v", out, err)
 	}
 }

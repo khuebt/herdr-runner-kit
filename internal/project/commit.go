@@ -120,6 +120,13 @@ func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, me
 			return "", fmt.Errorf("write %s: %w", rel, err)
 		}
 	}
+	// The process standard of an earlier release named the kit in its
+	// opening lines; the records commit takes it with those replaced.
+	if refreshed, err := refreshProcessHeader(ctx, p.Path); err != nil {
+		return "", err
+	} else if refreshed && !slices.Contains(paths, ProcessPath) {
+		paths = append(slices.Clone(paths), ProcessPath)
+	}
 	if out, err := gitLocked(ctx, p.Path, append([]string{"add", "-A", "--"}, paths...)...); err != nil {
 		return "", fmt.Errorf("git add: %s", firstLine(out, err))
 	}

@@ -7,7 +7,7 @@ values:
   release.notes: kit
   repo.host: github
 ---
-<!-- Generated from the project record. Do not edit by hand. Links, keys, patterns and short rules only: never a secret. -->
+<!-- The project's process standard: links, keys, patterns and short rules, never a secret. The values in the front matter are recorded with the process tool or edited by hand; the table below is rewritten from them when the tool records a value. -->
 
 # Process standard
 
