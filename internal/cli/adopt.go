@@ -37,7 +37,7 @@ func newProjectAdoptCommand() *cobra.Command {
 			"decide, apply them on a branch other than the base with apply, write the reverse docs " +
 			"and the baseline with project run adopt-docs and adopt-baseline, then make the project " +
 			"live with finish. A path named like a subcommand (facts, decide, apply, stale, finish) " +
-			"is given as ./<name>.",
+			"is given as ./<name>.\n\n" + fetchHelp,
 		Example: `  hrk project adopt ~/code/shop --team small
   hrk project adopt decide shop --import-gaps <out folder>/gaps.yaml
   printf 'A1 keep "PR into main, deploy with deploy.sh"\n' | hrk project adopt decide shop --stdin
@@ -413,7 +413,9 @@ func newProjectAdoptFactsCommand() *cobra.Command {
 			"migration folders and their newest entry; whether plans/ and docs/ are git-ignored; and the " +
 			"names of tracked files that look like secrets, never their contents. It spawns nothing and " +
 			"writes nothing: no file, record or registry entry. It reads the registry file alone and never " +
-			"creates, locks or migrates the kit's state folder; a registry it cannot read only warns.",
+			"creates, locks or migrates the kit's state folder; a registry it cannot read only warns. " +
+			"It first fetches the base branch's remote and prints the origin/<base> commit it describes; " +
+			"a failed fetch only warns.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			arg := ""
@@ -496,6 +498,16 @@ func printFacts(out io.Writer, f project.Facts, asJSON bool) error {
 	return err
 }
 
+// fetchHelp says how the adoption steps bring the base up to date.
+const fetchHelp = "Every adopt step that reads or decides from the repository first fetches the remote " +
+	"of the base branch (branch.<base>.remote, else origin) with its tags: git fetch --quiet --tags, " +
+	"with a timeout and no prompt; never a pull, merge, checkout, rebase or prune, and the working tree " +
+	"and current branch stay as they are. The base is origin/<base>. When the fetch fails, the steps " +
+	"that only read warn and go on; apply, finish and project run adopt-docs and adopt-baseline refuse " +
+	"unless --allow-stale-refs is given. A local base branch behind its upstream is reported with the " +
+	"command that fast-forwards it; the kit never moves it. A repository with no remote works on its " +
+	"local branches, with a note."
+
 func newProjectAdoptApplyCommand() *cobra.Command {
 	var flagName string
 	var dryRun, allowStale bool
@@ -510,9 +522,13 @@ func newProjectAdoptApplyCommand() *cobra.Command {
 			"adopt-baseline runner lists them in " + project.AdoptionPath + ". It refuses on a live or " +
 			"graduated project; before the audit's gaps are imported; while the newest audit's gaps are " +
 			"not imported, a gap is undecided, two gaps record different values for one key or an audit " +
-			"runs; without a team size; and while the main checkout is busy, on a detached HEAD or on the " +
-			"base branch, which takes merged work only, printing the command that creates a branch named " +
-			"as branch.pattern says. A decided value replaces a different committed one, such as one set " +
+			"runs; without a team size; after a failed fetch of the base's remote, unless --allow-stale-refs; " +
+			"and while the main checkout is busy, on a detached HEAD or on a shared branch (main, master, " +
+			"develop, development, release/* and those branch.protection, branch.model and " +
+			"release.branch-pattern name), printing the command that creates a branch from origin/<base> " +
+			"named as branch.pattern says. A gap decided move, or keep with a value that starts with " +
+			"target:, is recorded as not in place yet, with a backlog item. It warns about review.paths " +
+			"globs and files.* paths that match no file at HEAD. A decided value replaces a different committed one, such as one set " +
 			"with process set after the decision; the output prints it as key: old -> new. Running it again " +
 			"records nothing new. --dry-run prints the values and the handbook steps, says why apply would " +
 			"refuse in the checkout as it is, busy included, and changes nothing.",
@@ -629,8 +645,10 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 			"repository holds neither there nor at HEAD is listed as missing evidence, which makes no " +
 			"section stale. built-on that is no commit of HEAD's history only adds a warning. It changes " +
 			"nothing, prints nothing to update when HEAD holds no description, and exits non-zero while a " +
-			"section is stale. Update the description in the same pull request as a change that alters it, " +
-			"and commit it last.",
+			"section is stale. Evidence may be a glob; a document several sections cite, such as README.md, " +
+			"stales only the sections with no narrower evidence. It first fetches the base branch's remote; " +
+			"a failed fetch only warns. Update the description in the same pull request as a change that " +
+			"alters it, and commit it last; for changes merged already, take a request to refresh it.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name, err := nameOrFlag(args, flagName)
@@ -702,8 +720,9 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "finish [name]",
 		Short: "Turn a registered project into a live project",
-		Long: "finish records that the project is live, with the commit at HEAD of its main checkout " +
-			"and the time, then commits the kit's rendered records (handbook/product/project.md and " +
+		Long: "finish fetches the base branch's remote, then records that the project is live, with " +
+			"the merge base of HEAD and origin/<base> as the adoption commit, which survives a squash " +
+			"merge, and the time, then commits the kit's rendered records (handbook/product/project.md and " +
 			"the files beside it) alone. It refuses while HEAD holds no adoption baseline (" +
 			project.AdoptionPath + ", which the adopt-baseline runner writes); while the process standard misses a required " +
 			"item, counting the files a new project's scaffold milestone would write as missing; " +
@@ -714,7 +733,10 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 			"repository; and while the main checkout is busy, on a detached HEAD, or on the base " +
 			"branch (branch.base in the process standard, else origin's HEAD, else a local main or " +
 			"master), which takes merged work only. It also refuses while it cannot tell the base " +
-			"branch. A live project has no gate outcome or milestone, so run finish again to commit " +
+			"branch; after a failed fetch, unless --allow-stale-refs; while adopted-at or built-on is not " +
+			"the merge base with origin/<base>; while a review.paths glob or files.* path matches no file " +
+			"at HEAD; and while one of the audit's quick checks (checks: in gaps.yaml) passes at the merge " +
+			"base and fails at HEAD. A live project has no gate outcome or milestone, so run finish again to commit " +
 			"its later record changes (decisions, backlog, team, dependencies, change requests, " +
 			"handbook adoption), or the records a failed commit left out.",
 		Args: cobra.MaximumNArgs(1),

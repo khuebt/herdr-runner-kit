@@ -438,7 +438,9 @@ func newProjectRunCommand() *cobra.Command {
 			"syntax, adds your notes from stdin as untrusted data, and spawns the runner in the " +
 			"project. It refuses a stage whose gate is not approved yet. A stage that works in " +
 			"the main checkout waits for the project's other main-checkout runners, so only one " +
-			"of them commits there at a time. Stages: " + strings.Join(project.StageNames(), ", ") + ".",
+			"of them commits there at a time. adopt-audit, adopt-docs and adopt-baseline first fetch the " +
+			"base branch's remote; after a failed fetch adopt-docs and adopt-baseline refuse unless " +
+			"--allow-stale-refs is given. Stages: " + strings.Join(project.StageNames(), ", ") + ".",
 		Example: `  hrk project run intake
   echo "Focus on the admin flows first" | hrk project run ux --stdin --after t4
   echo "Add a CSV export for admins" | hrk project run change --stdin`,
