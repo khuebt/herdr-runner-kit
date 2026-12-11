@@ -124,8 +124,8 @@ func TestProcessSetCommitCarriesTheKeyItRecords(t *testing.T) {
 	}
 }
 
-// Many keys make a long subject: the key counts, so the subject stays
-// within 100 characters.
+// Many keys make a long subject: the key counts, so the subject counts
+// the values whole instead of cutting their keys.
 func TestProcessSetSubjectStaysBoundedWithTheKey(t *testing.T) {
 	s, _, dir := teamProject(t, TeamSolo, map[string]string{"commit.format": "type(scope): subject ABC-<n>", TicketDiscoveryKey: "ABC-12"})
 	vals := map[string]string{}
@@ -136,7 +136,7 @@ func TestProcessSetSubjectStaysBoundedWithTheKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := run(t, dir, "log", "-1", "--format=%s")
-	if n := len([]rune(got)); n > 100 || !strings.HasSuffix(got, " ABC-12") || !strings.Contains(got, "…") {
+	if n := len([]rune(got)); n > 100 || got != "docs(process): record 10 process values ABC-12" {
 		t.Errorf("subject of %d characters = %q", n, got)
 	}
 }
@@ -303,10 +303,10 @@ func TestPreambleOfAnAdoptionTakesTheBranchTicket(t *testing.T) {
 	if err != nil || strings.Contains(got, "carries the ticket") {
 		t.Errorf("on a branch the pattern does not name: %v\n%s", err, got)
 	}
-	run(t, dir, "switch", "-q", "-c", "ABC-30-adopt-hrk")
+	run(t, dir, "switch", "-q", "-c", "ABC-30-adopt-delivery-process")
 	got, err = Preamble(task.Claude, rec, dir, AdoptDocsStage, "", false)
 	if err != nil || !strings.Contains(got, "carries the ticket ABC-30") || !strings.Contains(got, `such as "ABC-30: docs(project): approve spec v2"`) {
-		t.Errorf("on ABC-30-adopt-hrk: %v\n%s", err, got)
+		t.Errorf("on ABC-30-adopt-delivery-process: %v\n%s", err, got)
 	}
 }
 

@@ -73,7 +73,7 @@ func Commit(ctx context.Context, s *state.Store, name, message string, paths ...
 // already staged under extra, such as a folder removed with git rm; they
 // are never passed to git add, which refuses a path that no longer exists.
 func commitRendered(ctx context.Context, s *state.Store, p state.Project, message string, paths []string, extra ...string) (string, error) {
-	return commitRenderedWith(ctx, s, p, message, paths, nil, extra...)
+	return commitRenderedWith(ctx, s, p, message, paths, nil, branchHint{slug: "records", records: true}, extra...)
 }
 
 // commitRenderedWith is commitRendered that applies change, when not nil,
@@ -81,7 +81,7 @@ func commitRendered(ctx context.Context, s *state.Store, p state.Project, messag
 // is made: a refused or failed commit leaves the record as it was. A
 // commit made whose change could not be recorded returns the commit with
 // the error.
-func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, message string, paths []string, change func(*Record) error, extra ...string) (string, error) {
+func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, message string, paths []string, change func(*Record) error, hint branchHint, extra ...string) (string, error) {
 	name := p.Name
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return "", err
@@ -90,7 +90,7 @@ func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, me
 	if err != nil {
 		return "", err
 	}
-	if err := checkLiveBase(ctx, p.Path, rec, branchHint{slug: "records", records: true}); err != nil {
+	if err := checkLiveBase(ctx, p.Path, rec, hint); err != nil {
 		return "", err
 	}
 	pending := rec.Pending
@@ -303,7 +303,22 @@ func leftLock(ctx context.Context, root string) string {
 // children stop with it; whatever is left of the group after WaitDelay is
 // killed.
 func gitCombined(ctx context.Context, root string, args ...string) (string, error) {
+	return gitGroup(ctx, root, nil, args...)
+}
+
+// gitGroup is gitCombined with env added to the environment.
+func gitGroup(ctx context.Context, root string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	return combinedInGroup(ctx, cmd)
+}
+
+// combinedInGroup runs cmd, made with exec.CommandContext(ctx, ...), in
+// its own process group, as gitCombined does, and returns its combined
+// output.
+func combinedInGroup(ctx context.Context, cmd *exec.Cmd) (string, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return signalGroup(cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = time.Second

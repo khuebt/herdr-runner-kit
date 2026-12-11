@@ -431,7 +431,7 @@ func ReleaseNotes(ctx context.Context, s *state.Store, name string, o ReleaseOpt
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return n, err
 	}
-	if err := checkLiveBase(ctx, p.Path, rec, branchHint{slug: "release-" + n.Version, records: true}); err != nil {
+	if err := checkLiveBase(ctx, p.Path, rec, branchHint{slug: "release-" + n.Version, records: true, release: true}); err != nil {
 		return n, err
 	}
 	old, _, err := readRepoFile(p.Path, n.Changelog)
@@ -475,7 +475,7 @@ func ReleaseNotes(ctx context.Context, s *state.Store, name string, o ReleaseOpt
 		return n, undo(fmt.Errorf("git add: %s", firstLine(out, err)))
 	}
 	msg := liveMessage(ctx, p.Path, "docs(changelog): release notes for "+n.Version)
-	n.Commit, err = commitRenderedWith(ctx, s, p, msg, RenderedPaths, release, n.Changelog)
+	n.Commit, err = commitRenderedWith(ctx, s, p, msg, RenderedPaths, release, branchHint{slug: "release-" + n.Version, records: true, release: true}, n.Changelog)
 	var refused *commitError
 	switch {
 	case err == nil:

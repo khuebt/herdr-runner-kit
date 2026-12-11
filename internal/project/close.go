@@ -565,6 +565,17 @@ func checkMainCheckout(ctx context.Context, s *state.Store, p state.Project, def
 	return nil
 }
 
+// remoteEnv is the environment of a git command that talks to a remote:
+// it fails rather than prompting, also over ssh unless the user set
+// their own ssh command.
+func remoteEnv() []string {
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+	if os.Getenv("GIT_SSH_COMMAND") == "" {
+		env = append(env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+	}
+	return env
+}
+
 // gitRemote runs a git command that talks to origin, within RemoteTimeout
 // and without prompting for credentials. Errors hide anything that looks
 // like a secret.
@@ -572,10 +583,7 @@ func gitRemote(ctx context.Context, root string, args ...string) (string, error)
 	cctx, cancel := context.WithTimeout(ctx, RemoteTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "git", append([]string{"-C", root}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	if os.Getenv("GIT_SSH_COMMAND") == "" {
-		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
-	}
+	cmd.Env = append(os.Environ(), remoteEnv()...)
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	if errors.Is(cctx.Err(), context.DeadlineExceeded) {

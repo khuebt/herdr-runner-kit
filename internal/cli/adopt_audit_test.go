@@ -217,6 +217,9 @@ func TestProjectAdoptDecideCommand(t *testing.T) {
     options: [keep, move]
     recommended: move
     value: "type(scope): subject [ABC-12]"
+checks:
+  - {command: pnpm lint, result: pass}
+  - {command: pnpm test:db, result: could-not-run}
 `
 	if err := os.WriteFile(file, []byte(gaps), 0o600); err != nil {
 		t.Fatal(err)
@@ -238,7 +241,9 @@ func TestProjectAdoptDecideCommand(t *testing.T) {
 	out, err := runIn("", "project", "adopt", "decide", "demo-app", "--import-gaps", file)
 	if err != nil || !strings.Contains(out, "imported 2 adoption gap(s) into demo-app\n") ||
 		!strings.Contains(out, "  A1 release.process: keep|move, recommended keep \"PR into main; each deploy is a release\", for the user\n") ||
-		!strings.Contains(out, "next: ask the user to decide the gaps that are theirs (A1)") {
+		!strings.Contains(out, "next: ask the user to decide the gaps that are theirs (A1)") ||
+		!strings.Contains(out, "checks: 2 of the repository's own, as the audit wrote them; adopt finish --run-checks runs each but the could-not-run ones") ||
+		!strings.Contains(out, "\n  pnpm lint (audit: pass)\n  pnpm test:db (audit: could-not-run)\n") {
 		t.Fatalf("import: %q %v", out, err)
 	}
 	if _, err := runIn("", "project", "adopt", "decide", "demo-app", "--accept-recommended"); err == nil || !strings.Contains(err.Error(), "gap(s) A1 are for the user") {

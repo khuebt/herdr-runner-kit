@@ -37,7 +37,7 @@ func newProjectAdoptCommand() *cobra.Command {
 			"decide, apply them on a branch other than the base with apply, write the reverse docs " +
 			"and the baseline with project run adopt-docs and adopt-baseline, then make the project " +
 			"live with finish. A path named like a subcommand (facts, decide, apply, stale, finish) " +
-			"is given as ./<name>.",
+			"is given as ./<name>.\n\n" + fetchHelp,
 		Example: `  hrk project adopt ~/code/shop --team small
   hrk project adopt decide shop --import-gaps <out folder>/gaps.yaml
   printf 'A1 keep "PR into main, deploy with deploy.sh"\n' | hrk project adopt decide shop --stdin
@@ -336,6 +336,17 @@ func importGaps(cmd *cobra.Command, s *state.Store, name, file string) error {
 	for _, g := range done.Gaps {
 		fmt.Fprintln(out, "  "+gapLine(g))
 	}
+	for _, w := range project.GapWarnings(done.Gaps) {
+		fmt.Fprintln(out, "warning: "+w)
+	}
+	if done.CheckError != nil {
+		fmt.Fprintf(out, "warning: %v; adopt finish compares no check\n", done.CheckError)
+	} else if len(done.Checks) > 0 {
+		fmt.Fprintf(out, "checks: %d of the repository's own, as the audit wrote them; adopt finish --run-checks runs each but the could-not-run ones in the main checkout with your environment, so read them first:\n", len(done.Checks))
+		for _, c := range done.Checks {
+			fmt.Fprintf(out, "  %s (audit: %s)\n", c.Command, c.Result)
+		}
+	}
 	rec, err := project.Load(s, name)
 	if err != nil {
 		return err
@@ -403,9 +414,12 @@ func newProjectAdoptFactsCommand() *cobra.Command {
 			"process standard, else the prefix most commits hold); the merge style of the default branch; " +
 			"the docs found at their usual paths; the CI files; the scripts of the root package.json; the " +
 			"migration folders and their newest entry; whether plans/ and docs/ are git-ignored; and the " +
-			"names of tracked files that look like secrets, never their contents. It spawns nothing and " +
-			"writes nothing: no file, record or registry entry. It reads the registry file alone and never " +
-			"creates, locks or migrates the kit's state folder; a registry it cannot read only warns.",
+			"names of tracked files that look like secrets, never their contents. It spawns no runner and " +
+			"writes no file, record or registry entry; the fetch updates only the remote-tracking refs, tags " +
+			"and FETCH_HEAD. It reads the registry file alone and never " +
+			"creates, locks or migrates the kit's state folder; a registry it cannot read only warns. " +
+			"It first fetches the base branch's remote and prints the origin/<base> commit it describes; " +
+			"a failed fetch only warns.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			arg := ""
@@ -488,9 +502,21 @@ func printFacts(out io.Writer, f project.Facts, asJSON bool) error {
 	return err
 }
 
+// fetchHelp says how the adoption steps bring the base up to date.
+const fetchHelp = "Every adopt step that reads or decides from the repository first fetches the remote " +
+	"of the base branch (branch.<base>.remote, else origin, else the only remote): its branches, then " +
+	"its tags in a separate step that never moves a local tag, with a timeout, no prompt and " +
+	"--no-prune; never a pull, merge, checkout or rebase, and the working tree " +
+	"and current branch stay as they are. The base is origin/<base>. When the fetch fails, the steps " +
+	"that only read warn and go on; apply, finish and project run adopt-docs and adopt-baseline refuse " +
+	"unless --allow-stale-refs is given. A local base branch behind its upstream is reported with the " +
+	"command that fast-forwards it; the kit never moves it. A repository with no remote works on its " +
+	"local branches, with a note; several remotes without origin or branch.<base>.remote make it " +
+	"ambiguous, which the steps that write refuse unless --allow-stale-refs is given."
+
 func newProjectAdoptApplyCommand() *cobra.Command {
 	var flagName string
-	var dryRun bool
+	var dryRun, allowStale bool
 	cmd := &cobra.Command{
 		Use:   "apply [name] [--dry-run]",
 		Short: "Record the decided adoption gaps in the process standard, then adopt the handbook layout",
@@ -502,12 +528,16 @@ func newProjectAdoptApplyCommand() *cobra.Command {
 			"adopt-baseline runner lists them in " + project.AdoptionPath + ". It refuses on a live or " +
 			"graduated project; before the audit's gaps are imported; while the newest audit's gaps are " +
 			"not imported, a gap is undecided, two gaps record different values for one key or an audit " +
-			"runs; without a team size; and while the main checkout is busy, on a detached HEAD or on the " +
-			"base branch, which takes merged work only, printing the command that creates a branch named " +
-			"as branch.pattern says. A decided value replaces a different committed one, such as one set " +
+			"runs; without a team size; after a failed fetch of the base's remote, unless --allow-stale-refs; " +
+			"and while the main checkout is busy, on a detached HEAD or on a shared branch (main, master, " +
+			"develop, development, release/* and those branch.protection, branch.model and " +
+			"release.branch-pattern name), printing the command that creates a branch from origin/<base> " +
+			"named as branch.pattern says. A gap decided move, or keep with a value that starts with " +
+			"target:, is recorded as not in place yet, with a backlog item. It warns about review.paths " +
+			"globs and files.* paths that match no file at HEAD. A decided value replaces a different committed one, such as one set " +
 			"with process set after the decision; the output prints it as key: old -> new. Running it again " +
 			"records nothing new. --dry-run prints the values and the handbook steps, says why apply would " +
-			"refuse in the checkout as it is, busy included, and changes nothing.",
+			"refuse in the checkout as it is, busy included, and changes nothing but what the fetch updates.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
@@ -521,12 +551,13 @@ func newProjectAdoptApplyCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			a, err := project.ApplyAdoption(cmd.Context(), store, p.Name, dryRun)
+			a, err := project.ApplyAdoption(cmd.Context(), store, p.Name, dryRun, allowStale)
 			printAdoptApplied(cmd.OutOrStdout(), p.Name, a, dryRun, err == nil)
 			return err
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print what would change and change nothing")
+	cmd.Flags().BoolVar(&allowStale, "allow-stale-refs", false, "apply even though the fetch of the base branch's remote failed, on the refs as they are")
 	cmd.Flags().StringVar(&flagName, "project", "", "project, the same as the name argument")
 	return cmd
 }
@@ -551,9 +582,42 @@ func printAdoptApplied(out io.Writer, name string, a project.AdoptApplied, dryRu
 	if a.ProcessCommit != "" {
 		fmt.Fprintf(out, "committed %d value(s) in %s: %s\n", len(a.Values), project.ProcessPath, shortCommit(a.ProcessCommit))
 	}
+	if a.Fresh.Ref != "" {
+		fmt.Fprintf(out, "base: %s\n", a.Fresh.Line())
+	}
+	if a.Moved != "" {
+		fmt.Fprintf(out, "note: %s\n", a.Moved)
+	}
+	for _, m := range a.Mismatches {
+		fmt.Fprintf(out, "warning: %s; correct it with hrk project process set --project %s, adopt finish refuses it\n", m, name)
+	}
 	if ok {
 		for _, g := range a.Other {
+			if project.IsLayoutDoc(g.Area) && g.Choice == project.GapKeep && g.Value != "" {
+				if slices.ContainsFunc(a.Handbook.Steps, func(st project.HandbookStep) bool {
+					return st.Doc.Path == g.Area && st.Action == project.HandbookKeep && st.Path != g.Area
+				}) {
+					fmt.Fprintf(out, "note: %s keeps %s in place of %s; the handbook gets no duplicate of it\n", g.ID, g.Value, g.Area)
+				} else {
+					fmt.Fprintf(out, "note: %s names %s in place of %s, but that is no file of the repository, so the handbook keeps or adds %s\n", g.ID, g.Value, g.Area, g.Area)
+				}
+				continue
+			}
 			fmt.Fprintf(out, "note: %s %s is not a process key; the baseline lists it\n", g.ID, g.Area)
+		}
+		for _, id := range a.Superseded {
+			state := "superseded"
+			if dryRun {
+				state = "would be superseded"
+			}
+			fmt.Fprintf(out, "backlog %s: %s, as its gap is no longer decided so\n", id, state)
+		}
+		for _, b := range a.Backlog {
+			if b.ID == "" {
+				fmt.Fprintf(out, "would add to the backlog: %s\n", b.Text)
+				continue
+			}
+			fmt.Fprintf(out, "backlog %s: %s\n", b.ID, b.Text)
 		}
 	}
 	if ok || a.Handbook.Commit != "" {
@@ -600,8 +664,10 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 			"repository holds neither there nor at HEAD is listed as missing evidence, which makes no " +
 			"section stale. built-on that is no commit of HEAD's history only adds a warning. It changes " +
 			"nothing, prints nothing to update when HEAD holds no description, and exits non-zero while a " +
-			"section is stale. Update the description in the same pull request as a change that alters it, " +
-			"and commit it last.",
+			"section is stale. Evidence may be a glob; a document several sections cite, such as README.md, " +
+			"stales only the sections with no narrower evidence. It first fetches the base branch's remote; " +
+			"a failed fetch only warns. Update the description in the same pull request as a change that " +
+			"alters it, and commit it last; for changes merged already, take a request to refresh it.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name, err := nameOrFlag(args, flagName)
@@ -612,11 +678,19 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			values, _ := project.CommittedProcess(cmd.Context(), p.Path)
+			fresh := project.Refresh(cmd.Context(), p.Path, values)
+			for _, w := range fresh.Warnings(p.Path, time.Now()) {
+				fmt.Fprintln(cmd.ErrOrStderr(), w)
+			}
 			st, err := project.CheckAsBuilt(cmd.Context(), p.Path)
 			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if fresh.Ref != "" {
+				fmt.Fprintf(out, "base: %s\n", fresh.Line())
+			}
 			if !st.Found {
 				_, err := fmt.Fprintf(out, "%s holds no %s at HEAD; nothing to check\n", p.Name, project.AsBuiltPath)
 				return err
@@ -628,6 +702,9 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 			}
 			for _, line := range st.Lines() {
 				fmt.Fprintf(out, "stale %s\n", line)
+			}
+			for _, line := range st.SharedLines() {
+				fmt.Fprintf(out, "note: shared evidence %s\n", line)
 			}
 			for _, line := range st.MissingLines() {
 				fmt.Fprintf(out, "missing evidence %s\n", line)
@@ -644,7 +721,11 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 			if len(st.Stale) == 0 {
 				return nil
 			}
-			fmt.Fprintf(out, "next: update the stale sections and their evidence in the pull request that changed them, set built-on to the merge base with the base branch and commit the description last\n")
+			if st.Merged {
+				fmt.Fprintf(out, "next: the changes came from pull requests merged already, so take a request to refresh the description, with the stale sections above as its brief: hrk project request <KEY> --project %s --stdin\n", p.Name)
+			} else {
+				fmt.Fprintf(out, "next: update the stale sections and their evidence in the pull request that changed them, set built-on to the merge base with the base branch and commit the description last\n")
+			}
 			return fmt.Errorf("%d section(s) of %s are stale", len(st.Stale), project.AsBuiltPath)
 		},
 	}
@@ -654,11 +735,13 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 
 func newProjectAdoptFinishCommand() *cobra.Command {
 	var flagName string
+	var o project.AdoptFinishOptions
 	cmd := &cobra.Command{
 		Use:   "finish [name]",
 		Short: "Turn a registered project into a live project",
-		Long: "finish records that the project is live, with the commit at HEAD of its main checkout " +
-			"and the time, then commits the kit's rendered records (handbook/product/project.md and " +
+		Long: "finish fetches the base branch's remote, then records that the project is live, with " +
+			"the merge base of HEAD and origin/<base> as the adoption commit, which survives a squash " +
+			"merge, and the time, then commits the kit's rendered records (handbook/product/project.md and " +
 			"the files beside it) alone. It refuses while HEAD holds no adoption baseline (" +
 			project.AdoptionPath + ", which the adopt-baseline runner writes); while the process standard misses a required " +
 			"item, counting the files a new project's scaffold milestone would write as missing; " +
@@ -669,7 +752,13 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 			"repository; and while the main checkout is busy, on a detached HEAD, or on the base " +
 			"branch (branch.base in the process standard, else origin's HEAD, else a local main or " +
 			"master), which takes merged work only. It also refuses while it cannot tell the base " +
-			"branch. A live project has no gate outcome or milestone, so run finish again to commit " +
+			"branch; after a failed fetch, unless --allow-stale-refs; while adopted-at or built-on is not " +
+			"the merge base with origin/<base>; while a review.paths glob or files.* path matches no file " +
+			"at HEAD. The audit's quick checks (checks: in gaps.yaml), kept at import, run only with " +
+			"--run-checks, at HEAD and, when one fails, at the merge base; finish refuses one that passes " +
+			"at the base and fails at HEAD, or that it could not compare, and --skip-checks goes live " +
+			"without them. --update-bases moves adopted-at and built-on to the merge base after a sync " +
+			"merge when the files they cite did not change. A live project has no gate outcome or milestone, so run finish again to commit " +
 			"its later record changes (decisions, backlog, team, dependencies, change requests, " +
 			"handbook adoption), or the records a failed commit left out.",
 		Args: cobra.MaximumNArgs(1),
@@ -685,11 +774,23 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			d, err := project.AdoptFinish(cmd.Context(), store, p.Name, time.Now())
+			d, err := project.AdoptFinish(cmd.Context(), store, p.Name, time.Now(), o)
 			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if d.Fresh.Ref != "" {
+				fmt.Fprintf(out, "base: %s\n", d.Fresh.Line())
+			}
+			for _, b := range d.Bases {
+				fmt.Fprintf(out, "moved %s\n", b)
+			}
+			if d.BasesCommit != "" {
+				fmt.Fprintf(out, "committed the move in %s\n", shortCommit(d.BasesCommit))
+			}
+			for _, c := range d.Checks {
+				fmt.Fprintln(out, checkRunLine(c))
+			}
 			switch {
 			case d.Updated:
 				fmt.Fprintf(out, "%s is live, adopted at %s; committed %d pending record change(s)\n", p.Name, shortCommit(d.Commit), d.Pending)
@@ -715,6 +816,10 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&flagName, "project", "", "project, the same as the name argument")
+	cmd.Flags().BoolVar(&o.AllowStale, "allow-stale-refs", false, "finish even though the fetch of the base branch's remote failed, on the refs as they are")
+	cmd.Flags().BoolVar(&o.RunChecks, "run-checks", false, "run the repository's own checks the audit listed, in the main checkout, and refuse one the adoption broke")
+	cmd.Flags().BoolVar(&o.SkipChecks, "skip-checks", false, "go live without running or comparing the repository's own checks the audit listed")
+	cmd.Flags().BoolVar(&o.UpdateBases, "update-bases", false, "move adopted-at and built-on to the merge base when they name an older commit of the base and the files they cite did not change, as after a sync merge, and commit that")
 	return cmd
 }
 
@@ -728,4 +833,21 @@ func nameOrFlag(args []string, flag string) (string, error) {
 		return "", fmt.Errorf("the name %s and --project %s differ; give one of them", args[0], flag)
 	}
 	return args[0], nil
+}
+
+// checkRunLine says how one of the repository's own checks fared when
+// finish compared it between the base and HEAD, claiming no more than the
+// runs showed.
+func checkRunLine(c project.CheckRun) string {
+	switch {
+	case c.Head:
+		return fmt.Sprintf("check %s: passes at HEAD", c.Command)
+	case c.New():
+		return fmt.Sprintf("check %s: fails at HEAD, passes at the base", c.Command)
+	case c.Uncompared != "":
+		return fmt.Sprintf("check %s: fails at HEAD; not compared with the base: %s", c.Command, c.Uncompared)
+	case c.BaseRan:
+		return fmt.Sprintf("check %s: fails at HEAD and at the base, in a worktree of the base without ignored files", c.Command)
+	}
+	return fmt.Sprintf("check %s: fails at HEAD", c.Command)
 }

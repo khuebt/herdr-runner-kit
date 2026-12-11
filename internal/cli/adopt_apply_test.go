@@ -72,9 +72,18 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A value set after the decision is replaced, and apply says so.
-	if _, err := runCLI("project", "process", "set", "--project", "demo-app", "release.process=human set value"); err != nil {
+	// During an adoption process set refuses the base branch, and records
+	// branch.base before anything else; here it lands through a merge.
+	gitIn(t, dir, "switch", "-q", "-c", "chore/process")
+	if _, err := runCLI("project", "process", "set", "--project", "demo-app", "release.process=human set value"); err == nil ||
+		!strings.Contains(err.Error(), "does not guess it during an adoption") {
+		t.Fatalf("process set without branch.base during the adoption: %v", err)
+	}
+	if _, err := runCLI("project", "process", "set", "--project", "demo-app", "release.process=human set value", "branch.base=main"); err != nil {
 		t.Fatal(err)
 	}
+	gitIn(t, dir, "switch", "-q", "main")
+	gitIn(t, dir, "merge", "-q", "--ff-only", "chore/process")
 	head := gitIn(t, dir, "rev-parse", "HEAD")
 
 	out, err := runCLI("project", "adopt", "apply", "demo-app", "--dry-run")
@@ -82,9 +91,9 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"would record branch.base=main\nwould record release.process: human set value -> PR into main, deploy with deploy.sh\n",
+		"would record release.process: human set value -> PR into main, deploy with deploy.sh\n",
 		"note: A3 deploy is not a process key; the baseline lists it\n", "add    handbook/foundation/architecture.md\n",
-		"dry run: would record 2 value(s) and change ", "note: apply would refuse now: demo-app is going live and its main checkout " + dir + " is on the base branch main",
+		"dry run: would record 1 value(s) and change ", "note: apply would refuse now: demo-app is going live and its main checkout " + dir + " is on the base branch main",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("dry run lacks %q:\n%s", want, out)
@@ -94,10 +103,10 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 		t.Fatal("a dry run committed")
 	}
 	if out, err := runCLI("project", "adopt", "apply", "demo-app"); err == nil || !strings.Contains(err.Error(), "on the base branch main") ||
-		!strings.Contains(err.Error(), "switch -c ") || strings.Contains(out, "recorded") || strings.Contains(out, "note:") {
+		!strings.Contains(err.Error(), "-c ") || strings.Contains(out, "recorded") || strings.Contains(out, "note:") {
 		t.Fatalf("apply on the base branch: %q %v", out, err)
 	}
-	if out, err := runCLI("project", "status", "demo-app"); err != nil || !strings.Contains(out, "next: apply the decided values of branch.base, release.process and the handbook layout") {
+	if out, err := runCLI("project", "status", "demo-app"); err != nil || !strings.Contains(out, "next: apply the decided values of release.process and the handbook layout") {
 		t.Fatalf("status before apply: %q %v", out, err)
 	}
 
@@ -113,8 +122,8 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"recorded branch.base=main\n", "recorded release.process: human set value -> PR into main, deploy with deploy.sh\n",
-		"committed 2 value(s) in handbook/foundation/process.md: ",
+		"recorded release.process: human set value -> PR into main, deploy with deploy.sh\n",
+		"committed 1 value(s) in handbook/foundation/process.md: ",
 		"handbook file(s); committed in ", "process of demo-app: ",
 		"next: write the reverse docs, then the baseline, on this branch: hrk project run adopt-docs --project demo-app, then hrk project run adopt-baseline --project demo-app\n",
 	} {
@@ -143,7 +152,7 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 	if docs.Kind != "report" || docs.UseWorktree || docs.Cwd != dir || !docs.Keep || !strings.Contains(docs.Prompt, `"Accepted, ghi lại lúc adopt"`) {
 		t.Errorf("docs task = %+v", docs)
 	}
-	if !slices.Contains(baseline.After, docs.ID) || !strings.Contains(baseline.Prompt, "git merge-base HEAD main") {
+	if !slices.Contains(baseline.After, docs.ID) || !strings.Contains(baseline.Prompt, "the merge base of HEAD with origin/main") {
 		t.Errorf("baseline task: after %v\n%s", baseline.After, baseline.Prompt)
 	}
 	if !slices.ContainsFunc(notes, func(n string) bool { return strings.Contains(n, "adopt-baseline waits for "+docs.ID) }) {
@@ -157,7 +166,8 @@ func TestProjectAdoptStale(t *testing.T) {
 	if _, err := runCLI("project", "register", dir, "--name", "demo-app", "--team", "solo"); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := runCLI("project", "adopt", "stale", "demo-app"); err != nil || out != "demo-app holds no "+project.AsBuiltPath+" at HEAD; nothing to check\n" {
+	if out, err := runCLI("project", "adopt", "stale", "demo-app"); err != nil || !strings.HasSuffix(out, "demo-app holds no "+project.AsBuiltPath+" at HEAD; nothing to check\n") ||
+		!strings.Contains(out, "has no remote to fetch, so the kit reads the local branch main as it is") {
 		t.Fatalf("stale without a description: %q %v", out, err)
 	}
 	commitFiles(t, dir, map[string]string{"src/orders.ts": "pay()\n"})
@@ -166,16 +176,24 @@ func TestProjectAdoptStale(t *testing.T) {
 		"## Orders\n- Paid by card. Evidence: `src/orders.ts:1`\n## Billing\n- Invoices: không rõ\n"})
 	out, err := runCLI("project", "adopt", "stale", "demo-app")
 	since := gitIn(t, dir, "rev-parse", "HEAD")
-	if err != nil || out != project.AsBuiltPath+" of demo-app: built on "+built[:12]+", last changed in "+since[:12]+", 1 evidence file(s); 0 stale, 1 current, 1 without evidence\nwithout evidence: Billing\n" {
+	if err != nil || !strings.HasSuffix(out, "\nbase: main at "+since[:12]+" (no remote: the local branch as it is)\n"+project.AsBuiltPath+" of demo-app: built on "+built[:12]+", last changed in "+since[:12]+", 1 evidence file(s); 0 stale, 1 current, 1 without evidence\nwithout evidence: Billing\n") {
 		t.Fatalf("stale on a fresh description: %q %v", out, err)
 	}
 	commitFiles(t, dir, map[string]string{"src/orders.ts": "pay(card)\n"})
 	change := gitIn(t, dir, "rev-parse", "--short", "HEAD")
 	out, err = runCLI("project", "adopt", "stale", "demo-app")
 	if err == nil || err.Error() != "1 section(s) of "+project.AsBuiltPath+" are stale" ||
-		!strings.Contains(out, "stale ## Orders: src/orders.ts changed in "+change+"\n") || !strings.Contains(out, "next: update the stale sections") {
+		!strings.Contains(out, "stale ## Orders: src/orders.ts changed in "+change+"\n") ||
+		!strings.Contains(out, "next: the changes came from pull requests merged already, so take a request to refresh the description") {
 		t.Fatalf("stale after a change: %q %v", out, err)
 	}
+	// A change on a branch still open goes into its own pull request.
+	gitIn(t, dir, "switch", "-q", "-c", "feat/cash")
+	commitFiles(t, dir, map[string]string{"src/orders.ts": "pay(cash)\n"})
+	if out, err := runCLI("project", "adopt", "stale", "demo-app"); err == nil || !strings.Contains(out, "next: update the stale sections and their evidence in the pull request that changed them") {
+		t.Fatalf("stale on an open branch: %q %v", out, err)
+	}
+	gitIn(t, dir, "switch", "-q", "main")
 
 	// Missing evidence and a built-on that is no commit are reported, and
 	// neither makes the description stale.
@@ -197,6 +215,34 @@ func TestProjectRunAdoptStagesRefusedOnALiveProject(t *testing.T) {
 	for _, stage := range []string{project.AdoptDocsStage, project.AdoptBaselineStage} {
 		if _, err := runStage(t.Context(), r, stageRun{Project: "demo-app", Stage: stage, Cwd: dir}); err == nil || !strings.Contains(err.Error(), "live project") {
 			t.Errorf("%s on a live project: %v", stage, err)
+		}
+	}
+}
+
+// apply says a layout file is kept in place of the standard one only when
+// handbook apply really kept it, and names the backlog items it superseded.
+func TestPrintAdoptAppliedEquivalents(t *testing.T) {
+	risks := project.HandbookDoc{Path: "handbook/product/risks.md"}
+	a := project.AdoptApplied{
+		Other: []project.Gap{
+			{ID: "A5", Area: "handbook/product/risks.md", Choice: project.GapKeep, Value: "docs/risks.md"},
+			{ID: "A6", Area: project.CharterPath, Choice: project.GapKeep, Value: "the charter lives in Notion"},
+		},
+		Handbook: project.HandbookApply{Steps: []project.HandbookStep{
+			{Doc: risks, Path: "docs/risks.md", Action: project.HandbookKeep},
+			{Doc: project.HandbookDoc{Path: project.CharterPath}, Path: project.CharterPath, Action: project.HandbookAdd},
+		}},
+		Superseded: []string{"B2"},
+	}
+	var out strings.Builder
+	printAdoptApplied(&out, "demo-app", a, true, true)
+	for _, want := range []string{
+		"note: A5 keeps docs/risks.md in place of handbook/product/risks.md; the handbook gets no duplicate of it\n",
+		"note: A6 names the charter lives in Notion in place of " + project.CharterPath + ", but that is no file of the repository, so the handbook keeps or adds " + project.CharterPath + "\n",
+		"backlog B2: would be superseded, as its gap is no longer decided so\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
 	}
 }

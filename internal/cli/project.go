@@ -287,7 +287,12 @@ func projectReport(ctx context.Context, s *state.Store, p state.Project) (projec
 		if _, err := os.Stat(p.Path); err == nil {
 			r.BaseWarning = project.BaseWarning(ctx, p.Path, *rec)
 			r.ReadAdoption(ctx, p.Path)
+			if rec.Adoption != nil {
+				values, _ := project.CommittedProcess(ctx, p.Path)
+				r.Moved = project.MovedSince(ctx, p.Path, *rec, project.ReadBase(ctx, p.Path, values))
+			}
 			if rec.Live() {
+				r.AdoptionOrphan = project.AdoptionOrphan(ctx, p.Path, *rec)
 				r.Initiatives = project.InitiativeGates(ctx, p.Path, *rec)
 				r.AsBuiltWarning = project.AsBuiltWarning(ctx, p.Path, rec.Name)
 				r.AdoptionUnmerged = project.AdoptionUnmerged(ctx, p.Path, *rec)
@@ -433,7 +438,9 @@ func newProjectRunCommand() *cobra.Command {
 			"syntax, adds your notes from stdin as untrusted data, and spawns the runner in the " +
 			"project. It refuses a stage whose gate is not approved yet. A stage that works in " +
 			"the main checkout waits for the project's other main-checkout runners, so only one " +
-			"of them commits there at a time. Stages: " + strings.Join(project.StageNames(), ", ") + ".",
+			"of them commits there at a time. adopt-audit, adopt-docs and adopt-baseline first fetch the " +
+			"base branch's remote; after a failed fetch adopt-docs and adopt-baseline refuse unless " +
+			"--allow-stale-refs is given. Stages: " + strings.Join(project.StageNames(), ", ") + ".",
 		Example: `  hrk project run intake
   echo "Focus on the admin flows first" | hrk project run ux --stdin --after t4
   echo "Add a CSV export for admins" | hrk project run change --stdin`,
@@ -482,11 +489,15 @@ func newProjectRunCommand() *cobra.Command {
 	f.StringVar(&o.Language, "language", "", "language of the runner's report summaries and questions")
 	f.BoolVar(&o.Docx, "docx", false, "pack stage only: export the pack as DOCX too, with LibreOffice")
 	f.StringVar(&o.Gate, "gate", "", "auto starts on its own; human waits for `release` (default: human for the pack stage given --after, else auto)")
+	f.BoolVar(&o.AllowStale, "allow-stale-refs", false, "adopt-docs and adopt-baseline only: start even though the fetch of the base branch's remote failed, on the refs as they are")
 	return cmd
 }
 
 // stageRun is the input of one project stage run.
 type stageRun struct {
+	// AllowStale lets an adoption stage that commits start on the refs a
+	// failed fetch left as they were.
+	AllowStale   bool
 	Project      string
 	Stage        string
 	Notes        string
@@ -564,7 +575,7 @@ func runStage(ctx context.Context, r *runner.Runner, o stageRun) (*task.Task, er
 			return nil, err
 		}
 	case project.AdoptDocsStage, project.AdoptBaselineStage:
-		if err := project.AdoptStageData(ctx, r.Store, &data, stage.Name); err != nil {
+		if err := project.AdoptStageData(ctx, r.Store, &data, stage.Name, o.AllowStale); err != nil {
 			return nil, err
 		}
 	}
@@ -588,6 +599,11 @@ func runStage(ctx context.Context, r *runner.Runner, o stageRun) (*task.Task, er
 		title = p.Name + " " + change.ID + ": " + change.Title
 	}
 	t, err := spawnStage(ctx, r, o, p, stage, h, data, title)
+	if err == nil {
+		if nerr := project.NoteAdoptionStage(r.Store, p.Name, stage.Name, data.Fresh, time.Now()); nerr != nil {
+			return t, fmt.Errorf("%s started, but the record does not name the base it reads: %w", t.ID, nerr)
+		}
+	}
 	if change.ID == "" {
 		return t, err
 	}

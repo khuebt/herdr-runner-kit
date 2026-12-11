@@ -108,6 +108,7 @@ func liveRecord() Record {
 
 func TestRecordLiveSnapshotRoundTrip(t *testing.T) {
 	rec := liveRecord()
+	rec.Type = "unknown" // as an adoption leaves it
 	data, err := Render(rec, SnapshotPath)
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +130,13 @@ func TestRecordLiveSnapshotRoundTrip(t *testing.T) {
 	}
 	if strings.Contains(string(data), "t12") || strings.Contains(string(data), "t20") {
 		t.Errorf("the snapshot holds local task ids:\n%s", data)
+	}
+	{
+		for _, unused := range []string{"tagFormat", "type: unknown", "Type: unknown"} {
+			if strings.Contains(string(data), unused) {
+				t.Errorf("a live snapshot holds %q:\n%s", unused, data)
+			}
+		}
 	}
 	rec.Changes[0].Task, rec.Requests[0].Tasks, rec.Initiatives[0].Tasks = "", nil, nil
 	rec = neutralRecord(rec) // the audit's own text stays in the kit's record

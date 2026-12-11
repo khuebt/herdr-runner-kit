@@ -35,6 +35,10 @@ func liveRunner(t *testing.T) (*runner.Runner, string) {
 		t.Fatal(err)
 	}
 	files := map[string]string{project.ProcessPath: string(data), project.AdoptionPath: "---\nadopted-at: " + gitIn(t, dir, "rev-parse", "HEAD") + "\n---\n# Adoption baseline\n"}
+	// files the review.paths globs match, which finish wants HEAD to hold
+	for _, rel := range []string{"migrations/0001_init.sql", "src/auth/session.ts", "src/config/permissions.ts"} {
+		files[rel] = "x\n"
+	}
 	for _, it := range project.Checklist {
 		if it.Kind == project.KindFile && it.Level(project.TeamSolo) != "" {
 			rel := it.Paths[0]
@@ -46,7 +50,7 @@ func liveRunner(t *testing.T) (*runner.Runner, string) {
 	}
 	commitFiles(t, dir, files)
 	gitIn(t, dir, "switch", "-q", "-c", "chore/adopt")
-	if _, err := project.AdoptFinish(t.Context(), r.Store, "demo-app", time.Now()); err != nil {
+	if _, err := project.AdoptFinish(t.Context(), r.Store, "demo-app", time.Now(), project.AdoptFinishOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	return r, dir
@@ -190,7 +194,7 @@ func TestProjectInitiative(t *testing.T) {
 	folder := project.InitiativePackDir("ai-agent", 1)
 	if !strings.Contains(out.String(), "initiative ai-agent recorded for request GCD-19 of demo-app") ||
 		!strings.Contains(out.String(), "it writes "+folder+"/ and commits it on chore/adopt, the main checkout's branch") ||
-		!strings.Contains(out.String(), "note: merge that branch into the base before initiative run") || !strings.Contains(out.String(), "switch -c feat/GCD-19-ai-agent-pack") {
+		!strings.Contains(out.String(), "note: merge that branch into the base before initiative run") || !strings.Contains(out.String(), "-c feat/GCD-19-ai-agent-pack") {
 		t.Errorf("output:\n%s", out.String())
 	}
 	if tasks, err = r.Store.List(); err != nil {

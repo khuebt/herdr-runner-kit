@@ -87,6 +87,9 @@ type Report struct {
 	// AdoptionUnmerged is AdoptionUnmerged for a live project: the step
 	// that brings the adoption into the base.
 	AdoptionUnmerged string
+	// AdoptionOrphan is AdoptionOrphan for a live project, and Moved is
+	// MovedSince read at the refs as they are.
+	AdoptionOrphan, Moved string
 	// Drafted is the first request of a live project whose request runner
 	// DraftTask is done, so its card waits for the user, and DraftReport
 	// what that runner reported; Ready is the first request the user made
@@ -242,6 +245,12 @@ func (r Report) Text() string {
 		if r.AsBuiltWarning != "" {
 			b.WriteString("warning: " + r.AsBuiltWarning + "\n")
 		}
+		if r.AdoptionOrphan != "" {
+			b.WriteString("warning: " + r.AdoptionOrphan + "\n")
+		}
+		if r.Moved != "" {
+			b.WriteString("note: " + r.Moved + "\n")
+		}
 		b.WriteString("requests: " + requestsLine(rec.Requests, r.Started) + "\n")
 		if len(rec.Initiatives) > 0 {
 			b.WriteString("initiatives: " + initiativesLine(*rec, r.Initiatives) + "\n")
@@ -256,8 +265,17 @@ func (r Report) Text() string {
 		stage := "adoption"
 		if strings.HasPrefix(r.Stage, "adopt-") {
 			stage = r.Stage
+			if t := r.Latest[r.Stage]; t != nil && t.Status == task.Done {
+				stage += " (done)"
+			}
+		}
+		if rec.Pending > 0 {
+			stage += fmt.Sprintf(" · records pending: %d (adopt finish commits them)", rec.Pending)
 		}
 		fmt.Fprintf(&b, "stage: %s\n", stage)
+		if r.Moved != "" {
+			b.WriteString("note: " + r.Moved + "\n")
+		}
 		r.writeAdoption(&b)
 	} else {
 		r.writeLifecycle(&b)

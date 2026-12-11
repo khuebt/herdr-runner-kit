@@ -446,7 +446,11 @@ func (w *recWorld) register() string {
 // must both be live at the commit of the first adoption.
 func (w *recWorld) adopt() string {
 	if _, err := os.Stat(filepath.Join(w.p.Path, "AGENTS.md")); err != nil {
-		files := map[string]string{project.AdoptionPath: "---\nadopted-at: " + w.git("rev-parse", "HEAD") + "\n---\n# Adoption baseline\n"}
+		files := map[string]string{}
+		// files the review.paths globs match, which finish wants HEAD to hold
+		for _, rel := range []string{"migrations/0001_init.sql", "src/auth/session.ts", "src/config/permissions.ts"} {
+			files[rel] = "x\n"
+		}
 		for _, it := range project.Checklist {
 			if it.Kind == project.KindFile && it.Level(project.TeamSolo) != "" {
 				rel := it.Paths[0]
@@ -463,7 +467,11 @@ func (w *recWorld) adopt() string {
 	branch := fmt.Sprintf("chore/adopt-%d", w.adopts)
 	w.git("switch", "-q", "-c", branch)
 	head := w.git("rev-parse", "HEAD")
-	_, err := project.AdoptFinish(w.ctx, w.s, "demo-app", w.now)
+	if _, err := os.Stat(filepath.Join(w.p.Path, project.AdoptionPath)); err != nil {
+		// The baseline is adopted at the merge base of its branch with main.
+		w.commit(map[string]string{project.AdoptionPath: "---\nadopted-at: " + head + "\n---\n# Adoption baseline\n"}, "docs: adoption baseline")
+	}
+	_, err := project.AdoptFinish(w.ctx, w.s, "demo-app", w.now, project.AdoptFinishOptions{})
 	desc := fmt.Sprintf("adopt finish: %v", err)
 	rec := w.record()
 	var snap project.Record

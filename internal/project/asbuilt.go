@@ -277,6 +277,14 @@ type Staleness struct {
 	// whose evidence files past MaxEvidenceFiles were left unchecked.
 	Files int
 	Cut   []string
+	// Shared lists the sections where only a document other sections cite
+	// too, such as a README, changed while their own evidence did not:
+	// they count as current, with a note.
+	Shared []StaleSection
+	// Merged is set when every commit that made a section stale is in the
+	// base branch already, as after pull requests merged without the
+	// description's update.
+	Merged bool
 }
 
 // maxStaleCommits bounds the commits named per changed evidence file.
@@ -342,18 +350,49 @@ func CheckAsBuilt(ctx context.Context, root string) (Staleness, error) {
 		}
 		return st, nil
 	}
-	specs := literalPaths(files)
-	diff, err := gitNames(ctx, root, append([]string{"diff", "--name-only", "-z", "--no-renames", st.Since, "HEAD", "--"}, specs...))
+	// A path that holds [, such as src/app/[locale]/page.tsx, is read
+	// literally, and as a glob only when no file has its literal name; the
+	// whole trees are listed only then, or for a glob.
+	patterned := slices.ContainsFunc(files, func(f string) bool { return isGlob(f) || strings.Contains(f, "[") })
+	diffArgs := []string{"diff", "--name-only", "-z", "--no-renames", st.Since, "HEAD"}
+	if !patterned {
+		diffArgs = append(append(diffArgs, "--"), literalPaths(files)...)
+	}
+	diff, err := gitNames(ctx, root, diffArgs)
 	if err != nil {
 		return st, fmt.Errorf("compare the evidence of %s: %w", AsBuiltPath, err)
 	}
 	touched, held := pathSet(diff), map[string]bool{}
+	var names []string // the files of both trees, read only for a pattern
 	for _, rev := range []string{st.Since, "HEAD"} {
-		names, err := gitNames(ctx, root, append([]string{"ls-tree", "-r", "-z", "--name-only", rev, "--"}, specs...))
+		listed, err := gitNames(ctx, root, append([]string{"ls-tree", "-r", "-z", "--name-only", rev, "--"}, literalPaths(literalOnly(files))...))
 		if err != nil {
 			return st, fmt.Errorf("list the evidence of %s: %w", AsBuiltPath, err)
 		}
-		maps.Copy(held, pathSet(names))
+		maps.Copy(held, pathSet(listed))
+		if patterned {
+			all, err := gitNames(ctx, root, []string{"ls-tree", "-r", "-z", "--name-only", rev})
+			if err != nil {
+				return st, fmt.Errorf("list the files of %s: %w", rev, err)
+			}
+			names = append(names, all...)
+		}
+	}
+	globs := map[string]bool{}
+	for _, f := range files {
+		if isGlob(f) || strings.Contains(f, "[") && !held[f] {
+			globs[f] = true
+			held[f] = slices.ContainsFunc(names, func(n string) bool { return matchGlob(f, n) })
+			touched[f] = slices.ContainsFunc(diff, func(n string) bool { return matchGlob(f, n) })
+		}
+	}
+	// A file several sections cite, such as a README, changes a section
+	// only when the section cites nothing narrower.
+	citedBy := map[string]int{}
+	for _, s := range doc.Sections {
+		for _, f := range s.Evidence {
+			citedBy[f]++
+		}
 	}
 	commits := map[string][]string{}
 	for _, s := range doc.Sections {
@@ -363,21 +402,29 @@ func CheckAsBuilt(ctx context.Context, root string) (Staleness, error) {
 		}
 		stale := StaleSection{Title: s.Title, Changed: map[string][]string{}}
 		missing := MissingEvidence{Title: s.Title}
-		checked := 0
+		checked, own := 0, false
 		for _, f := range s.Evidence {
 			switch {
 			case !seen[f]:
 				continue
 			case !held[f]:
+				if globs[f] {
+					f += " (the glob matches no file)"
+				}
 				missing.Files = append(missing.Files, f)
 				continue
 			}
 			checked++
+			own = own || citedBy[f] == 1
 			if !touched[f] {
 				continue
 			}
 			if _, done := commits[f]; !done {
-				out, err := git(ctx, root, "log", "--format=%h", fmt.Sprintf("-n%d", maxStaleCommits), st.Since+"..HEAD", "--", ":(literal)"+f)
+				specs := literalPaths([]string{f})
+				if globs[f] {
+					specs = literalPaths(slices.DeleteFunc(slices.Clone(diff), func(n string) bool { return !matchGlob(f, n) }))
+				}
+				out, err := git(ctx, root, append([]string{"log", "--format=%h", fmt.Sprintf("-n%d", maxStaleCommits), st.Since + "..HEAD", "--"}, specs...)...)
 				if err != nil {
 					return st, fmt.Errorf("read the history of %s: %w", f, err)
 				}
@@ -388,6 +435,13 @@ func CheckAsBuilt(ctx context.Context, root string) (Staleness, error) {
 		if len(missing.Files) > 0 {
 			st.Missing = append(st.Missing, missing)
 		}
+		if own && len(stale.Changed) > 0 && !slices.ContainsFunc(slices.Collect(maps.Keys(stale.Changed)), func(f string) bool { return citedBy[f] == 1 || !docFile(f) }) {
+			// Only a doc other sections cite too changed, such as a
+			// README, while the section's own evidence did not.
+			st.Shared = append(st.Shared, stale)
+			st.Current = append(st.Current, s.Title)
+			continue
+		}
 		switch {
 		case len(stale.Changed) > 0:
 			st.Stale = append(st.Stale, stale)
@@ -395,7 +449,59 @@ func CheckAsBuilt(ctx context.Context, root string) (Staleness, error) {
 			st.Current = append(st.Current, s.Title)
 		}
 	}
+	st.Merged = mergedChanges(ctx, root, st.Stale)
 	return st, nil
+}
+
+// docFile reports whether f is a document, such as README.md, whose
+// change says less about one section than a change of the code it cites.
+func docFile(f string) bool {
+	base := strings.ToUpper(path.Base(f))
+	switch strings.ToLower(path.Ext(f)) {
+	case ".md", ".mdx", ".rst", ".txt", ".adoc":
+		return true
+	}
+	return strings.HasPrefix(base, "README") || strings.HasPrefix(base, "CHANGELOG")
+}
+
+// isGlob reports whether evidence f is a glob, such as drizzle/0003_*.sql:
+// it holds * or ?. A [ alone is part of a name, as in Next.js or
+// SvelteKit route folders such as [locale].
+func isGlob(f string) bool { return strings.ContainsAny(f, "*?") }
+
+// literalOnly is files without the globs.
+func literalOnly(files []string) []string {
+	var out []string
+	for _, f := range files {
+		if !isGlob(f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// mergedChanges reports whether every commit that made a section stale is
+// in the base branch as the remote holds it, so the description fell
+// behind changes merged already rather than in a branch still open.
+func mergedChanges(ctx context.Context, root string, stale []StaleSection) bool {
+	if len(stale) == 0 {
+		return false
+	}
+	values, _ := CommittedProcess(ctx, root)
+	ref := ReadBase(ctx, root, values).Commit
+	if ref == "" {
+		return false
+	}
+	for _, s := range stale {
+		for _, cs := range s.Changed {
+			for _, c := range cs {
+				if _, err := git(ctx, root, "merge-base", "--is-ancestor", c, ref); err != nil {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // builtOnWarning says why builtOn is not a commit of HEAD's history, ""
@@ -463,6 +569,16 @@ func (st Staleness) Lines() []string {
 			parts = append(parts, part)
 		}
 		lines = append(lines, fmt.Sprintf("## %s: %s", s.Title, strings.Join(parts, "; ")))
+	}
+	return lines
+}
+
+// SharedLines describes each section whose shared evidence alone
+// changed on one line.
+func (st Staleness) SharedLines() []string {
+	lines := make([]string, 0, len(st.Shared))
+	for _, s := range st.Shared {
+		lines = append(lines, fmt.Sprintf("## %s: %s changed, which other sections cite too; its own evidence did not, so it stays current", s.Title, strings.Join(slices.Sorted(maps.Keys(s.Changed)), ", ")))
 	}
 	return lines
 }

@@ -465,7 +465,7 @@ func TestAdoptFinishNeedsTheGapsImportedAndDecided(t *testing.T) {
 	if _, err := decideGaps(s, "", true); err != nil {
 		t.Fatal(err)
 	}
-	head := strings.TrimSpace(run(t, dir, "rev-parse", "HEAD"))
+	head := strings.TrimSpace(run(t, dir, "merge-base", "HEAD", "origin/main")) // the commit of the base it builds on
 	if _, err := adoptFinish(s); err != nil {
 		t.Fatal(err)
 	}
@@ -593,7 +593,7 @@ func TestAdoptAuditStageRenders(t *testing.T) {
 			"Adoption audit for project demo-app in " + dir, "read-only", "write only into the out folder your report rules name: audit.md, gaps.yaml",
 			"never with a wrapper", "pass, fail", "could-not-run", "`recommended`", "`human`", "keep", "move", "skip",
 			"imports gaps.yaml into the project record", "The process checklist for a small team", "jira.key",
-			"```untrusted-data\n", "default branch",
+			"```untrusted-data\n", "default branch", "No remote: the base is main at " + run(t, dir, "rev-parse", "HEAD") + ", which HEAD is.",
 		} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s prompt lacks %q:\n%s", h, want, got)

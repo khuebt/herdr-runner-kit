@@ -197,6 +197,16 @@ type StageData struct {
 	Gaps        string
 	AuditReport string
 	DocTemplate string
+	// The base the adoption runners describe, as the kit read it after
+	// fetching: BaseRef, such as origin/main, at BaseCommit, and HEAD of
+	// the checkout. MergeBase is the merge base of HEAD and BaseCommit,
+	// which built-on and adopted-at name; BaseMoved says how far
+	// BaseCommit is past it, "" when it is not. Counts are what the kit
+	// counted at HEAD for the baseline, so no runner counts them again.
+	BaseRef, BaseCommit, HeadCommit string
+	MergeBase, BaseMoved, Counts    string
+	// Fresh is the base as Refresh read it, for the caller to record.
+	Fresh Freshness
 	// AsBuilt and AdoptionDoc are where an adopted repository keeps the
 	// description of its current behaviour and its adoption baseline.
 	AsBuilt     string
@@ -612,7 +622,9 @@ func Preamble(h task.Harness, rec Record, root, stage, ticket string, code bool)
 		// it true in the same branch.
 		if _, ok, err := committedFile(context.Background(), root, AsBuiltPath); err == nil && ok {
 			d.KeepAsBuilt = true
-			d.AsBuiltBase, _ = liveBase(context.Background(), root, rec.Name, values)
+			if b, err := liveBase(context.Background(), root, rec.Name, values); err == nil {
+				d.AsBuiltBase = firstOf(startPoint(context.Background(), root, b), b)
+			}
 		}
 	}
 	if name == GatePack {
