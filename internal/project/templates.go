@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os/exec"
 	"path"
 	"slices"
 	"strings"
 	"text/template"
 	"time"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 
@@ -349,6 +351,176 @@ type preambleData struct {
 	// the project's commit.format that places it; TicketKey is empty when
 	// none is recorded for this runner.
 	TicketKey, CommitFormat string
+	writeRules
+}
+
+// writeRules is the preamble's rule for the docs a runner writes when its
+// stage names no outputs, and for what it never commits.
+type writeRules struct {
+	// Dirs are the folders the runner writes the files its task names in.
+	Dirs []string
+	// Recorded are the paths outside Dirs the process standard records
+	// for its file items.
+	Recorded []string
+	// Never are the folders the runner never commits, besides agent
+	// folders and the original brief.
+	Never []string
+	// KitFiles are the files only the kit writes, at its commit points.
+	KitFiles []string
+	// SkillPlans tells the runner to leave what a skill writes under
+	// plans/ uncommitted, as plans/ is one of Never.
+	SkillPlans bool
+}
+
+// defaultWriteRules is the rule of a project discovered from a brief: the
+// handbook only, never plans/ or docs/.
+func defaultWriteRules() writeRules {
+	return writeRules{Dirs: []string{"handbook/"}, Never: slices.Clone(ignoredFolders), SkillPlans: true}
+}
+
+// kitWrittenFiles are the file items of the files every request touches,
+// which the kit alone writes at its commit points so that branches running
+// side by side never conflict over them.
+var kitWrittenFiles = []string{"files.backlog", "files.changelog"}
+
+// liveWriteRules is the rule of a live project, from the process standard
+// values committed in root. Its runners write the handbook, plans/ and
+// docs/ when the repository tracks them and git does not ignore them, and
+// the paths recorded for file items outside those folders, except those
+// git ignores, those in a folder they never commit and the backlog and
+// changelog, which only the kit writes. A git error leaves the folder or
+// path it concerns out, so the rule never allows more than the repository
+// shows.
+func liveWriteRules(ctx context.Context, root string, values map[string]string) writeRules {
+	w := writeRules{Dirs: []string{"handbook/"}}
+	var recorded []string
+	for _, it := range Checklist {
+		if it.Kind != KindFile {
+			continue
+		}
+		v := strings.TrimSpace(values[it.Key])
+		safe := safeRecordedPath(it, v)
+		if slices.Contains(kitWrittenFiles, it.Key) {
+			if !safe {
+				v = it.Paths[0]
+			}
+			w.KitFiles = append(w.KitFiles, v)
+			continue
+		}
+		if safe && !slices.Contains(recorded, v) {
+			recorded = append(recorded, v)
+		}
+	}
+	tracked := trackedFolders(ctx, root)
+	// A folder's rule counts even while files in it are still tracked, as
+	// after the repository moved its docs out; a tracked file is never
+	// ignored.
+	ignoredDirs := ignoredPaths(ctx, root, true, ignoredFolders)
+	for _, dir := range ignoredFolders {
+		if tracked[dir] && !ignoredDirs[dir] {
+			w.Dirs = append(w.Dirs, dir)
+		} else {
+			w.Never = append(w.Never, dir)
+		}
+	}
+	ignored := ignoredPaths(ctx, root, false, recorded)
+	for _, p := range recorded {
+		// A path in a folder the runner writes is allowed already, one in
+		// a folder it never commits is not, and neither is a file only the
+		// kit writes.
+		inDir := slices.ContainsFunc(append(slices.Clone(w.Dirs), w.Never...), func(dir string) bool { return underDir(p, dir) })
+		if !ignored[p] && !inDir && !slices.Contains(w.KitFiles, p) {
+			w.Recorded = append(w.Recorded, p)
+		}
+	}
+	w.SkillPlans = slices.Contains(w.Never, "plans/")
+	return w
+}
+
+// guardedFolders are folders a recorded path never opens to a runner: git's
+// own, the agent folders and the original briefs of the project and of
+// its requests, which stay on this machine.
+var guardedFolders = []string{".git/", ".claude/", ".codex/", ".agents/", BriefDir + "/", "handbook/product/requests/original/"}
+
+// safeRecordedPath reports whether v, the value of file item it, is a plain
+// path the process standard accepts, fit to be put into the rules: a
+// hand-edited standard never adds free text, a glob or pathspec that
+// widens the runner's scope, or a guarded folder to them. Only printable
+// characters other than spaces pass, so no format character such as a
+// right-to-left override hides what the path says.
+func safeRecordedPath(it ProcessItem, v string) bool {
+	plain := !strings.HasPrefix(v, "!") && !strings.ContainsFunc(v, func(r rune) bool {
+		return !unicode.IsPrint(r) || unicode.IsSpace(r) || strings.ContainsRune("`*?[]{}:", r)
+	})
+	return v != "" && plain && checkProcessValue(it, v) == nil &&
+		!slices.ContainsFunc(guardedFolders, func(dir string) bool { return underDir(v, dir) })
+}
+
+// underDir reports whether p is dir, a folder with a trailing slash, or
+// lies in it.
+func underDir(p, dir string) bool { return strings.HasPrefix(p+"/", dir) }
+
+// trackedFolders returns which of ignoredFolders hold files at HEAD of
+// root; none when it cannot tell. Named with its trailing slash, a folder
+// lists its entries only when it is a tree, so a file, symlink or
+// submodule of that name holds none.
+func trackedFolders(ctx context.Context, root string) map[string]bool {
+	out, err := git(ctx, root, append([]string{"ls-tree", "--name-only", "HEAD", "--"}, ignoredFolders...)...)
+	tracked := map[string]bool{}
+	if err != nil {
+		return tracked
+	}
+	for line := range strings.Lines(out) {
+		if dir, _, ok := strings.Cut(strings.TrimSpace(line), "/"); ok {
+			tracked[dir+"/"] = true
+		}
+	}
+	return tracked
+}
+
+// ignoredPaths returns which of paths git ignores in root, or cannot
+// check, such as a path through a symlink: those count as ignored, so the
+// rule never allows them. When git refuses the batch, each path is checked
+// alone, so one such path never takes the others with it. A tracked file,
+// and a folder holding one, is never ignored unless noIndex asks for the
+// ignore rules alone. Name a folder with its trailing slash: only then does
+// git match a folder rule to a folder that is not on disk.
+func ignoredPaths(ctx context.Context, root string, noIndex bool, paths []string) map[string]bool {
+	ignored, err := checkIgnore(ctx, root, noIndex, paths)
+	if err == nil {
+		return ignored
+	}
+	ignored = map[string]bool{}
+	for _, p := range paths {
+		one, err := checkIgnore(ctx, root, noIndex, []string{p})
+		ignored[p] = err != nil || one[p]
+	}
+	return ignored
+}
+
+// checkIgnore asks git check-ignore which of paths it ignores in root.
+func checkIgnore(ctx context.Context, root string, noIndex bool, paths []string) (map[string]bool, error) {
+	ignored := map[string]bool{}
+	if len(paths) == 0 {
+		return ignored, nil
+	}
+	args := []string{"-C", root, "check-ignore", "--stdin", "-z"}
+	if noIndex {
+		args = append(args, "--no-index")
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+		return nil, fmt.Errorf("git check-ignore: %w", err)
+	}
+	for p := range strings.SplitSeq(string(out), "\x00") {
+		if p != "" {
+			ignored[p] = true
+		}
+	}
+	return ignored, nil
 }
 
 // Preamble returns the fixed rules every runner of rec's project gets in
@@ -370,6 +542,12 @@ func Preamble(h task.Harness, rec Record, root, stage, ticket string, code bool)
 	d := preambleData{
 		StageData: NewStageData(rec, root, Tools{}, "", time.Now()),
 		Stage:     stage, Code: code, BriefDir: BriefDir, Charter: CharterPath, Banned: bannedSkills,
+		writeRules: defaultWriteRules(),
+	}
+	if rec.Live() {
+		// A standard that cannot be read records no path.
+		values, _ := CommittedProcess(context.Background(), root)
+		d.writeRules = liveWriteRules(context.Background(), root, values)
 	}
 	name := stage
 	if m, tmpl, ok := milestoneStage(stage); ok {

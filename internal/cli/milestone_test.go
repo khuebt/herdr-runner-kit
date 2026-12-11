@@ -828,4 +828,26 @@ func TestSpawnProjectTaskPrintsItsWriteRule(t *testing.T) {
 			t.Errorf("kind %s: notes %q, want %q", kind, errOut.String(), want)
 		}
 	}
+	// On a live project a research or report runner writes the docs the
+	// repository keeps, not the handbook only.
+	if _, err := project.Update(r.Store, "demo-app", func(rec *project.Record) error {
+		rec.Mode = project.ModeLive
+		rec.Adoption = &project.Adoption{Commit: strings.Repeat("a", 40), At: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for kind, want := range map[string]string{
+		"fix":    "may change code (kind fix)",
+		"report": "may write only the docs its task names (kind report): files under handbook/, under docs/ or plans/ when this live repository tracks them and git does not ignore them, and the paths its process standard records",
+	} {
+		var out, errOut bytes.Buffer
+		o := runner.SpawnOptions{Kind: kind, Project: "demo-app", Prompt: "do " + kind, Warn: func(string) {}}
+		if err := spawnTask(t.Context(), r, o, nil, &out, &errOut); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("live kind %s: notes %q, want %q", kind, errOut.String(), want)
+		}
+	}
 }

@@ -1,6 +1,9 @@
 package project
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -639,5 +642,204 @@ func TestPreambleWriteRuleOfATaskWithoutAStage(t *testing.T) {
 	}
 	if strings.Contains(got, "the code, tests and tooling") {
 		t.Errorf("close preamble:\n%s", got)
+	}
+}
+
+// writeRuleRepo returns a repository whose HEAD commits the process
+// standard values, the files tracked and then the ignore rules, so a
+// folder can be both tracked and ignored.
+func writeRuleRepo(t *testing.T, values map[string]string, tracked []string, ignore string) string {
+	t.Helper()
+	dir := newRepo(t)
+	data, err := RenderProcess(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, ProcessPath, string(data))
+	for _, p := range tracked {
+		writeFile(t, dir, p, "# "+p+"\n")
+	}
+	run(t, dir, "add", "-A")
+	run(t, dir, "commit", "-q", "-m", "docs: layout")
+	if ignore != "" {
+		writeFile(t, dir, ".gitignore", ignore)
+		run(t, dir, "add", ".gitignore")
+		run(t, dir, "commit", "-q", "-m", "chore: ignore")
+	}
+	return dir
+}
+
+// The write rule of a live project follows its repository: plans/ and docs/
+// are written when it tracks them and git does not ignore them, the paths
+// its process standard records are written unless git ignores them, and the
+// backlog and changelog are left to the kit. A project discovered from a
+// brief keeps the handbook-only rule whatever its repository holds.
+func TestPreambleWriteRuleOfALiveProject(t *testing.T) {
+	const (
+		brief        = "agent folders or " + BriefDir + "/."
+		kit          = " Never edit CHANGELOG.md or handbook/product/backlog.md: only the kit writes them, at its commit points; when your change needs a changelog line, put it in your report."
+		plans        = " A skill may write under plans/; copy what you keep into the paths above and leave plans/ uncommitted."
+		handbookOnly = "files under handbook/ that your task names"
+	)
+	recorded := map[string]string{
+		"files.agents":       "AGENTS.md",
+		"files.architecture": "docs/architecture.md",
+		"files.onboarding":   "CONTRIBUTING.md",
+		"files.adr":          "handbook/adr",
+		"files.runbooks":     "ops/run books",
+		"files.release":      "RELEASING.md",
+	}
+	for _, c := range []struct {
+		name    string
+		rec     Record
+		values  map[string]string
+		tracked []string
+		ignore  string
+		code    bool
+		want    string
+	}{
+		{
+			name: "not live", rec: NewRecord("demo-app"), values: recorded,
+			tracked: []string{"docs/architecture.md", "plans/README.md", "AGENTS.md"},
+			want:    "Write and commit only these paths: " + handbookOnly + ". Never commit plans/, docs/, " + brief + plans,
+		},
+		{
+			name: "not live, code", rec: NewRecord("demo-app"), values: recorded, code: true,
+			tracked: []string{"docs/architecture.md", "plans/README.md"},
+			want:    "Write and commit only the code, tests and tooling your task needs, and these docs: " + handbookOnly + ". Never commit plans/, docs/, " + brief + plans,
+		},
+		{
+			name: "live, plans and docs ignored", rec: liveRecord(), values: recorded,
+			ignore: "plans/\ndocs/\nRELEASING.md\n",
+			want: "Write and commit only these paths: " + handbookOnly + ", and these paths the process standard records: AGENTS.md, CONTRIBUTING.md. " +
+				"Never commit plans/, docs/, " + brief + kit + plans,
+		},
+		{
+			name: "live, plans and docs tracked", rec: liveRecord(), values: recorded,
+			tracked: []string{"docs/architecture.md", "plans/README.md"},
+			want: "Write and commit only these paths: files under handbook/, plans/, docs/ that your task names, and these paths the process standard records: AGENTS.md, CONTRIBUTING.md, RELEASING.md. " +
+				"Never commit " + brief + kit,
+		},
+		{
+			name: "live code task, docs tracked", rec: liveRecord(), values: recorded, code: true,
+			tracked: []string{"docs/architecture.md"},
+			want: "Write and commit only the code, tests and tooling your task needs, and these docs: files under handbook/, docs/ that your task names, and these paths the process standard records: AGENTS.md, CONTRIBUTING.md, RELEASING.md. " +
+				"Never commit plans/, " + brief + kit + plans,
+		},
+		{
+			// docs/ was untracked by an ignore rule while its files are
+			// still in the index: the rule wins, and so does it over a
+			// recorded path inside it.
+			name: "live, docs tracked and ignored", rec: liveRecord(), values: recorded,
+			tracked: []string{"docs/architecture.md"}, ignore: "docs/\n",
+			want: "Write and commit only these paths: " + handbookOnly + ", and these paths the process standard records: AGENTS.md, CONTRIBUTING.md, RELEASING.md. " +
+				"Never commit plans/, docs/, " + brief + kit + plans,
+		},
+		{
+			name: "live, recorded changelog and no other path", rec: liveRecord(), values: map[string]string{"files.changelog": "docs/CHANGELOG.md"},
+			tracked: []string{"docs/CHANGELOG.md"},
+			want: "Write and commit only these paths: files under handbook/, docs/ that your task names. Never commit plans/, " + brief +
+				" Never edit docs/CHANGELOG.md or handbook/product/backlog.md: only the kit writes them, at its commit points; when your change needs a changelog line, put it in your report." + plans,
+		},
+	} {
+		dir := writeRuleRepo(t, c.values, c.tracked, c.ignore)
+		for _, h := range harnesses {
+			got, err := Preamble(h, c.rec, dir, "", "", c.code)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(got, "- "+c.want+"\n") {
+				t.Errorf("%s, %s: preamble lacks\n%s\n%s", c.name, h, c.want, got)
+			}
+			if len(got) > maxPromptSize {
+				t.Errorf("%s, %s: preamble is %d bytes", c.name, h, len(got))
+			}
+		}
+	}
+	// A folder that is not a repository records nothing and tracks
+	// nothing, so the live rule keeps plans/ and docs/ out.
+	got, err := Preamble(task.Claude, liveRecord(), t.TempDir(), "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "- Write and commit only these paths: " + handbookOnly + ". Never commit plans/, docs/, " + brief + kit + plans + "\n"; !strings.Contains(got, want) {
+		t.Errorf("live preamble outside a repository lacks\n%s\n%s", want, got)
+	}
+}
+
+// A recorded path reaches the rules only as a plain path: never a glob or
+// pathspec that widens the runner's scope, a guarded folder, or text that
+// hides what it says.
+func TestSafeRecordedPath(t *testing.T) {
+	agents := mustItem(t, "files.agents")
+	for v, want := range map[string]bool{
+		"AGENTS.md":                        true,
+		"docs/adr":                         true,
+		".github/pull_request_template.md": true,
+		".gitlab/CODEOWNERS":               true,
+		"":                                 false,
+		"*":                                false,
+		"src/**":                           false,
+		"a?b":                              false,
+		"[abc]":                            false,
+		"a]b":                              false,
+		"{a,b}.md":                         false,
+		"a}b":                              false,
+		":(top)A.md":                       false,
+		":/A.md":                           false,
+		"docs:x.md":                        false,
+		"!A.md":                            false,
+		".git/hooks/pre-commit":            false,
+		".git":                             false,
+		".claude/settings.json":            false,
+		".codex/x":                         false,
+		".agents/x":                        false,
+		BriefDir + "/brief.md":             false,
+		"handbook/product/requests/original/GCD-25/brief.md": false,
+		"A\u202eB.md": false,
+		"A\u200bB.md": false,
+		"a b":         false,
+		"a\tb":        false,
+		"a`b":         false,
+		"/etc/passwd": false,
+		"../x":        false,
+	} {
+		if got := safeRecordedPath(agents, v); got != want {
+			t.Errorf("safeRecordedPath(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
+
+// What the repository holds decides the live rule path by path: a path git
+// cannot check, such as one through a symlink, is left out alone, a file
+// named like a folder is no folder, and a recorded path the kit alone
+// writes is never allowed.
+func TestLiveWriteRulesPerPath(t *testing.T) {
+	ctx := context.Background()
+	dir := writeRuleRepo(t, nil, []string{"plans/README.md", "WORKFLOW.md", "docs"}, "")
+	// docs is a tracked file, not a folder.
+	if w := liveWriteRules(ctx, dir, nil); !slices.Equal(w.Dirs, []string{"handbook/", "plans/"}) || !slices.Equal(w.Never, []string{"docs/"}) {
+		t.Errorf("tracked file docs: dirs %v, never %v", w.Dirs, w.Never)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]string{"files.agents": "link/AGENTS.md", "files.workflow": "WORKFLOW.md", "files.onboarding": "CHANGELOG.md"}
+	w := liveWriteRules(ctx, dir, values)
+	if !slices.Equal(w.Recorded, []string{"WORKFLOW.md"}) {
+		t.Errorf("recorded = %v, want only WORKFLOW.md", w.Recorded)
+	}
+	if !slices.Equal(w.KitFiles, []string{"CHANGELOG.md", BacklogPath}) {
+		t.Errorf("kit files = %v", w.KitFiles)
+	}
+	// A tracked symlink named docs fails git's check for that folder only.
+	linked := writeRuleRepo(t, nil, []string{"plans/README.md"}, "")
+	if err := os.Symlink(t.TempDir(), filepath.Join(linked, "docs")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, linked, "add", "docs")
+	run(t, linked, "commit", "-q", "-m", "docs link")
+	if w := liveWriteRules(ctx, linked, nil); !slices.Equal(w.Dirs, []string{"handbook/", "plans/"}) || !slices.Equal(w.Never, []string{"docs/"}) {
+		t.Errorf("symlinked docs: dirs %v, never %v", w.Dirs, w.Never)
 	}
 }
