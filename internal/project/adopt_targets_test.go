@@ -127,7 +127,7 @@ func TestGapWarnings(t *testing.T) {
 	for i := range gaps {
 		gaps[i].Recommended, gaps[i].Proposed = GapKeep, ""
 	}
-	if got := strings.Join(GapWarnings(gaps), "\n"); !strings.Contains(got, "the audit recommends keep for all 6 gaps") {
+	if got := strings.Join(GapWarnings(gaps), "\n"); !strings.Contains(got, "the audit recommends keep for all 7 gaps") {
 		t.Errorf("all keep:\n%s", got)
 	}
 }

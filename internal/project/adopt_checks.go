@@ -151,8 +151,7 @@ func compareChecks(ctx context.Context, w io.Writer, root, base string, checks [
 			continue
 		}
 		fmt.Fprintf(w, "check %d/%d at HEAD: %s\n", i+1, len(checks), c.Command)
-		var code int
-		r.Head, code, r.Output = runCheck(ctx, root, c.Command)
+		r.Head, _, r.Output = runCheck(ctx, root, c.Command)
 		if r.Head || base == "" {
 			runs = append(runs, r)
 			continue
@@ -169,6 +168,7 @@ func compareChecks(ctx context.Context, w io.Writer, root, base string, checks [
 		}
 		fmt.Fprintf(w, "check %d/%d at the base %s: %s\n", i+1, len(checks), shortSHA(base), c.Command)
 		var out string
+		var code int
 		r.Base, code, out = runCheck(ctx, tree, c.Command)
 		r.BaseRan = true
 		switch {
