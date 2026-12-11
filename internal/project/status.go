@@ -581,6 +581,8 @@ func (r Report) liveNext() string {
 		g := r.Initiatives[i]
 		return fmt.Sprintf("the delta pack of initiative %s is committed at %s/%s: ask the user to read it, then record their decision: hrk project initiative approve|changes|reject %s --by <name> --project %s",
 			g.Initiative.Slug, InitiativePackDir(g.Initiative.Slug, g.Gate.Committed), DeltaPackFile, g.Initiative.Slug, r.Name)
+	case r.initiativeNext() != "":
+		return r.initiativeNext()
 	case r.Ready != nil && r.Ready.Class == ClassScope:
 		epic := r.Ready.Initiative
 		if in, err := findInitiative(r.Record, r.Ready.Initiative); err == nil {
@@ -594,6 +596,12 @@ func (r Report) liveNext() string {
 	case r.Ready != nil:
 		return fmt.Sprintf("request %s is ready (%s, %s): start its work on its own branch: hrk project request start %s --project %s",
 			r.Ready.Key, orDash(r.Ready.Class), orDash(r.Ready.Route), r.Ready.Key, r.Name)
+	case r.Stalled != nil && IsPhaseRequest(*r.Record, *r.Stalled) && r.StalledTask.Status != task.Done:
+		return fmt.Sprintf("the runner %s of request %s, a phase of initiative %s, ended %s (hrk show %s), which blocks the phases after it: run the initiative again: hrk project initiative run %s --project %s",
+			r.StalledTask.ID, r.Stalled.Key, r.Stalled.Initiative, r.StalledTask.Status, r.StalledTask.ID, r.Stalled.Initiative, r.Name)
+	case r.InReview != nil && IsPhaseRequest(*r.Record, *r.InReview):
+		return fmt.Sprintf("request %s, a phase of initiative %s, is in review on branch %s: merge it through your pull request; cleanup then marks it merged (hrk cleanup), or record it: hrk project request set %s merged --project %s. Once every phase is merged: hrk project initiative close %s --project %s",
+			r.InReview.Key, r.InReview.Initiative, orDash(r.InReview.Branch), r.InReview.Key, r.Name, r.InReview.Initiative, r.Name)
 	case r.Stalled != nil && r.StalledTask.Status == task.Done:
 		return fmt.Sprintf("request %s is in-progress with a done work runner %s: its move to in-review failed. Merge branch %s through your pull request, then record it: hrk project request set %s merged --project %s; or start it again on a new branch: hrk project request start %s --project %s --branch <branch>, or record hrk project request set %s backlog|rejected --project %s",
 			r.Stalled.Key, r.StalledTask.ID, orDash(r.Stalled.Branch), r.Stalled.Key, r.Name, r.Stalled.Key, r.Name, r.Stalled.Key, r.Name)
@@ -605,6 +613,35 @@ func (r Report) liveNext() string {
 			r.InReview.Key, orDash(r.InReview.Branch), r.InReview.Key, r.Name, r.InReview.Key, r.Name, r.InReview.Key, r.Name)
 	}
 	return fmt.Sprintf("no request waits; take the next one by its ticket key: %s", requestHint(r.Name))
+}
+
+// initiativeNext is the next step of the first initiative whose gate
+// passed and that is not closed: run its phases when none has a request
+// yet, close it once every phase request is merged; "" otherwise.
+func (r Report) initiativeNext() string {
+	for _, g := range r.Initiatives {
+		if g.Status() != GateApproved || !g.Passed() {
+			continue
+		}
+		slug := g.Initiative.Slug
+		phases, merged := 0, 0
+		for _, q := range r.Record.Requests {
+			if q.Initiative != slug || !IsPhaseRequest(*r.Record, q) {
+				continue
+			}
+			phases++
+			if q.Status == RequestMerged || q.Status == RequestReleased {
+				merged++
+			}
+		}
+		switch {
+		case phases == 0:
+			return fmt.Sprintf("the pack of initiative %s is approved: run its phases: hrk project initiative run %s --project %s", slug, slug, r.Name)
+		case merged == phases:
+			return fmt.Sprintf("every phase request of initiative %s is merged: close it: hrk project initiative close %s --project %s", slug, slug, r.Name)
+		}
+	}
+	return ""
 }
 
 // milestoneNext is the next step once the pack is approved or waived, or

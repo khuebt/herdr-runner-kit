@@ -54,6 +54,28 @@ func liveProject(s Snapshot) Snapshot {
 	return s
 }
 
+// phaseOf makes a task the runner of the phase of ticket key in project p.
+func phaseOf(key string) func(*task.Task) {
+	return func(t *task.Task) {
+		t.Project, t.Ticket, t.Node = "p", key, &task.Node{ID: "P1", Type: project.NodePhase, Title: key}
+	}
+}
+
+// initiativeProject gives s the record of live project p with initiative
+// ai-agent from GCD-19, closed at closed when that is set, and its phase
+// request GCD-41 at status.
+func initiativeProject(s Snapshot, closed time.Time, status string) Snapshot {
+	s = liveProject(s)
+	rec := s.Projects["p"]
+	rec.Initiatives = []project.Initiative{{Slug: "ai-agent", Epic: "GCD-19", Gate: project.Gate{Status: project.GateApproved, Version: "v1"}, Closed: closed}}
+	rec.Requests = []project.Request{
+		{Key: "GCD-19", Status: project.RequestMerged, Route: "initiative:ai-agent"},
+		{Key: "GCD-41", Status: status, Initiative: "ai-agent", Route: "initiative:ai-agent"},
+	}
+	s.Projects["p"] = rec
+	return s
+}
+
 func milestone(id, status string, features ...string) project.Milestone {
 	m := project.Milestone{ID: id, Title: "milestone " + id, Status: status}
 	for _, f := range features {
@@ -303,6 +325,24 @@ func TestCheckInvariants(t *testing.T) {
 		{"ended discovery runner of a live project", liveProject(invSnap(invTask("t1", task.Done, stage("p", "intake")))), nil},
 		{"other runner of a live project", liveProject(invSnap(invTask("t1", task.Running, stage("p", "fix")))), nil},
 		{"discovery runner of a project not live", withRecord(invSnap(invTask("t1", task.Running, stage("p", "spec")))), nil},
+
+		// initiative-phase-runs-once
+		{"two live runners of one phase", initiativeProject(invSnap(
+			invTask("t1", task.Running, phaseOf("GCD-41")), invTask("t2", task.Queued, after("t1"), phaseOf("GCD-41")),
+		), time.Time{}, project.RequestInProgress), []string{"initiative-phase-runs-once"}},
+		{"phase run again after a failure", initiativeProject(invSnap(
+			invTask("t1", task.Failed, phaseOf("GCD-41")), invTask("t2", task.Running, phaseOf("GCD-41")),
+			invTask("t3", task.Running, phaseOf("GCD-42")), invTask("t4", task.Queued, after("t2"), phaseOf("GCD-41"), func(t *task.Task) { t.Review = &task.Review{Of: "t2"} }),
+		), time.Time{}, project.RequestInProgress), nil},
+		{
+			"live phase runner of a closed initiative", initiativeProject(invSnap(invTask("t1", task.Running, phaseOf("GCD-41"))), invT0, project.RequestMerged),
+			[]string{"initiative-phase-runs-once"},
+		},
+		{
+			"open phase request of a closed initiative", initiativeProject(invSnap(invTask("t1", task.Done, phaseOf("GCD-41"))), invT0, project.RequestInReview),
+			[]string{"initiative-phase-runs-once"},
+		},
+		{"closed initiative with its phases merged", initiativeProject(invSnap(invTask("t1", task.Done, phaseOf("GCD-41"))), invT0, project.RequestReleased), nil},
 
 		// cleanup-spares-live-work
 		{"live task in a removed shared checkout", invSnap(

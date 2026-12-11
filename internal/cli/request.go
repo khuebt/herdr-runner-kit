@@ -261,13 +261,7 @@ func startRequestWork(ctx context.Context, out io.Writer, r *runner.Runner, o st
 	fmt.Fprintln(out, spawnLine(t))
 	reviewID := ""
 	if st.Review {
-		rt, rerr := r.SpawnReview(ctx, runner.ReviewSpawn{Writer: t, Warn: o.Warn})
-		if rerr != nil {
-			o.Warn(fmt.Sprintf("warning: %s started, but its review could not be queued: %v; queue one with hrk spawn --kind code --review after it", t.ID, rerr))
-		} else {
-			reviewID = rt.ID
-			fmt.Fprintln(out, spawnLine(rt))
-		}
+		reviewID = queueReview(ctx, out, r, o.Warn, t)
 	}
 	if err := project.SetRequestWork(r.Store, p.Name, st, t.ID, reviewID); err != nil {
 		return fmt.Errorf("%s started for %s, but the record does not name it: %w", t.ID, st.Request.Key, err)
@@ -287,6 +281,18 @@ func startRequestWork(ctx context.Context, out io.Writer, r *runner.Runner, o st
 	}
 	parallelNote(r.Store, p.Name, o.Warn)
 	return nil
+}
+
+// queueReview queues the independent review runner after writer t and
+// returns its id, or warns and returns "" when it could not be queued.
+func queueReview(ctx context.Context, out io.Writer, r *runner.Runner, warn func(string), t *task.Task) string {
+	rt, err := r.SpawnReview(ctx, runner.ReviewSpawn{Writer: t, Warn: warn})
+	if err != nil {
+		warn(fmt.Sprintf("warning: %s started, but its review could not be queued: %v; queue one with hrk spawn --kind code --review after it", t.ID, err))
+		return ""
+	}
+	fmt.Fprintln(out, spawnLine(rt))
+	return rt.ID
 }
 
 // spawnRequestWork spawns the runner of the work st started, in a

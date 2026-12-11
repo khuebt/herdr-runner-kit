@@ -255,6 +255,10 @@ func CheckRequestKey(values map[string]string, key string) error {
 	return nil
 }
 
+// CheckBy refuses a --by value that looks like it holds a secret or
+// personal contact details, as the decisions it goes into are committed.
+func CheckBy(by string) error { return checkCommittable(map[string]string{"--by": oneLine(by)}) }
+
 // checkCommittable refuses a request field that looks like it holds a
 // secret or personal contact details: the record reaches the repository.
 // The error names the field, never the value.
