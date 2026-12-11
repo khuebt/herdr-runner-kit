@@ -159,3 +159,89 @@ func TestProjectRequestRefusedOnAProjectThatIsNotLive(t *testing.T) {
 		t.Errorf("a refused request wrote under %s: %v", project.RequestsDir, err)
 	}
 }
+
+func TestProjectInitiative(t *testing.T) {
+	r, dir := liveRunner(t)
+	var out bytes.Buffer
+	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}
+	req := project.RequestOptions{Key: "GCD-19", BriefText: "An AI agent answers customers.", Title: "AI agent"}
+	if err := takeRequest(t.Context(), &out, r, o, req); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := r.Store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	drafter := tasks[len(tasks)-1].ID
+	if _, err := r.Store.Update(drafter, func(x *task.Task) error {
+		x.Status, x.Decisions = task.Done, []string{"class -> large", "route -> initiative:ai-agent"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI("project", "request", "set", "GCD-19", "ready", "--project", "demo-app", "--by", "Lan"); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Reset()
+	if err := packInitiative(t.Context(), &out, r, o, project.InitiativePackOptions{Key: "GCD-19"}); err != nil {
+		t.Fatal(err)
+	}
+	folder := project.InitiativePackDir("ai-agent", 1)
+	if !strings.Contains(out.String(), "initiative ai-agent recorded for request GCD-19 of demo-app") ||
+		!strings.Contains(out.String(), "it writes "+folder+"/ and commits it on the current branch") {
+		t.Errorf("output:\n%s", out.String())
+	}
+	if tasks, err = r.Store.List(); err != nil {
+		t.Fatal(err)
+	}
+	tk := tasks[len(tasks)-1]
+	if tk.Stage != project.DeltaPackStage || tk.Ticket != "GCD-19" || tk.Kind != "report" || tk.UseWorktree || tk.Cwd != dir ||
+		tk.Title != "demo-app GCD-19: delta pack ai-agent v1" || !tk.Keep {
+		t.Errorf("delta-pack task = %+v", tk)
+	}
+	if !strings.Contains(tk.Prompt, "Delta pack v1 of initiative ai-agent for live project demo-app") || !strings.Contains(tk.Prompt, "Write "+folder+"/pack.md") {
+		t.Errorf("delta-pack prompt:\n%s", tk.Prompt)
+	}
+	rec, err := project.Load(r.Store, "demo-app")
+	if err != nil || len(rec.Initiatives) != 1 || rec.Initiatives[0].LastTask() != tk.ID {
+		t.Fatalf("record: %+v %v", rec.Initiatives, err)
+	}
+	// project run never starts the delta-pack stage itself.
+	if _, err := runStage(t.Context(), r, stageRun{Project: "demo-app", Stage: project.DeltaPackStage, Cwd: t.TempDir()}); err == nil ||
+		!strings.Contains(err.Error(), "hrk project initiative pack <KEY>") {
+		t.Errorf("project run delta-pack: %v", err)
+	}
+
+	// The runner commits the pack and reports; the user decides.
+	pack := "---\ninitiative: ai-agent\nepic: GCD-19\nversion: 1\nbuilt-on: abc123\n---\n## Summary\nAI agent.\n\n## Phases\n```yaml\n" +
+		"phases:\n  - id: P1\n    ticket: GCD-41\n    title: Shadow pipeline\n    dependsOn: []\n    branch: GCD-41-ai-shadow\n```\n"
+	commitFiles(t, dir, map[string]string{folder + "/pack.md": pack})
+	if _, err := r.Store.Update(tk.ID, func(x *task.Task) error { x.Status = task.Done; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	got, err := runCLI("project", "status", "demo-app")
+	if err != nil || !strings.Contains(got, "initiatives: ai-agent GCD-19 open pack v1\n") ||
+		!strings.Contains(got, "next: the delta pack of initiative ai-agent is committed at "+folder+"/pack.md") {
+		t.Fatalf("status: %q %v", got, err)
+	}
+	if _, err := runCLI("project", "initiative", "approve", "ai-agent", "--project", "demo-app"); err == nil || !strings.Contains(err.Error(), "--by") {
+		t.Errorf("approve without --by: %v", err)
+	}
+	if _, err := runCLI("project", "initiative", "changes", "ai-agent", "--project", "demo-app", "--by", "Sun"); err == nil || !strings.Contains(err.Error(), "--stdin") {
+		t.Errorf("changes without feedback: %v", err)
+	}
+	got, err = runCLI("project", "initiative", "approve", "ai-agent", "--project", "demo-app", "--by", "Sun")
+	if err != nil || !strings.Contains(got, "initiative ai-agent pack v1 approved by Sun; records committed in") || !strings.Contains(got, "phases: 1 in "+folder+"/pack.md") {
+		t.Fatalf("approve: %q %v", got, err)
+	}
+	got, err = runCLI("project", "initiative", "list", "--project", "demo-app")
+	if err != nil || !strings.Contains(got, "SLUG") || strings.Join(strings.Fields(strings.Split(got, "\n")[1]), " ") != "ai-agent GCD-19 approved v1 approved v1 "+tk.ID+" AI agent" {
+		t.Fatalf("list: %q %v", got, err)
+	}
+	got, err = runCLI("project", "initiative", "status", "ai-agent", "--project", "demo-app")
+	if err != nil || !strings.Contains(got, "gate: approved; pack v1 committed; outcome: approved v1 by Sun") ||
+		!strings.Contains(got, "- P1 GCD-41 Shadow pipeline (branch GCD-41-ai-shadow)") || !strings.Contains(got, "initiative run, which arrives in a later release") {
+		t.Fatalf("status: %q %v", got, err)
+	}
+}

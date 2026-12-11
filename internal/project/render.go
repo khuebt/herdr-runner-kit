@@ -91,6 +91,13 @@ func renderSnapshot(rec Record) ([]byte, error) {
 	if rec.Live() {
 		// A live project has no gates or milestones to speak of.
 		fmt.Fprintf(&b, "- Mode: live, adopted at %s on %s\n", shortSHA(rec.Adoption.Commit), day(rec.Adoption.At))
+		for _, in := range rec.Initiatives {
+			fmt.Fprintf(&b, "- Initiative %s (%s): %s", in.Slug, in.Epic, gateLine(in.Gate))
+			if in.Reapproval.Needed {
+				fmt.Fprintf(&b, "; re-approval needed: %s", orDash(oneLine(in.Reapproval.Reason)))
+			}
+			b.WriteString("\n")
+		}
 	} else {
 		fmt.Fprintf(&b, "- Spec gate: %s\n- Pack gate: %s\n", gateLine(rec.Gates.Spec), gateLine(rec.Gates.Pack))
 		if rec.Reapproval.Needed {

@@ -48,8 +48,9 @@ var RequestStatuses = []string{
 // RequestMoves are the statuses project request set moves a request to.
 var RequestMoves = []string{RequestReady, RequestBacklog, RequestRejected}
 
-// RequestClasses are the sizes of a request.
-var RequestClasses = []string{"small", "medium", "large"}
+// RequestClasses are the sizes of a request, then ClassScope, a change to
+// the approved scope of an initiative.
+var RequestClasses = []string{"small", "medium", "large", ClassScope}
 
 // Routes a request's work takes: a fix runner, a code runner with an
 // independent review, or an initiative, written as initiative:<slug>.
@@ -326,6 +327,10 @@ func OpenRequest(ctx context.Context, s *state.Store, p state.Project, o Request
 	if err := checkNewRequest(rec, o); err != nil {
 		return RequestOpened{}, err
 	}
+	q := Request{Key: o.Key, Class: o.Class, Initiative: o.Initiative}
+	if err := reopenInitiative(&rec, q); err != nil {
+		return RequestOpened{}, err
+	}
 	brief, name, err := requestBrief(o)
 	if err != nil {
 		return RequestOpened{}, err
@@ -343,12 +348,15 @@ func OpenRequest(ctx context.Context, s *state.Store, p state.Project, o Request
 	if o.Now.IsZero() {
 		o.Now = time.Now()
 	}
-	q := Request{
+	q = Request{
 		Key: o.Key, Title: clip(o.Title, maxNote), Class: o.Class, Initiative: o.Initiative,
 		Status: RequestIntake, Source: clip(o.Source, maxNote), Opened: stamp(o.Now),
 	}
 	if _, err := Update(s, p.Name, func(rec *Record) error {
 		if err := checkNewRequest(*rec, o); err != nil {
+			return err
+		}
+		if err := reopenInitiative(rec, q); err != nil {
 			return err
 		}
 		if o.From != "" {
@@ -795,6 +803,7 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 		if q.Status == o.Status {
 			return fmt.Errorf("%s is already %s", q.Key, q.Status)
 		}
+		wasScope := q.Class == ClassScope
 		if o.Status == RequestReady {
 			q.Class = firstOf(o.Class, report.Class, q.Class)
 			q.Route = firstOf(o.Route, report.Route, q.Route)
@@ -810,6 +819,12 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 		if o.Status == RequestReady {
 			if err := checkReady(*q); err != nil {
 				return err
+			}
+			// A request taken in as a scope change reopened the gate then.
+			if !wasScope {
+				if err := reopenInitiative(rec, *q); err != nil {
+					return err
+				}
 			}
 		}
 		from := q.Status
@@ -841,6 +856,9 @@ func checkReady(q Request) error {
 			q.Key, strings.Join(RequestClasses, "|"), RouteFix, RouteCodeReview, routeInitiative)
 	case q.Class == "large" && !strings.HasPrefix(q.Route, routeInitiative):
 		return fmt.Errorf("%s is large, so its route is an initiative: --route %s<slug>", q.Key, routeInitiative)
+	case q.Class == ClassScope && (q.Initiative == "" || q.Route != routeInitiative+q.Initiative):
+		return fmt.Errorf("%s changes the scope of an initiative, so it names the initiative (--initiative at intake) and takes its route: --route %s%s",
+			q.Key, routeInitiative, firstOf(q.Initiative, "<slug>"))
 	}
 	return nil
 }

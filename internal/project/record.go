@@ -27,8 +27,8 @@ import (
 // version 4 the handbook layout the project adopted, version 5 the live
 // mode and the adoption of an already-live repository, version 6 the gaps
 // the adoption audit found and the user's decision on each, version 7 the
-// requests of a live project.
-const ManifestVersion = 7
+// requests of a live project, version 8 its initiatives and their gates.
+const ManifestVersion = 8
 
 // Record defaults.
 const (
@@ -82,6 +82,9 @@ type Record struct {
 	Graduated       *Graduated    `json:"graduated,omitempty" yaml:"graduated,omitempty"`
 	// Requests is the request ledger of a live project, by ticket key.
 	Requests []Request `json:"requests,omitempty" yaml:"requests,omitempty"`
+	// Initiatives are the large pieces of work of a live project, each
+	// approved through its own delta pack, by slug.
+	Initiatives []Initiative `json:"initiatives,omitempty" yaml:"initiatives,omitempty"`
 	// Pending counts the changes made since the snapshot was last
 	// committed. It lives only in kit state.
 	Pending int `json:"pending,omitempty" yaml:"-"`
@@ -287,6 +290,9 @@ func (r *Record) Validate() error {
 		return err
 	}
 	if err := checkRequests(r.Requests); err != nil {
+		return err
+	}
+	if err := checkInitiatives(r.Initiatives); err != nil {
 		return err
 	}
 	for name, g := range map[string]Gate{GateSpec: r.Gates.Spec, GatePack: r.Gates.Pack} {
