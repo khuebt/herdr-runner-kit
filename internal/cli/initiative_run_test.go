@@ -21,9 +21,16 @@ const phasesPack = "---\ninitiative: ai-agent\nepic: GCD-19\nversion: 1\nbuilt-o
 
 // approvedPhases is liveRunner with request GCD-19 ready on route
 // initiative:ai-agent and pack v1 of its initiative committed and approved.
-func approvedPhases(t *testing.T) (*runner.Runner, string) {
+func approvedPhases(t *testing.T, folders ...string) (*runner.Runner, string) {
 	t.Helper()
 	r, dir := liveRunner(t)
+	packFile := project.InitiativePackDir("ai-agent", 1) + "/pack.md"
+	if len(folders) > 0 && folders[0] != "" {
+		if _, err := runCLI("project", "process", "set", "--project", "demo-app", "files.initiatives="+folders[0]); err != nil {
+			t.Fatal(err)
+		}
+		packFile = folders[0] + "/ai-agent-pack-v1.md"
+	}
 	r.StartAfter = func(string) error { return nil }
 	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}
 	draftedRequest(t, r, "GCD-19", nil, "class -> large", "route -> initiative:ai-agent")
@@ -33,7 +40,7 @@ func approvedPhases(t *testing.T) (*runner.Runner, string) {
 	if err := packInitiative(t.Context(), &bytes.Buffer{}, r, o, project.InitiativePackOptions{Key: "GCD-19"}); err != nil {
 		t.Fatal(err)
 	}
-	commitFiles(t, dir, map[string]string{project.InitiativePackDir("ai-agent", 1) + "/pack.md": phasesPack})
+	commitFiles(t, dir, map[string]string{packFile: phasesPack})
 	tasks, err := r.Store.List()
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +72,18 @@ func phaseTasks(t *testing.T, r *runner.Runner) (map[string]*task.Task, []*task.
 }
 
 func TestProjectInitiativeRun(t *testing.T) {
-	r, dir := approvedPhases(t)
+	for _, folder := range []string{"", "handbook/initiatives", "docs/initiatives", "handbook/đề-xuất"} {
+		t.Run("folder="+folder, func(t *testing.T) { testProjectInitiativeRun(t, folder) })
+	}
+}
+
+func testProjectInitiativeRun(t *testing.T, folder string) {
+	t.Helper()
+	r, dir := approvedPhases(t, folder)
+	packFile := project.InitiativePackDir("ai-agent", 1) + "/pack.md"
+	if folder != "" {
+		packFile = folder + "/ai-agent-pack-v1.md"
+	}
 	var out bytes.Buffer
 	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}
 	run := func(dryRun bool) error {
@@ -77,7 +95,7 @@ func TestProjectInitiativeRun(t *testing.T) {
 	// refuses with the merge to make, and a dry run warns.
 	_, before := phaseTasks(t, r)
 	if err := run(false); err == nil || !strings.Contains(err.Error(), "initiative ai-agent cannot run: each phase is cut from main, and main does not hold the approved pack "+
-		project.InitiativePackDir("ai-agent", 1)+"/pack.md, which its runner reads first; merge chore/adopt into main through its pull request") {
+		packFile+", which its runner reads first; merge chore/adopt into main through its pull request") {
 		t.Fatalf("run without the pack on main: %v", err)
 	}
 	if err := run(true); err != nil || !strings.Contains(out.String(), "warning: run would refuse now: each phase is cut from main, and main does not hold") {
@@ -89,7 +107,7 @@ func TestProjectInitiativeRun(t *testing.T) {
 	if err := run(true); err != nil {
 		t.Fatal(err)
 	}
-	want := "initiative ai-agent of demo-app: approved pack " + project.InitiativePackDir("ai-agent", 1) + "/pack.md, phases cut from main\n" +
+	want := "initiative ai-agent of demo-app: approved pack " + packFile + ", phases cut from main\n" +
 		"wave 1:\n" +
 		"  P1 GCD-41 Shadow pipeline: starts on GCD-41-ai-shadow from main, reviewed (it has a migration)\n" +
 		"  P3 GCD-43 Agent dashboard: starts on GCD-43-ai-dashboard from main, no review\n" +

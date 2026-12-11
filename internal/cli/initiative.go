@@ -25,10 +25,11 @@ func newProjectInitiativeCommand() *cobra.Command {
 		Short: "Write and decide the delta pack of large work on a live project",
 		Long: "An initiative is large work on a live project: a request the user made ready on an " +
 			"initiative route (initiative:<slug>). Its delta pack, written by a runner under " +
-			project.InitiativesDir + "/<slug>/pack-v<n>/, says what changes against the live release, " +
+			project.InitiativesDir + "/<slug>/pack-v<n>/ (or, when the process standard records " +
+			project.InitiativesKey + ", one file <slug>-pack-v<n>.md in that folder), says what changes against the live release, " +
 			"in which migration order, how it rolls out and back, and in which phases. The user owns its " +
 			"gate: approve, changes and reject record their outcome, bound to the content of the pack " +
-			"folder, so a changed pack reopens the gate, and so does a later request of class scope " +
+			"folder or file, so a changed pack reopens the gate, and so does a later request of class scope " +
 			"for the initiative. Once approved, run starts its phases, each a request on its own " +
 			"branch, and close records it done once every phase is merged; release notes then " +
 			"publish its merged requests.",
@@ -50,7 +51,8 @@ func newInitiativePackCommand() *cobra.Command {
 		Short: "Start the runner that writes the delta pack of a request's initiative",
 		Long: "pack starts the delta-pack runner for request KEY, which the user made ready on an " +
 			"initiative route. It records the initiative when it is new, then the runner writes the next " +
-			"version under " + project.InitiativesDir + "/<slug>/pack-v<n>/ and commits it on the " +
+			"version under " + project.InitiativesDir + "/<slug>/pack-v<n>/ (or as <slug>-pack-v<n>.md in the " +
+			"folder " + project.InitiativesKey + " records) and commits it on the " +
 			"current branch of the main checkout, which must not be the base branch. The pack is " +
 			"markdown with front matter (initiative, epic, version, built-on) and a yaml block of phases. " +
 			"--slug defaults to the slug of the request's route.",
@@ -131,8 +133,12 @@ func packInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o stag
 		fmt.Fprintf(out, "initiative %s recorded for request %s of %s\n", slug, opened.Request.Key, p.Name)
 	}
 	fmt.Fprintln(out, spawnLine(t))
-	fmt.Fprintf(out, "it writes %s/ and commits it on %s, the main checkout's branch; then ask the user to read it and decide: hrk project initiative approve|changes|reject %s --by <name>\n",
-		project.InitiativePackDir(slug, opened.Version), cmp.Or(project.HeadBranch(ctx, p.Path), "the current branch"), slug)
+	layout, err := project.CommittedLayout(ctx, p.Path, slug)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "it writes %s and commits it on %s, the main checkout's branch; then ask the user to read it and decide: hrk project initiative approve|changes|reject %s --by <name>\n",
+		layout.Where(opened.Version), cmp.Or(project.HeadBranch(ctx, p.Path), "the current branch"), slug)
 	fmt.Fprintf(out, "note: merge that branch into the base before initiative run, which cuts every phase from the base, so a branch holding the pack alone merges fastest; for the next pack, switch the main checkout to one before you run pack, such as: %s\n",
 		project.BranchCommand(ctx, p.Path, opened.Request.Key, slug+"-pack"))
 	parallelNote(r.Store, p.Name, o.Warn)
@@ -153,7 +159,9 @@ func spawnDeltaPack(ctx context.Context, r *runner.Runner, o stageRun, p state.P
 		return nil, err
 	}
 	data := project.NewStageData(rec, p.Path, o.Tools, o.Notes, time.Now())
-	project.DeltaPackStageData(ctx, r.Store, &data, p.Path, opened)
+	if err := project.DeltaPackStageData(ctx, r.Store, &data, p.Path, opened); err != nil {
+		return nil, err
+	}
 	o.Ticket = opened.Request.Key
 	title := fmt.Sprintf("%s %s: delta pack %s v%d", p.Name, opened.Request.Key, opened.Initiative.Slug, opened.Version)
 	return spawnStage(ctx, r, o, p, stage, h, data, title)
@@ -263,7 +271,7 @@ func decideInitiative(cmd *cobra.Command, r *runner.Runner, p state.Project, o p
 		fmt.Fprintln(out, "the scope change that reopened the gate is approved with it")
 	}
 	if d.Status == project.GateApproved {
-		fmt.Fprintf(out, "phases: %d in %s/%s\n", d.Phases, d.Folder, project.DeltaPackFile)
+		fmt.Fprintf(out, "phases: %d in %s\n", d.Phases, d.File)
 	}
 	rec, err := project.Load(r.Store, p.Name)
 	if err != nil {
@@ -297,9 +305,15 @@ func decideInitiative(cmd *cobra.Command, r *runner.Runner, p state.Project, o p
 // write the next version, else prints the command that starts one.
 func sendInitiativeFeedback(cmd *cobra.Command, r *runner.Runner, p state.Project, t *task.Task, d project.InitiativeDecided, feedback string) {
 	out := cmd.OutOrStdout()
+	// The decision just read the layout, so it reads here again.
+	layout, err := project.CommittedLayout(cmd.Context(), p.Path, d.Slug)
+	if err != nil {
+		layout = project.PackLayout{Slug: d.Slug}
+	}
+	next := layout.Where(versionOf(d.Version) + 1)
 	if t != nil && t.Herdr.PaneID != "" && !t.Herdr.Closed && t.Status != task.Stopped {
-		msg := fmt.Sprintf("The user requested changes to initiative %s pack %s. Feedback:\n\n%s\n\nWrite the revision as %s/, commit it on the current branch and report again; leave committed pack folders unchanged.",
-			d.Slug, d.Version, feedback, project.InitiativePackDir(d.Slug, versionOf(d.Version)+1))
+		msg := fmt.Sprintf("The user requested changes to initiative %s pack %s. Feedback:\n\n%s\n\nWrite the revision as %s, commit it on the current branch and report again; leave committed packs unchanged.",
+			d.Slug, d.Version, feedback, next)
 		working, err := r.Send(cmd.Context(), t.ID, msg)
 		if err == nil {
 			how := "it is revising"

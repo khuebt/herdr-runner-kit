@@ -399,7 +399,14 @@ func mergePhase(t *testing.T, s *state.Store, dir string, tk *task.Task) {
 }
 
 func TestCloseInitiative(t *testing.T) {
-	s, p, dir := approvedInitiative(t)
+	for _, folder := range []string{"", "handbook/initiatives"} {
+		t.Run("folder="+folder, func(t *testing.T) { testCloseInitiative(t, folder) })
+	}
+}
+
+func testCloseInitiative(t *testing.T, folder string) {
+	t.Helper()
+	s, p, dir := approvedInitiative(t, folder)
 	ctx := context.Background()
 	closeIt := func(settle func([]*task.Task)) (InitiativeClosed, error) {
 		return CloseInitiative(ctx, s, p, InitiativeCloseOptions{Slug: "ai-agent", By: "Lan Pham", Settle: settle, Now: initiativeAt.Add(time.Hour)})

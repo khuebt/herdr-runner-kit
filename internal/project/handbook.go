@@ -149,7 +149,7 @@ func HandbookDocsText(stage, team string) string {
 // which only warns while the project has not adopted the layout. A file
 // the kit's own flows write is not one.
 func handbookItem(it ProcessItem) bool {
-	return it.Kind == KindFile && !it.KitWrites && strings.HasPrefix(it.Paths[0], "handbook/")
+	return it.Kind == KindFile && !it.KitWrites && it.Key != InitiativesKey && strings.HasPrefix(it.Paths[0], "handbook/")
 }
 
 // Actions of a handbook apply step.

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -169,7 +170,23 @@ func TestProjectRequestRefusedOnAProjectThatIsNotLive(t *testing.T) {
 }
 
 func TestProjectInitiative(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		t.Run(fmt.Sprint("configured=", configured), func(t *testing.T) { testProjectInitiative(t, configured) })
+	}
+}
+
+func testProjectInitiative(t *testing.T, configured bool) {
+	t.Helper()
 	r, dir := liveRunner(t)
+	if configured {
+		if _, err := runCLI("project", "process", "set", "--project", "demo-app", "files.initiatives=handbook/initiatives"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An adopted repository need not have a handbook index.
+	if _, err := os.Stat(filepath.Join(dir, "handbook/README.md")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected index: %v", err)
+	}
 	var out bytes.Buffer
 	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}
 	req := project.RequestOptions{Key: "GCD-19", BriefText: "An AI agent answers customers.", Title: "AI agent"}
@@ -196,8 +213,13 @@ func TestProjectInitiative(t *testing.T) {
 		t.Fatal(err)
 	}
 	folder := project.InitiativePackDir("ai-agent", 1)
+	artifact, packFile := folder+"/", folder+"/pack.md"
+	if configured {
+		artifact = "handbook/initiatives/ai-agent-pack-v1.md"
+		packFile = artifact
+	}
 	if !strings.Contains(out.String(), "initiative ai-agent recorded for request GCD-19 of demo-app") ||
-		!strings.Contains(out.String(), "it writes "+folder+"/ and commits it on chore/adopt, the main checkout's branch") ||
+		!strings.Contains(out.String(), "it writes "+artifact+" and commits it on chore/adopt, the main checkout's branch") ||
 		!strings.Contains(out.String(), "note: merge that branch into the base before initiative run") || !strings.Contains(out.String(), "-c feat/GCD-19-ai-agent-pack") {
 		t.Errorf("output:\n%s", out.String())
 	}
@@ -209,7 +231,7 @@ func TestProjectInitiative(t *testing.T) {
 		tk.Title != "demo-app GCD-19: delta pack ai-agent v1" || !tk.Keep {
 		t.Errorf("delta-pack task = %+v", tk)
 	}
-	if !strings.Contains(tk.Prompt, "Delta pack v1 of initiative ai-agent for live project demo-app") || !strings.Contains(tk.Prompt, "Write "+folder+"/pack.md") {
+	if !strings.Contains(tk.Prompt, "Delta pack v1 of initiative ai-agent for live project demo-app") || !strings.Contains(tk.Prompt, "Write "+packFile) {
 		t.Errorf("delta-pack prompt:\n%s", tk.Prompt)
 	}
 	rec, err := project.Load(r.Store, "demo-app")
@@ -225,13 +247,13 @@ func TestProjectInitiative(t *testing.T) {
 	// The runner commits the pack and reports; the user decides.
 	pack := "---\ninitiative: ai-agent\nepic: GCD-19\nversion: 1\nbuilt-on: abc123\n---\n## Summary\nAI agent.\n\n## Phases\n```yaml\n" +
 		"phases:\n  - id: P1\n    ticket: GCD-41\n    title: Shadow pipeline\n    dependsOn: []\n    branch: GCD-41-ai-shadow\n```\n"
-	commitFiles(t, dir, map[string]string{folder + "/pack.md": pack})
+	commitFiles(t, dir, map[string]string{packFile: pack})
 	if _, err := r.Store.Update(tk.ID, func(x *task.Task) error { x.Status = task.Done; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	got, err := runCLI("project", "status", "demo-app")
 	if err != nil || !strings.Contains(got, "initiatives: ai-agent GCD-19 open pack v1\n") ||
-		!strings.Contains(got, "next: the delta pack of initiative ai-agent is committed at "+folder+"/pack.md") {
+		!strings.Contains(got, "next: the delta pack of initiative ai-agent is committed at "+packFile) {
 		t.Fatalf("status: %q %v", got, err)
 	}
 	if _, err := runCLI("project", "initiative", "approve", "ai-agent", "--project", "demo-app"); err == nil || !strings.Contains(err.Error(), "--by") {
@@ -241,7 +263,7 @@ func TestProjectInitiative(t *testing.T) {
 		t.Errorf("changes without feedback: %v", err)
 	}
 	got, err = runCLI("project", "initiative", "approve", "ai-agent", "--project", "demo-app", "--by", "Sun")
-	if err != nil || !strings.Contains(got, "initiative ai-agent pack v1 approved by Sun; records committed in") || !strings.Contains(got, "phases: 1 in "+folder+"/pack.md") {
+	if err != nil || !strings.Contains(got, "initiative ai-agent pack v1 approved by Sun; records committed in") || !strings.Contains(got, "phases: 1 in "+packFile) {
 		t.Fatalf("approve: %q %v", got, err)
 	}
 	got, err = runCLI("project", "initiative", "list", "--project", "demo-app")
@@ -251,7 +273,7 @@ func TestProjectInitiative(t *testing.T) {
 	got, err = runCLI("project", "initiative", "status", "ai-agent", "--project", "demo-app")
 	if err != nil || !strings.Contains(got, "gate: approved; pack v1 committed; outcome: approved v1 by Sun") ||
 		!strings.Contains(got, "- P1 GCD-41 Shadow pipeline (branch GCD-41-ai-shadow)") ||
-		!strings.Contains(got, "next: its pack is approved, but the phases are cut from main, and main does not hold the approved pack "+folder+"/pack.md, which its runner reads first; merge chore/adopt into main through its pull request") {
+		!strings.Contains(got, "next: its pack is approved, but the phases are cut from main, and main does not hold the approved pack "+packFile+", which its runner reads first; merge chore/adopt into main through its pull request") {
 		t.Fatalf("status: %q %v", got, err)
 	}
 	gitIn(t, dir, "branch", "-f", "main", "HEAD")
@@ -261,8 +283,6 @@ func TestProjectInitiative(t *testing.T) {
 	}
 }
 
-// draftedRequest takes in request key on r's live project and records its
-// request runner as done with decisions and a draft card naming paths.
 func draftedRequest(t *testing.T, r *runner.Runner, key string, paths []string, decisions ...string) *task.Task {
 	t.Helper()
 	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}

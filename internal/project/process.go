@@ -255,6 +255,12 @@ var Checklist = []ProcessItem{
 		Paths: []string{BacklogPath}, Levels: [3]string{should, should, should}, KitWrites: true,
 	},
 	{
+		// Off every team's checklist: the default folder needs no answer;
+		// a repository whose layout rules refuse it records one folder.
+		Key: InitiativesKey, Kind: KindFile, Title: "folder of initiative delta packs, one file <slug>-pack-v<n>.md each; unset keeps handbook/product/initiatives/<slug>/pack-v<n>/pack.md",
+		Paths: []string{InitiativesDir},
+	},
+	{
 		Key: "files.requests", Kind: KindFile, Title: "folder of request tickets, one file per ticket key, written as each request is taken in",
 		Paths: []string{"handbook/product/requests"}, Levels: [3]string{"", should, should}, KitWrites: true,
 	},
@@ -633,6 +639,9 @@ func checkProcessValue(it ProcessItem, v string) error {
 		clean := path.Clean(v)
 		if path.IsAbs(v) || filepath.IsAbs(v) || clean != v || clean == "." || strings.HasPrefix(clean, "../") || clean == ".." {
 			return fmt.Errorf("%s %q: want a clean path relative to the repository root, such as %s", it.Key, v, it.Paths[0])
+		}
+		if it.Key == InitiativesKey && !plainRecordedPath(v) {
+			return fmt.Errorf("%s %q: want a plain folder path outside guarded folders", it.Key, v)
 		}
 		if it.Key == "files.changelog" {
 			return checkChangelogPath(it, v)

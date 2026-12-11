@@ -51,4 +51,5 @@ The team size is kept in the project record, and the process tool's check lists 
 | `files.runbooks` | runbooks: deployment, rollback and incident response | - | recommended | recommended | default: handbook/runbooks or handbook/operations or docs/runbooks |
 | `files.changelog` | changelog: what each release changed, written for its users | - | recommended | recommended | default: CHANGELOG.md or CHANGES.md or docs/CHANGELOG.md |
 | `files.backlog` | backlog of requests and ideas, written with the project records | recommended | recommended | recommended | default: handbook/product/backlog.md |
+| `files.initiatives` | folder of initiative delta packs, one file <slug>-pack-v<n>.md each; unset keeps handbook/product/initiatives/<slug>/pack-v<n>/pack.md | - | - | - | default: handbook/product/initiatives |
 | `files.requests` | folder of request tickets, one file per ticket key, written as each request is taken in | - | recommended | recommended | default: handbook/product/requests |
