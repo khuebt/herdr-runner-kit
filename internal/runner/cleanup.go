@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/khuebt/herdr-runner-kit/internal/project"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 )
@@ -156,6 +157,10 @@ func (r *Runner) Cleanable(ctx context.Context, owners Owners, fetch bool) ([]Cl
 			if err := r.recordMergedTips(ctx, it.Task, it.checked()); err != nil {
 				fmt.Fprintf(os.Stderr, "hrk: %s: %v\n", it.Task.ID, err)
 			}
+		}
+		if it.Verdict == Merged {
+			// A request whose work this branch holds is merged now.
+			project.RequestWorkMerged(r.Store, it.Task, it.base, time.Now())
 		}
 	}
 	spared := startsFrom(tasks)

@@ -76,13 +76,20 @@ type Report struct {
 	// gaps were not imported since, as PendingAudit finds it.
 	Audit *task.Task
 	// Drafted is the first request of a live project whose request runner
-	// DraftTask is done, so its card waits for the user; Ready is the first
-	// request the user made ready that no task carrying its ticket works
-	// on yet; Started maps a request key to the latest such task.
-	Drafted   *Request
-	DraftTask string
-	Ready     *Request
-	Started   map[string]string
+	// DraftTask is done, so its card waits for the user, and DraftReport
+	// what that runner reported; Ready is the first request the user made
+	// ready that no task carrying its ticket works on yet; Started maps a
+	// request key to the latest such task. Stalled is the first request in
+	// progress whose work runner StalledTask ended without done, and
+	// InReview the first request whose work waits for its merge.
+	Drafted     *Request
+	DraftTask   string
+	DraftReport RequestReport
+	Ready       *Request
+	Started     map[string]string
+	Stalled     *Request
+	StalledTask *task.Task
+	InReview    *Request
 	// Initiatives are the gates of a live project's initiatives as their
 	// committed packs show them; the caller reads them.
 	Initiatives []InitiativeGate
@@ -117,11 +124,18 @@ func Status(rec *Record, reg state.Project, tasks []*task.Task, now time.Time) R
 	if rec != nil && rec.Live() {
 		r.Stage = ModeLive // a live project runs no discovery stage
 		r.Drafted, r.DraftTask = draftedRequest(*rec, tasks)
+		if t := taskByID(tasks, r.DraftTask); t != nil {
+			r.DraftReport = ReadRequestReport(t.Decisions)
+		}
 		r.Started = startedRequests(reg.Name, tasks)
 		if i := slices.IndexFunc(rec.Requests, func(q Request) bool {
 			return q.Status == RequestReady && r.Started[q.Key] == "" && (q.Class != ClassScope || scopeWaiting(*rec, q))
 		}); i >= 0 {
 			r.Ready = &rec.Requests[i]
+		}
+		r.Stalled, r.StalledTask = stalledRequest(*rec, tasks)
+		if i := slices.IndexFunc(rec.Requests, func(q Request) bool { return q.Status == RequestInReview }); i >= 0 {
+			r.InReview = &rec.Requests[i]
 		}
 	}
 	if rec != nil {
@@ -511,9 +525,12 @@ func (r Report) liveNext() string {
 	}
 	i := slices.IndexFunc(r.Initiatives, func(g InitiativeGate) bool { return g.Waiting() })
 	switch q := r.Drafted; {
+	case q != nil && largeRequest(firstOf(r.DraftReport.Class, q.Class), firstOf(r.DraftReport.Route, q.Route)):
+		return fmt.Sprintf("the draft card of request %s is in the out folder of %s (hrk show %s) and it is large, so its work goes to an initiative: ask the user its open questions in one round, then: hrk project initiative pack %s --project %s, or record hrk project request set %s backlog|rejected --project %s",
+			q.Key, r.DraftTask, r.DraftTask, q.Key, r.Name, q.Key, r.Name)
 	case q != nil:
-		return fmt.Sprintf("the draft card of request %s is in the out folder of %s (hrk show %s): ask the user its open questions in one round, then record the decision: hrk project request set %s ready|backlog|rejected --project %s",
-			q.Key, r.DraftTask, r.DraftTask, q.Key, r.Name)
+		return fmt.Sprintf("the draft card of request %s is in the out folder of %s (hrk show %s): ask the user its open questions in one round, then start its work with the answers: hrk project request start %s --project %s --stdin, or record hrk project request set %s backlog|rejected --project %s",
+			q.Key, r.DraftTask, r.DraftTask, q.Key, r.Name, q.Key, r.Name)
 	case i >= 0:
 		g := r.Initiatives[i]
 		return fmt.Sprintf("the delta pack of initiative %s is committed at %s/%s: ask the user to read it, then record their decision: hrk project initiative approve|changes|reject %s --by <name> --project %s",
@@ -529,8 +546,14 @@ func (r Report) liveNext() string {
 		return fmt.Sprintf("request %s is ready for initiative %s: start its delta pack: hrk project initiative pack %s --project %s",
 			r.Ready.Key, strings.TrimPrefix(r.Ready.Route, routeInitiative), r.Ready.Key, r.Name)
 	case r.Ready != nil:
-		return fmt.Sprintf("request %s is ready (%s, %s): spawn its work on its own branch, naming its ticket: hrk spawn --project %s --ticket %s --stdin (hrk project request start arrives in a later release)",
-			r.Ready.Key, orDash(r.Ready.Class), orDash(r.Ready.Route), r.Name, r.Ready.Key)
+		return fmt.Sprintf("request %s is ready (%s, %s): start its work on its own branch: hrk project request start %s --project %s",
+			r.Ready.Key, orDash(r.Ready.Class), orDash(r.Ready.Route), r.Ready.Key, r.Name)
+	case r.Stalled != nil:
+		return fmt.Sprintf("the runner %s of request %s ended %s (hrk show %s): start it again on a new branch: hrk project request start %s --project %s --branch <branch>, or record hrk project request set %s backlog|rejected --project %s",
+			r.StalledTask.ID, r.Stalled.Key, r.StalledTask.Status, r.StalledTask.ID, r.Stalled.Key, r.Name, r.Stalled.Key, r.Name)
+	case r.InReview != nil:
+		return fmt.Sprintf("request %s is in review on branch %s: merge it through your pull request; cleanup then marks it merged (hrk cleanup), or record it: hrk project request set %s merged --project %s",
+			r.InReview.Key, orDash(r.InReview.Branch), r.InReview.Key, r.Name)
 	}
 	return fmt.Sprintf("no request waits; take the next one by its ticket key: %s", requestHint(r.Name))
 }
@@ -716,4 +739,34 @@ func Origin(ctx context.Context, dir string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// largeRequest reports whether a request of class on route goes to an
+// initiative rather than to one runner.
+func largeRequest(class, route string) bool {
+	return class == "large" || strings.HasPrefix(route, routeInitiative)
+}
+
+// stalledRequest returns the first request in progress whose work runner,
+// its latest task, ended without done, and that runner.
+func stalledRequest(rec Record, tasks []*task.Task) (*Request, *task.Task) {
+	for i, q := range rec.Requests {
+		if q.Status != RequestInProgress {
+			continue
+		}
+		if t := taskByID(tasks, q.LastTask()); t != nil && t.Stage != RequestStage && t.Status.Terminal() && t.Status != task.Done {
+			return &rec.Requests[i], t
+		}
+	}
+	return nil, nil
+}
+
+// taskByID returns the task of tasks with id, or nil.
+func taskByID(tasks []*task.Task, id string) *task.Task {
+	for _, t := range tasks {
+		if id != "" && t.ID == id {
+			return t
+		}
+	}
+	return nil
 }
