@@ -782,3 +782,22 @@ func TestOpenInitiativeRefusesWhileItsRunnerWorks(t *testing.T) {
 		t.Errorf("a pack once the first runner is done: %v", err)
 	}
 }
+
+// A request whose work is done takes no new pack, and the refusal names a
+// command that runs rather than a move the record refuses.
+func TestOpenInitiativeRefusesADoneRequest(t *testing.T) {
+	s, p, _ := initiativeProject(t)
+	for _, status := range []string{RequestMerged, RequestReleased} {
+		if _, err := Update(s, "demo-app", func(r *Record) error {
+			q, err := findRequest(r, "GCD-19")
+			q.Status = status
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := openInitiative(s, p, "GCD-19", "")
+		if err == nil || !strings.Contains(err.Error(), "request GCD-19 is "+status+": its work is done") || strings.Contains(err.Error(), "request set") {
+			t.Errorf("%s: %v", status, err)
+		}
+	}
+}

@@ -457,7 +457,8 @@ func TestCloseInitiative(t *testing.T) {
 	if _, err := s.Update(t3.ID, func(x *task.Task) error { x.Status = task.Done; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := closeIt(nil); err == nil || !strings.Contains(err.Error(), "- P2 GCD-42: branch GCD-42-ai-replies of "+t3.ID+" is not merged into the base yet (request in-progress)") {
+	if _, err := closeIt(nil); err == nil || !strings.Contains(err.Error(), "- P2 GCD-42: branch GCD-42-ai-replies of "+t3.ID+" is not merged into the base yet (request in-progress)") ||
+		!strings.Contains(err.Error(), "hrk project request set GCD-42 merged --by <name> --project demo-app") {
 		t.Errorf("P2 not merged: %v", err)
 	}
 	mergePhase(t, s, dir, t3)

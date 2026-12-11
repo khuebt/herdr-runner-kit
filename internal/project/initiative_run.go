@@ -1011,8 +1011,8 @@ func phaseMissing(rec Record, slug string, ph Phase, t *task.Task, values map[st
 	case q.LastTask() != t.ID:
 		return fmt.Sprintf("request %s does not record its runner %s; record it again: %s", q.Key, t.ID, run)
 	}
-	return fmt.Sprintf("branch %s of %s is not merged into the base yet (request %s); merge it through your pull request, then close again: cleanup's check marks it merged, or record it: hrk project request set %s merged --by <name>",
-		branchOf(t), t.ID, q.Status, q.Key)
+	return fmt.Sprintf("branch %s of %s is not merged into the base yet (request %s); merge it through your pull request, then close again: cleanup's check marks it merged, or record it: hrk project request set %s merged --by <name> --project %s",
+		branchOf(t), t.ID, q.Status, q.Key, rec.Name)
 }
 
 // ReviewOf returns the latest review runner of task id among tasks, nil

@@ -216,7 +216,12 @@ func checkPackRunner(s *state.Store, in Initiative) error {
 // given, else the one its route names. The request must be ready or in
 // progress on an initiative route, and a slug given must match it.
 func initiativeSlugOf(q Request, slug string) (string, error) {
-	if q.Status != RequestReady && q.Status != RequestInProgress {
+	switch q.Status {
+	case RequestReady, RequestInProgress:
+	case RequestMerged, RequestReleased:
+		return "", fmt.Errorf("request %s is %s: its work is done, so it takes no new delta pack; take the new work in as a request of its own: hrk project request <KEY> --stdin",
+			q.Key, q.Status)
+	default:
 		return "", fmt.Errorf("request %s is %s; a delta pack is written for a request the user made ready on an initiative route: hrk project request set %s ready --route %s<slug>",
 			q.Key, q.Status, q.Key, routeInitiative)
 	}
