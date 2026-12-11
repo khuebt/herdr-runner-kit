@@ -164,7 +164,7 @@ func OpenInitiative(ctx context.Context, s *state.Store, p state.Project, o Init
 			return InitiativeOpened{}, err
 		}
 	}
-	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
+	if err := checkLiveBase(ctx, p.Path, rec, branchHint{ticket: q.Key, slug: o.Slug + "-pack"}); err != nil {
 		return InitiativeOpened{}, err
 	}
 	n, err := committedPackIn(ctx, p.Path, InitiativeDir(o.Slug))
@@ -737,7 +737,7 @@ func DecideInitiative(ctx context.Context, s *state.Store, name string, o Initia
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return InitiativeDecided{}, err
 	}
-	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
+	if err := checkLiveBase(ctx, p.Path, rec, branchHint{ticket: in.Epic, slug: in.Slug + "-pack"}); err != nil {
 		return InitiativeDecided{}, err
 	}
 	if _, err := Update(s, name, func(rec *Record) error {

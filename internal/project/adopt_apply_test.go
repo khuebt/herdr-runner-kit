@@ -102,7 +102,7 @@ func TestApplyAdoption(t *testing.T) {
 		t.Fatalf("dry run: %+v", a)
 	}
 	if !strings.Contains(a.Refusal, "demo-app is going live and its main checkout "+dir+" is on the base branch main") ||
-		!strings.Contains(a.Refusal, "git -C "+dir+" switch -c <branch> (named as branch.pattern says: feat/ABC-<n>-<slug>)") {
+		!strings.Contains(a.Refusal, "git -C "+dir+" switch -c 'feat/ABC-<n>-adopt-hrk' (as branch.pattern names branches, with the ticket of this work)") {
 		t.Errorf("dry run refusal: %q", a.Refusal)
 	}
 	if run(t, dir, "rev-parse", "HEAD") != head || recordJSON(t, s) != before || run(t, dir, "status", "--porcelain") != "" {
@@ -111,7 +111,7 @@ func TestApplyAdoption(t *testing.T) {
 
 	// The real run refuses on the base branch, before any commit.
 	if _, err := applyAdoption(s, false); err == nil || !strings.Contains(err.Error(), "is on the base branch main") ||
-		!strings.Contains(err.Error(), "switch -c <branch>") {
+		!strings.Contains(err.Error(), "switch -c ") {
 		t.Fatalf("apply on the base branch: %v", err)
 	}
 	if run(t, dir, "rev-parse", "HEAD") != head || recordJSON(t, s) != before {

@@ -804,7 +804,7 @@ func CloseInitiative(ctx context.Context, s *state.Store, p state.Project, o Ini
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return InitiativeClosed{}, err
 	}
-	if err := checkLiveBaseWith(ctx, p.Path, rec, run.Values); err != nil {
+	if err := checkLiveBaseWith(ctx, p.Path, rec, run.Values, branchHint{ticket: in.Epic, slug: in.Slug + "-close"}); err != nil {
 		return InitiativeClosed{}, err
 	}
 	tickets := map[string]bool{}

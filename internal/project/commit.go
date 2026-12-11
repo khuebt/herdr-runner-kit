@@ -90,7 +90,7 @@ func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, me
 	if err != nil {
 		return "", err
 	}
-	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
+	if err := checkLiveBase(ctx, p.Path, rec, branchHint{slug: "records", records: true}); err != nil {
 		return "", err
 	}
 	pending := rec.Pending

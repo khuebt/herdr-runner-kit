@@ -133,7 +133,7 @@ func BaseWarning(ctx context.Context, root string, rec Record) string {
 // detached HEAD, where the commit would land on no branch, and says how to
 // create a branch for the commit. It also refuses while the kit cannot
 // tell the base branch. A project that is not live passes.
-func checkLiveBase(ctx context.Context, root string, rec Record) error {
+func checkLiveBase(ctx context.Context, root string, rec Record, hint ...branchHint) error {
 	if !rec.Live() {
 		return nil
 	}
@@ -142,19 +142,20 @@ func checkLiveBase(ctx context.Context, root string, rec Record) error {
 		return fmt.Errorf("%s and the kit cannot read %s for %s, so it does not know the base branch it must not commit to: %w",
 			liveSubject(rec), ProcessPath, baseBranchKey, err)
 	}
-	return checkLiveBaseWith(ctx, root, rec, values)
+	return checkLiveBaseWith(ctx, root, rec, values, hint...)
 }
 
 // checkLiveBaseWith is checkLiveBase with the process values given, such
 // as the ones process set is about to record.
-func checkLiveBaseWith(ctx context.Context, root string, rec Record, values map[string]string) error {
+func checkLiveBaseWith(ctx context.Context, root string, rec Record, values map[string]string, hint ...branchHint) error {
 	if !rec.Live() {
 		return nil
 	}
-	branchCmd := fmt.Sprintf("git -C %s switch -c <branch>", shellCommand([]string{root}))
-	if pattern := strings.TrimSpace(values["branch.pattern"]); pattern != "" {
-		branchCmd += fmt.Sprintf(" (named as branch.pattern says: %s)", oneLine(pattern))
+	var h branchHint
+	if len(hint) > 0 {
+		h = hint[0]
 	}
+	branchCmd := h.command(root, values)
 	head, err := git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil || head == "" {
 		return fmt.Errorf("%s and its main checkout %s is on a detached HEAD, where a commit lands on no branch; create a branch for this commit first: %s, then retry",
@@ -169,6 +170,40 @@ func checkLiveBaseWith(ctx context.Context, root string, rec Record, values map[
 	}
 	return fmt.Errorf("%s and its main checkout %s is on the base branch %s, which takes merged work only; create a branch for this commit first: %s, then retry",
 		liveSubject(rec), root, base, branchCmd)
+}
+
+// branchHint is what a refusal on the base branch suggests naming the new
+// branch after: the ticket of the work, when the kit knows it, and a slug
+// for what the commit does. Records marks a commit of the kit's records
+// only, which no ticket of its own names.
+type branchHint struct {
+	ticket, slug string
+	records      bool
+}
+
+// command is the command that creates the branch h suggests: the
+// recorded branch.pattern filled with h's ticket and slug, else the ticket
+// and the slug alone, with a note on the ticket key to fill in.
+func (h branchHint) command(root string, values map[string]string) string {
+	slug := firstOf(h.slug, "<what-it-does>")
+	name := slug
+	if h.ticket != "" {
+		name = h.ticket + "-" + slug
+	}
+	needsTicket := false
+	if pattern := BranchPattern(values); pattern != "" {
+		name, needsTicket = SuggestBranch(pattern, h.ticket, slug)
+	}
+	cmd := fmt.Sprintf("git -C %s switch -c %s", shellCommand([]string{root}), shellCommand([]string{name}))
+	switch {
+	case needsTicket && h.records:
+		cmd += " (as branch.pattern names branches: this commit holds the kit's records only, so put in the ticket of the release or of a chore ticket the team uses for such commits)"
+	case needsTicket:
+		cmd += " (as branch.pattern names branches, with the ticket of this work)"
+	case strings.TrimSpace(values["branch.pattern"]) != "" && BranchPattern(values) == "":
+		cmd += " (or a name as the branch.pattern in " + ProcessPath + " says)"
+	}
+	return cmd
 }
 
 // liveSubject opens a refusal of checkLiveBaseWith: rec is a live project,
@@ -186,14 +221,14 @@ func liveSubject(rec Record) string {
 // recording another branch.base does not commit onto the branch the kit
 // protects now. A committed base the kit cannot tell or use is skipped,
 // so that a broken one can be put right.
-func checkLiveOldBase(ctx context.Context, root string, rec Record, committed map[string]string) error {
+func checkLiveOldBase(ctx context.Context, root string, rec Record, committed map[string]string, hint ...branchHint) error {
 	if !rec.Live() {
 		return nil
 	}
 	if _, err := liveBase(ctx, root, rec.Name, committed); err != nil {
 		return nil
 	}
-	return checkLiveBaseWith(ctx, root, rec, committed)
+	return checkLiveBaseWith(ctx, root, rec, committed, hint...)
 }
 
 // RecordsCommitRoute says when a change to the record of project name
@@ -300,7 +335,7 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return AdoptFinished{}, err
 	}
-	if err := checkLiveBase(ctx, p.Path, live); err != nil {
+	if err := checkLiveBase(ctx, p.Path, live, branchHint{slug: "adopt-hrk"}); err != nil {
 		return AdoptFinished{}, err
 	}
 	at := stamp(now)
@@ -360,7 +395,7 @@ func recommitAdoption(ctx context.Context, s *state.Store, p state.Project, rec 
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return done, err
 	}
-	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
+	if err := checkLiveBase(ctx, p.Path, rec, branchHint{slug: "records", records: true}); err != nil {
 		return done, err
 	}
 	msg := "docs(project): adopt as a live project"

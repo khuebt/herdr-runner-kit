@@ -135,12 +135,12 @@ func TestAdoptFinish(t *testing.T) {
 	before := recordJSON(t, s)
 	// The project is not live yet, and the refusals say so.
 	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "demo-app is going live and its main checkout "+dir+" is on the base branch main") ||
-		!strings.Contains(err.Error(), "git -C "+dir+" switch -c <branch>") || !strings.Contains(err.Error(), "branch.pattern says") {
+		!strings.Contains(err.Error(), "git -C "+dir+" switch -c 'feat/ABC-<n>-adopt-hrk' (as branch.pattern names branches, with the ticket of this work)") {
 		t.Fatalf("finish on the base branch: %v", err)
 	}
 	run(t, dir, "switch", "-q", "--detach", "HEAD")
 	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "demo-app is going live and its main checkout "+dir+" is on a detached HEAD") ||
-		!strings.Contains(err.Error(), "switch -c <branch>") {
+		!strings.Contains(err.Error(), "switch -c ") {
 		t.Fatalf("finish on a detached HEAD: %v", err)
 	}
 	if recordJSON(t, s) != before {
@@ -288,7 +288,7 @@ func TestLiveProjectCommitPointsRefuseTheBaseBranch(t *testing.T) {
 	ctx := context.Background()
 	refused := func(what, want string, err error) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "switch -c <branch>") {
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "switch -c ") {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
@@ -353,7 +353,7 @@ func TestLiveProcessSetRefusesTheCurrentBase(t *testing.T) {
 	before := run(t, dir, "rev-parse", "HEAD")
 	_, err := SetProcess(ctx, s, "demo-app", map[string]string{baseBranchKey: "feat/setup"})
 	if err == nil || !strings.Contains(err.Error(), "demo-app is a live project and its main checkout "+dir+" is on the base branch main") ||
-		!strings.Contains(err.Error(), "switch -c <branch>") {
+		!strings.Contains(err.Error(), "switch -c ") {
 		t.Fatalf("process set branch.base=feat/setup on main: %v", err)
 	}
 	if after := run(t, dir, "rev-parse", "HEAD"); after != before {

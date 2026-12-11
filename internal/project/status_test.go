@@ -374,7 +374,7 @@ func TestStatusOfAnAdoptionUnderWay(t *testing.T) {
 		t.Errorf("an imported audit is pending: %+v", r.Audit)
 	}
 	text := r.Text()
-	if !strings.Contains(text, "adoption gaps: 3, 3 undecided: A1 release.process (recommended keep, for the user) · A2 branch.base (recommended keep) · A3 files.pr-template (recommended skip)\n") {
+	if !strings.Contains(text, "adoption gaps: 3, 3 undecided: A1 release.process (recommended keep \"PR into master, deploy with deploy-live.sh; each deploy is…\", for the user) · A2 branch.base (recommended keep \"master\") · A3 files.pr-template (recommended skip)\n") {
 		t.Errorf("status lacks the gaps:\n%s", text)
 	}
 	if next := r.Next(); !strings.Contains(next, "ask the user to decide the gaps that are theirs (A1), at most five per round") ||

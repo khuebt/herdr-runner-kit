@@ -320,6 +320,9 @@ func (r Report) writeAdoption(b *strings.Builder) {
 	parts := make([]string, 0, len(open))
 	for _, g := range open {
 		part := fmt.Sprintf("%s %s (recommended %s", g.ID, g.Area, g.Recommended)
+		if v := oneLine(g.Proposed); v != "" {
+			part += fmt.Sprintf(" %q", clip(v, 60))
+		}
 		if g.Human {
 			part += ", for the user"
 		}

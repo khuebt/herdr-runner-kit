@@ -425,7 +425,7 @@ func applyHandbook(ctx context.Context, s *state.Store, name string, dryRun, goi
 		if err := checkCheckout(ctx, s, p); err != nil {
 			return HandbookApply{}, err
 		}
-		if err := checkLiveBase(ctx, p.Path, guard); err != nil {
+		if err := checkLiveBase(ctx, p.Path, guard, branchHint{slug: "handbook-layout"}); err != nil {
 			return HandbookApply{}, err
 		}
 	}

@@ -466,7 +466,7 @@ func TestCloseInitiative(t *testing.T) {
 	head := run(t, dir, "branch", "--show-current")
 	run(t, dir, "switch", "-q", "main")
 	run(t, dir, "merge", "-q", "--no-ff", "-m", "merge the initiative", head)
-	if _, err := closeIt(nil); err == nil || !strings.Contains(err.Error(), "switch -c <branch>") {
+	if _, err := closeIt(nil); err == nil || !strings.Contains(err.Error(), "switch -c feat/GCD-19-ai-agent-close") {
 		t.Errorf("close on the base: %v", err)
 	}
 	run(t, dir, "switch", "-q", head)

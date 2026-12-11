@@ -828,7 +828,7 @@ func setProcess(ctx context.Context, s *state.Store, name string, values map[str
 	// Neither the base the committed values give nor the one being
 	// recorded may take the commit; a broken committed base is skipped
 	// so it can be put right.
-	if err := checkLiveOldBase(ctx, p.Path, guard, current); err != nil {
+	if err := checkLiveOldBase(ctx, p.Path, guard, current, branchHint{slug: "process-standard"}); err != nil {
 		return ProcessSet{}, err
 	}
 	for k, v := range values {
@@ -838,7 +838,7 @@ func setProcess(ctx context.Context, s *state.Store, name string, values map[str
 			current[k] = v
 		}
 	}
-	if err := checkLiveBaseWith(ctx, p.Path, guard, current); err != nil {
+	if err := checkLiveBaseWith(ctx, p.Path, guard, current, branchHint{slug: "process-standard"}); err != nil {
 		return ProcessSet{}, err
 	}
 	data, err := RenderProcess(current)

@@ -204,7 +204,7 @@ func SyncRequests(ctx context.Context, s *state.Store, name string) (RequestsSyn
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return RequestsSynced{}, err
 	}
-	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
+	if err := checkLiveBase(ctx, p.Path, rec, branchHint{slug: "sync-requests", records: true}); err != nil {
 		return RequestsSynced{}, err
 	}
 	var out RequestsSynced
@@ -431,7 +431,7 @@ func ReleaseNotes(ctx context.Context, s *state.Store, name string, o ReleaseOpt
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return n, err
 	}
-	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
+	if err := checkLiveBase(ctx, p.Path, rec, branchHint{slug: "release-" + n.Version, records: true}); err != nil {
 		return n, err
 	}
 	old, _, err := readRepoFile(p.Path, n.Changelog)
