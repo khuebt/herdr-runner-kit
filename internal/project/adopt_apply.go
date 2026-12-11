@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -543,8 +544,8 @@ func baselineError(ctx context.Context, root string, rec Record, mergeBase, ref 
 		return fmt.Errorf("adopted-at %s of the adoption baseline %s of %s is not in the history of HEAD; %s", at, AdoptionPath, name, rewrite)
 	}
 	if full, _ := git(ctx, root, "rev-parse", "--verify", "-q", at+"^{commit}"); mergeBase != "" && full != mergeBase {
-		return fmt.Errorf("adopted-at %s of the adoption baseline %s of %s is not %s, the merge base of HEAD and %s, so the baseline describes another commit, such as a local base branch behind %s; %s",
-			at, AdoptionPath, name, shortSHA(mergeBase), ref, ref, rewrite)
+		return fmt.Errorf("adopted-at %s of the adoption baseline %s of %s is not %s, the merge base of HEAD and %s, so the baseline describes another commit, such as a local base branch behind %s; %s, or, when a sync merge only moved the merge base, let finish check that the files it cites did not change and move it: hrk project adopt finish %s --update-bases",
+			at, AdoptionPath, name, shortSHA(mergeBase), ref, ref, rewrite, name)
 	}
 	var decided time.Time
 	if rec.Adoption != nil {
@@ -676,6 +677,106 @@ func builtOnError(ctx context.Context, root, name, mergeBase, ref string) error 
 	if full, _ := git(ctx, root, "rev-parse", "--verify", "-q", doc.BuiltOn+"^{commit}"); full == mergeBase {
 		return nil
 	}
-	return fmt.Errorf("built-on %s of %s is not %s, the merge base of HEAD and %s, so the description may describe another commit, such as a local base branch behind %s; check it against %s and set built-on to it, or write it again on this branch: hrk project run %s --project %s",
-		doc.BuiltOn, AsBuiltPath, shortSHA(mergeBase), ref, ref, shortSHA(mergeBase), AdoptDocsStage, name)
+	return fmt.Errorf("built-on %s of %s is not %s, the merge base of HEAD and %s, so the description may describe another commit, such as a local base branch behind %s; check it against %s and set built-on to it, or let finish check and set it: hrk project adopt finish %s --update-bases, or write it again on this branch: hrk project run %s --project %s",
+		doc.BuiltOn, AsBuiltPath, shortSHA(mergeBase), ref, ref, shortSHA(mergeBase), name, AdoptDocsStage, name)
+}
+
+// baseKeys are the front matter keys of the files an adoption writes that
+// name the commit of the base they describe.
+var baseKeys = []struct{ path, key, stage string }{
+	{AdoptionPath, "adopted-at", AdoptBaselineStage},
+	{AsBuiltPath, "built-on", AdoptDocsStage},
+}
+
+// citedSpan is a span in backticks, which may cite a path.
+var citedSpan = regexp.MustCompile("`([^`\n]+)`")
+
+// moveBases sets adopted-at of the adoption baseline and built-on of the
+// as-built description at HEAD of root to mergeBase when each names an
+// older commit of the base and no file it cites changed between the two,
+// as after a sync merge of the base into the adoption branch; it refuses
+// otherwise, naming the changed files. It commits what it moved alone and
+// returns a line per file moved and the commit.
+func moveBases(ctx context.Context, root, mergeBase string) ([]string, string, error) {
+	var lines, paths []string
+	moved := map[string][]byte{} // written only once every file may move
+	for _, b := range baseKeys {
+		data, ok, err := committedFile(ctx, root, b.path)
+		if err != nil || !ok {
+			if err != nil {
+				return nil, "", err
+			}
+			continue
+		}
+		front, _, err := splitFrontMatter(data)
+		if err != nil {
+			continue
+		}
+		var meta map[string]any
+		_ = yaml.Unmarshal(front, &meta)
+		old := strings.TrimSpace(fmt.Sprint(meta[b.key]))
+		full, err := git(ctx, root, "rev-parse", "--verify", "-q", old+"^{commit}")
+		if err != nil || full == mergeBase {
+			continue // a value that is no commit is refused as it was
+		}
+		if _, err := git(ctx, root, "merge-base", "--is-ancestor", full, mergeBase); err != nil {
+			return nil, "", fmt.Errorf("%s of %s is %s, which is not an older commit of the base than %s, so finish cannot move it; write it again on this branch: hrk project run %s",
+				b.key, b.path, shortSHA(full), shortSHA(mergeBase), b.stage)
+		}
+		var cited []string
+		for _, m := range citedSpan.FindAllStringSubmatch(string(data), -1) {
+			if p, ok := evidencePath(m[1]); ok {
+				cited = append(cited, p)
+			}
+		}
+		diff, err := gitNames(ctx, root, []string{"diff", "--name-only", "-z", "--no-renames", full, mergeBase})
+		if err != nil {
+			return nil, "", err
+		}
+		var changed []string
+		for _, c := range cited {
+			if slices.ContainsFunc(diff, func(n string) bool { return n == c || strings.HasPrefix(n, c+"/") || isGlob(c) && matchGlob(c, n) }) && !slices.Contains(changed, c) {
+				changed = append(changed, c)
+			}
+		}
+		if len(changed) > 0 {
+			return nil, "", fmt.Errorf("%s of %s is %s, and files it cites changed before %s: %s; write it again on this branch: hrk project run %s",
+				b.key, b.path, shortSHA(full), shortSHA(mergeBase), strings.Join(changed, ", "), b.stage)
+		}
+		onDisk := filepath.Join(root, filepath.FromSlash(b.path))
+		if disk, err := os.ReadFile(onDisk); err != nil || !bytes.Equal(disk, data) {
+			return nil, "", fmt.Errorf("%s has changes not committed; commit or discard them, then retry", b.path)
+		}
+		re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(b.key) + `:[^\n]*$`)
+		loc := re.FindIndex(data)
+		if loc == nil {
+			continue
+		}
+		moved[onDisk] = slices.Concat(data[:loc[0]], []byte(b.key+": "+mergeBase), data[loc[1]:])
+		paths = append(paths, b.path)
+		lines = append(lines, fmt.Sprintf("%s of %s: %s -> %s", b.key, b.path, shortSHA(full), shortSHA(mergeBase)))
+	}
+	if len(paths) == 0 {
+		return nil, "", nil
+	}
+	// A failed write or commit puts the files back as HEAD holds them.
+	restore := func(cause error) error {
+		if out, err := gitLocked(ctx, root, append([]string{"checkout", "HEAD", "--"}, paths...)...); err != nil {
+			return fmt.Errorf("%w; restoring %s failed too: %s", cause, strings.Join(paths, ", "), firstLine(out, err))
+		}
+		return cause
+	}
+	for file, data := range moved {
+		if err := os.WriteFile(file, data, 0o644); err != nil {
+			return nil, "", restore(err)
+		}
+	}
+	if out, err := gitLocked(ctx, root, append([]string{"add", "--"}, paths...)...); err != nil {
+		return nil, "", restore(fmt.Errorf("git add: %s", firstLine(out, err)))
+	}
+	commit, err := commitPaths(ctx, root, liveMessage(ctx, root, "docs(handbook): describe the merge base "+shortSHA(mergeBase)), paths)
+	if err != nil {
+		return nil, "", restore(err)
+	}
+	return lines, commit, nil
 }

@@ -458,6 +458,10 @@ type AdoptFinished struct {
 	// base and HEAD; Fresh is the base it read after fetching.
 	Checks []CheckRun
 	Fresh  Freshness
+	// Bases says which front matter finish moved to the merge base, and
+	// BasesCommit is the commit that holds the move.
+	Bases       []string
+	BasesCommit string
 }
 
 // AdoptFinishOptions are the user's choices for adopt finish: AllowStale goes
@@ -465,6 +469,10 @@ type AdoptFinished struct {
 // checks the audit listed, and SkipChecks goes live without them.
 type AdoptFinishOptions struct {
 	AllowStale, RunChecks, SkipChecks bool
+	// UpdateBases moves adopted-at and built-on to the merge base when
+	// they name an older commit of the base, as after a sync merge, and
+	// the files they cite did not change since.
+	UpdateBases bool
 }
 
 // checksConsentError asks the user to let finish run checks, commands an
@@ -557,10 +565,16 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	// The adoption builds on the merge base with the base as the remote
 	// holds it: a commit of the base, which no squash merge orphans.
 	mergeBase := fresh.MergeBase(ctx, p.Path)
-	if err := baselineError(ctx, p.Path, rec, mergeBase, fresh.Ref); err != nil {
+	// With UpdateBases, a baseline and a description on an older commit of
+	// the base are moved below, once the checkout is known to be fit.
+	want := mergeBase
+	if o.UpdateBases {
+		want = ""
+	}
+	if err := baselineError(ctx, p.Path, rec, want, fresh.Ref); err != nil {
 		return AdoptFinished{}, err
 	}
-	if err := builtOnError(ctx, p.Path, name, mergeBase, fresh.Ref); err != nil {
+	if err := builtOnError(ctx, p.Path, name, want, fresh.Ref); err != nil {
 		return AdoptFinished{}, err
 	}
 	if wrong, err := PathMismatches(ctx, p.Path, values, rec); err != nil {
@@ -577,6 +591,19 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	}
 	if err := checkLiveBase(ctx, p.Path, live, branchHint{slug: "adopt-delivery-process"}); err != nil {
 		return AdoptFinished{}, err
+	}
+	var bases []string
+	var basesCommit string
+	if o.UpdateBases && mergeBase != "" {
+		if bases, basesCommit, err = moveBases(ctx, p.Path, mergeBase); err != nil {
+			return AdoptFinished{}, err
+		}
+		if err := baselineError(ctx, p.Path, rec, mergeBase, fresh.Ref); err != nil {
+			return AdoptFinished{}, err
+		}
+		if err := builtOnError(ctx, p.Path, name, mergeBase, fresh.Ref); err != nil {
+			return AdoptFinished{}, err
+		}
 	}
 	var runs []CheckRun
 	switch checks := RunnableChecks(rec); {
@@ -621,7 +648,7 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	}); err != nil {
 		return AdoptFinished{}, err
 	}
-	done := AdoptFinished{Commit: adoptedAt, At: at, Planned: planned, Checks: runs, Fresh: fresh}
+	done := AdoptFinished{Commit: adoptedAt, At: at, Planned: planned, Checks: runs, Fresh: fresh, Bases: bases, BasesCommit: basesCommit}
 	done.Snapshot, err = Commit(ctx, s, name, liveMessage(ctx, p.Path, "docs(project): adopt as a live project"))
 	if err != nil {
 		return done, fmt.Errorf("%s is live in the kit's record, but its records are not committed: %w\nonce the cause is fixed, run hrk project adopt finish %s again to commit them", name, err, name)

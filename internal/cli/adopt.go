@@ -776,6 +776,12 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 			if d.Fresh.Ref != "" {
 				fmt.Fprintf(out, "base: %s\n", d.Fresh.Line())
 			}
+			for _, b := range d.Bases {
+				fmt.Fprintf(out, "moved %s\n", b)
+			}
+			if d.BasesCommit != "" {
+				fmt.Fprintf(out, "committed the move in %s\n", shortCommit(d.BasesCommit))
+			}
 			for _, c := range d.Checks {
 				fmt.Fprintln(out, checkRunLine(c))
 			}
@@ -807,6 +813,7 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&o.AllowStale, "allow-stale-refs", false, "finish even though the fetch of the base branch's remote failed, on the refs as they are")
 	cmd.Flags().BoolVar(&o.RunChecks, "run-checks", false, "run the repository's own checks the audit listed, in the main checkout, and refuse one the adoption broke")
 	cmd.Flags().BoolVar(&o.SkipChecks, "skip-checks", false, "go live without running or comparing the repository's own checks the audit listed")
+	cmd.Flags().BoolVar(&o.UpdateBases, "update-bases", false, "move adopted-at and built-on to the merge base when they name an older commit of the base and the files they cite did not change, as after a sync merge, and commit that")
 	return cmd
 }
 

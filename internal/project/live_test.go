@@ -785,3 +785,58 @@ func TestAdoptionOrphan(t *testing.T) {
 		t.Errorf("orphan: %q", got)
 	}
 }
+
+// After a sync merge moved the merge base, finish --update-bases moves
+// adopted-at and built-on to it when the files they cite did not change,
+// and refuses naming the files that did.
+func TestAdoptFinishUpdatesBasesAfterASyncMerge(t *testing.T) {
+	s, dir := adoptRepo(t)
+	commitChecklistFiles(t, dir, TeamSolo)
+	run(t, dir, "update-ref", "refs/remotes/origin/main", "main")
+	run(t, dir, "switch", "-q", "-c", "chore/adopt")
+	old := run(t, dir, "merge-base", "HEAD", "origin/main")
+	writeFile(t, dir, AdoptionPath, "---\nadopted-at: "+old+"\n---\n# Adoption baseline\n\nVersion from `package.json`.\n")
+	writeFile(t, dir, AsBuiltPath, "---\nbuilt-on: "+old+"\n---\n# As built\n\n## Orders\n- Paid by card.\n  Evidence: `src/orders.ts`\n")
+	run(t, dir, "add", AdoptionPath, AsBuiltPath)
+	run(t, dir, "commit", "-q", "-m", "docs: baseline and as built")
+	sync := func(file string) string {
+		t.Helper()
+		run(t, dir, "switch", "-q", "main")
+		writeFile(t, dir, file, file+" changed\n")
+		run(t, dir, "add", file)
+		run(t, dir, "commit", "-q", "-m", "work on "+file)
+		run(t, dir, "update-ref", "refs/remotes/origin/main", "main")
+		run(t, dir, "switch", "-q", "chore/adopt")
+		run(t, dir, "merge", "-q", "--no-ff", "-m", "sync", "origin/main")
+		return run(t, dir, "merge-base", "HEAD", "origin/main")
+	}
+	update := AdoptFinishOptions{UpdateBases: true}
+
+	mb := sync("src/orders.ts")
+	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "hrk project adopt finish demo-app --update-bases") {
+		t.Fatalf("finish after a sync merge: %v", err)
+	}
+	if _, err := AdoptFinish(context.Background(), s, "demo-app", adoptedAt, update); err == nil ||
+		!strings.Contains(err.Error(), "built-on of "+AsBuiltPath+" is "+shortSHA(old)+", and files it cites changed before "+shortSHA(mb)+": src/orders.ts") {
+		t.Fatalf("finish with a cited file changed: %v", err)
+	}
+	if strings.Contains(run(t, dir, "status", "--porcelain"), AdoptionPath) {
+		t.Fatal("a refused move left the baseline changed")
+	}
+	// The description is written again at the new merge base; another sync
+	// moves only what the files it cites do not tell.
+	writeFile(t, dir, AsBuiltPath, "---\nbuilt-on: "+mb+"\n---\n# As built\n\n## Orders\n- Paid by card.\n  Evidence: `src/orders.ts`\n")
+	run(t, dir, "commit", "-q", "-am", "docs: as built again")
+	mb = sync("other.txt")
+	d, err := AdoptFinish(context.Background(), s, "demo-app", adoptedAt, update)
+	if err != nil || d.Commit != mb || len(d.Bases) != 2 || d.BasesCommit == "" ||
+		d.Bases[0] != "adopted-at of "+AdoptionPath+": "+shortSHA(old)+" -> "+shortSHA(mb) {
+		t.Fatalf("finish with the bases moved: %+v %v", d, err)
+	}
+	if body := run(t, dir, "show", d.BasesCommit+":"+AdoptionPath); !strings.Contains(body, "adopted-at: "+mb+"\n") || !strings.Contains(body, "Version from `package.json`.") {
+		t.Errorf("moved baseline:\n%s", body)
+	}
+	if msg := run(t, dir, "log", "-1", "--format=%s", d.BasesCommit); msg != "docs(handbook): describe the merge base "+shortSHA(mb) {
+		t.Errorf("move commit: %q", msg)
+	}
+}
