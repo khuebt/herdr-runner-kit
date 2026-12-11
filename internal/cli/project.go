@@ -286,8 +286,10 @@ func projectReport(ctx context.Context, s *state.Store, p state.Project) (projec
 		}
 		if _, err := os.Stat(p.Path); err == nil {
 			r.BaseWarning = project.BaseWarning(ctx, p.Path, *rec)
+			r.ReadAdoption(ctx, p.Path)
 			if rec.Live() {
 				r.Initiatives = project.InitiativeGates(ctx, p.Path, *rec)
+				r.AsBuiltWarning = project.AsBuiltWarning(ctx, p.Path, rec.Name)
 			}
 			c, err := project.CheckProcess(ctx, p.Path, *rec)
 			if err != nil {
@@ -555,8 +557,13 @@ func runStage(ctx context.Context, r *runner.Runner, o stageRun) (*task.Task, er
 			return nil, err
 		}
 	}
-	if stage.Name == project.AdoptAuditStage {
+	switch stage.Name {
+	case project.AdoptAuditStage:
 		if err := project.AuditData(ctx, r.Store, &data, p.Path); err != nil {
+			return nil, err
+		}
+	case project.AdoptDocsStage, project.AdoptBaselineStage:
+		if err := project.AdoptStageData(ctx, r.Store, &data, stage.Name); err != nil {
 			return nil, err
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,9 +36,12 @@ func adoptRepo(t *testing.T) (*state.Store, string) {
 }
 
 // commitChecklistFiles commits a file at the first usual path of every
-// file item of team's checklist.
+// file item of team's checklist, and the adoption baseline adopt finish
+// waits for.
 func commitChecklistFiles(t *testing.T, dir, team string) {
 	t.Helper()
+	writeFile(t, dir, AdoptionPath, baselineDoc(t, dir))
+	run(t, dir, "add", AdoptionPath)
 	for _, it := range Checklist {
 		if it.Kind != KindFile || it.Level(team) == "" {
 			continue
@@ -49,7 +53,24 @@ func commitChecklistFiles(t *testing.T, dir, team string) {
 		writeFile(t, dir, rel, "# "+it.Title+"\n")
 		run(t, dir, "add", rel)
 	}
-	run(t, dir, "commit", "-q", "-m", "docs: checklist files")
+	commitAt(t, dir, "docs: checklist files", adoptedAt.Add(time.Minute))
+}
+
+// baselineDoc is an adoption baseline adopted at HEAD of dir.
+func baselineDoc(t *testing.T, dir string) string {
+	t.Helper()
+	return "---\nadopted-at: " + run(t, dir, "rev-parse", "HEAD") + "\n---\n# Adoption baseline\n"
+}
+
+// commitAt commits what is staged in dir with commit time when, such as
+// after adoptedAt, when the tests decide gaps, whatever the clock says.
+func commitAt(t *testing.T, dir, msg string, when time.Time) {
+	t.Helper()
+	cmd := exec.Command("git", "-C", dir, "commit", "-q", "-m", msg)
+	cmd.Env = append(os.Environ(), "GIT_COMMITTER_DATE="+when.Format(time.RFC3339))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v %s", err, out)
+	}
 }
 
 func adoptFinish(s *state.Store) (AdoptFinished, error) {

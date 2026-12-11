@@ -379,11 +379,43 @@ func TestStatusOfAnAdoptionUnderWay(t *testing.T) {
 		rec.Adoption.Gaps[i].Choice, rec.Adoption.Gaps[i].At = rec.Adoption.Gaps[i].Recommended, created
 	}
 	r = Status(&rec, reg, nil, time.Now())
-	if text := r.Text(); !strings.Contains(text, "adoption gaps: 3, all decided\n") {
+	if text := r.Text(); !strings.Contains(text, "adoption gaps: 3, all decided\nadoption baseline: handbook/product/adoption.md not committed\n") {
 		t.Errorf("status with every gap decided:\n%s", text)
 	}
+	// The decisions are applied first, then the reverse docs and the
+	// baseline are written, then the project goes live.
+	r.Apply = []string{"branch.base", "release.process"}
+	if next := r.Next(); next != "apply the decided values of branch.base, release.process and the handbook layout on a branch other than the base, after a dry run: hrk project adopt apply demo-app --dry-run, then hrk project adopt apply demo-app" {
+		t.Errorf("next with the decisions not applied = %q", next)
+	}
+	r.Apply = nil
+	if next := r.Next(); !strings.HasPrefix(next, "apply the handbook layout on a branch other than the base") {
+		t.Errorf("next with the layout not adopted = %q", next)
+	}
+	r.ApplyErr = "gaps A1 and A4 record different values for release.process"
+	if next := r.Next(); next != r.ApplyErr {
+		t.Errorf("next with gaps that clash = %q", next)
+	}
+	rec.Handbook = HandbookVersion
+	r = Status(&rec, reg, nil, time.Now())
+	if next := r.Next(); next != "write the reverse docs, then the adoption baseline, on a branch other than the base: hrk project run adopt-docs --project demo-app, then hrk project run adopt-baseline --project demo-app (it waits for the docs runner)" {
+		t.Errorf("next with the decisions applied = %q", next)
+	}
+	docs := &task.Task{ID: "t11", Project: "demo-app", Stage: AdoptDocsStage, Status: task.Done, CreatedAt: created.Add(2 * time.Hour)}
+	if next := Status(&rec, reg, []*task.Task{docs}, time.Now()).Next(); next != "record the adoption baseline on this branch: hrk project run adopt-baseline --project demo-app" {
+		t.Errorf("next with the reverse docs written = %q", next)
+	}
+	baseline := &task.Task{ID: "t12", Project: "demo-app", Stage: AdoptBaselineStage, Status: task.Failed, CreatedAt: created.Add(3 * time.Hour)}
+	if next := Status(&rec, reg, []*task.Task{docs, baseline}, time.Now()).Next(); !strings.HasPrefix(next, "HEAD holds no handbook/product/adoption.md, and the baseline runner t12 is failed") {
+		t.Errorf("next with the baseline runner failed = %q", next)
+	}
+	r = Status(&rec, reg, []*task.Task{docs, baseline}, time.Now())
+	r.Baseline = true
 	if next := r.Next(); !strings.Contains(next, "hrk project adopt finish demo-app") {
-		t.Errorf("next with every gap decided = %q", next)
+		t.Errorf("next with the baseline committed = %q", next)
+	}
+	if text := r.Text(); !strings.Contains(text, "adoption baseline: handbook/product/adoption.md committed\n") {
+		t.Errorf("status with the baseline committed:\n%s", text)
 	}
 	// A runner at work comes first.
 	running := &task.Task{ID: "t10", Project: "demo-app", Stage: AdoptAuditStage, Status: task.Running, CreatedAt: created.Add(time.Hour)}

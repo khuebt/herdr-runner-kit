@@ -187,9 +187,20 @@ type StageData struct {
 	NewApprovalDir string
 	ArchiveTag     string
 	SpecVersion    string
-	// Facts is the adopt-audit runner's input: the facts survey of the
+	// Facts is the input of the adoption runners: the facts survey of the
 	// repository, already fenced as untrusted data.
 	Facts string
+	// The inputs of the adopt-docs and adopt-baseline runners: the
+	// decided gaps fenced as untrusted data, the adoption audit's
+	// audit.md ("none" when it is gone) and the template of the file the
+	// stage writes, fenced.
+	Gaps        string
+	AuditReport string
+	DocTemplate string
+	// AsBuilt and AdoptionDoc are where an adopted repository keeps the
+	// description of its current behaviour and its adoption baseline.
+	AsBuilt     string
+	AdoptionDoc string
 }
 
 // NewStageData builds the template data of rec's project in root.
@@ -202,7 +213,7 @@ func NewStageData(rec Record, root string, tools Tools, notes string, now time.T
 		Tools:    tools, Share: rec.Share,
 		Notes: strings.TrimSpace(notes), Today: now.Format(time.DateOnly),
 		Requirements: RequirementsPath, NewChangesDir: GraduatedChangesDir, NewApprovalDir: GraduatedApprovalDir,
-		ArchiveTag: ArchiveTag,
+		ArchiveTag: ArchiveTag, AsBuilt: AsBuiltPath, AdoptionDoc: AdoptionPath,
 	}
 	if rec.Graduated != nil {
 		d.Spec, d.Prototype, d.ArchiveTag, d.Graduated = RequirementsPath, "", rec.Graduated.Tag, true
@@ -387,6 +398,12 @@ type preambleData struct {
 	// the project's commit.format that places it; TicketKey is empty when
 	// none is recorded for this runner.
 	TicketKey, CommitFormat string
+	// KeepAsBuilt is set on a live project whose HEAD holds the as-built
+	// description, which a runner keeps true as it changes behaviour;
+	// AsBuiltBase is the base branch its built-on is the merge base with,
+	// "" when it is unknown.
+	KeepAsBuilt bool
+	AsBuiltBase string
 	writeRules
 }
 
@@ -580,14 +597,23 @@ func Preamble(h task.Harness, rec Record, root, stage, ticket string, code bool)
 		Stage:     stage, Code: code, BriefDir: BriefDir, Charter: CharterPath, Banned: bannedSkills,
 		writeRules: defaultWriteRules(),
 	}
-	if rec.Live() {
-		// A standard that cannot be read records no path.
-		values, _ := CommittedProcess(context.Background(), root)
-		d.writeRules = liveWriteRules(context.Background(), root, values)
-	}
 	name := stage
 	if m, tmpl, ok := milestoneStage(stage); ok {
 		name, d.Milestone, d.MilestoneDir, d.PlanPath = tmpl, m, MilestoneDir(m), MilestonePlanPath(m)
+	}
+	var values map[string]string
+	if rec.Live() || adoptWritesHandbook(name) {
+		// A standard that cannot be read records no path.
+		values, _ = CommittedProcess(context.Background(), root)
+		d.writeRules = liveWriteRules(context.Background(), root, values)
+	}
+	if rec.Live() {
+		// A runner that changes what the as-built description says keeps
+		// it true in the same branch.
+		if _, ok, err := committedFile(context.Background(), root, AsBuiltPath); err == nil && ok {
+			d.KeepAsBuilt = true
+			d.AsBuiltBase, _ = liveBase(context.Background(), root, rec.Name, values)
+		}
 	}
 	if name == GatePack {
 		// The pack runner writes the version after the committed ones, as

@@ -1,0 +1,201 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/khuebt/herdr-runner-kit/internal/project"
+)
+
+// adoptGaps holds a gap for the user about a process value, one that
+// records the base branch and one whose area is no process key.
+const adoptGaps = `gaps:
+  - id: A1
+    area: release.process
+    documented: release/M<n> branches
+    actual: PRs merge into main and deploy.sh pulls main
+    evidence: deploy.sh:3
+    options: [keep, move]
+    recommended: keep
+    value: PR into main, deploy with deploy.sh
+    human: true
+  - id: A2
+    area: branch.base
+    documented: nothing
+    actual: PRs target main
+    evidence: "facts: origin/HEAD -> origin/main"
+    options: [keep, skip]
+    recommended: keep
+    value: main
+    human: false
+  - id: A3
+    area: deploy
+    documented: nothing
+    actual: deploy.sh runs git pull on the server
+    evidence: deploy.sh:1
+    options: [keep]
+    recommended: keep
+    value: deploy.sh on the server
+    human: false
+`
+
+func TestProjectAdoptApplyAndStages(t *testing.T) {
+	r, dir := adoptRunner(t)
+	t.Setenv("HRK_TASK", "")
+	gitIn(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+	gitIn(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	if _, err := runCLI("project", "register", dir, "--name", "demo-app", "--team", "solo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI(append([]string{"project", "process", "set", "--project", "demo-app"}, processArgs(project.TeamSolo, "branch.base", "release.process")...)...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI("project", "adopt", "apply", "demo-app"); err == nil || !strings.Contains(err.Error(), "holds no adoption audit's gaps yet") {
+		t.Fatalf("apply before the audit: %v", err)
+	}
+	gaps := filepath.Join(t.TempDir(), project.GapsFile)
+	if err := os.WriteFile(gaps, []byte(adoptGaps), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI("project", "adopt", "decide", "demo-app", "--import-gaps", gaps); err != nil {
+		t.Fatal(err)
+	}
+	// The stages wait for every gap to be decided.
+	if _, err := runStage(t.Context(), r, stageRun{Project: "demo-app", Stage: project.AdoptDocsStage, Cwd: dir}); err == nil ||
+		!strings.Contains(err.Error(), "undecided adoption gap(s)") {
+		t.Fatalf("docs runner with gaps undecided: %v", err)
+	}
+	if _, err := runIn("A1 keep\n", "project", "adopt", "decide", "demo-app", "--stdin", "--accept-recommended"); err != nil {
+		t.Fatal(err)
+	}
+	// A value set after the decision is replaced, and apply says so.
+	if _, err := runCLI("project", "process", "set", "--project", "demo-app", "release.process=human set value"); err != nil {
+		t.Fatal(err)
+	}
+	head := gitIn(t, dir, "rev-parse", "HEAD")
+
+	out, err := runCLI("project", "adopt", "apply", "demo-app", "--dry-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"would record branch.base=main\nwould record release.process: human set value -> PR into main, deploy with deploy.sh\n",
+		"note: A3 deploy is not a process key; the baseline lists it\n", "add    handbook/foundation/architecture.md\n",
+		"dry run: would record 2 value(s) and change ", "note: apply would refuse now: demo-app is going live and its main checkout " + dir + " is on the base branch main",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry run lacks %q:\n%s", want, out)
+		}
+	}
+	if gitIn(t, dir, "rev-parse", "HEAD") != head {
+		t.Fatal("a dry run committed")
+	}
+	if out, err := runCLI("project", "adopt", "apply", "demo-app"); err == nil || !strings.Contains(err.Error(), "on the base branch main") ||
+		!strings.Contains(err.Error(), "switch -c <branch>") || strings.Contains(out, "recorded") || strings.Contains(out, "note:") {
+		t.Fatalf("apply on the base branch: %q %v", out, err)
+	}
+	if out, err := runCLI("project", "status", "demo-app"); err != nil || !strings.Contains(out, "next: apply the decided values of branch.base, release.process and the handbook layout") {
+		t.Fatalf("status before apply: %q %v", out, err)
+	}
+
+	// Each stage's runner commits in the main checkout, never on the base.
+	if _, err := runStage(t.Context(), r, stageRun{Project: "demo-app", Stage: project.AdoptBaselineStage, Cwd: dir}); err == nil ||
+		!strings.Contains(err.Error(), "the adopt-baseline runner commits in the main checkout") {
+		t.Fatalf("baseline runner on the base branch: %v", err)
+	}
+
+	gitIn(t, dir, "switch", "-q", "-c", "chore/adopt")
+	out, err = runCLI("project", "adopt", "apply", "demo-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"recorded branch.base=main\n", "recorded release.process: human set value -> PR into main, deploy with deploy.sh\n",
+		"committed 2 value(s) in handbook/foundation/process.md: ",
+		"handbook file(s); committed in ", "process of demo-app: ",
+		"next: write the reverse docs, then the baseline, on this branch: hrk project run adopt-docs --project demo-app, then hrk project run adopt-baseline --project demo-app\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("apply lacks %q:\n%s", want, out)
+		}
+	}
+	if out, err := runCLI("project", "adopt", "apply", "demo-app"); err != nil || !strings.Contains(out, "nothing to apply") {
+		t.Fatalf("apply again: %q %v", out, err)
+	}
+	if out, err := runCLI("project", "status", "demo-app"); err != nil || !strings.Contains(out, "next: write the reverse docs, then the adoption baseline") ||
+		!strings.Contains(out, "adoption baseline: handbook/product/adoption.md not committed\n") {
+		t.Fatalf("status after apply: %q %v", out, err)
+	}
+
+	var notes []string
+	warn := func(line string) { notes = append(notes, line) }
+	docs, err := runStage(t.Context(), r, stageRun{Project: "demo-app", Stage: project.AdoptDocsStage, Cwd: dir, Warn: warn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := runStage(t.Context(), r, stageRun{Project: "demo-app", Stage: project.AdoptBaselineStage, Cwd: dir, Warn: warn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if docs.Kind != "report" || docs.UseWorktree || docs.Cwd != dir || !docs.Keep || !strings.Contains(docs.Prompt, `"Accepted, ghi lại lúc adopt"`) {
+		t.Errorf("docs task = %+v", docs)
+	}
+	if !slices.Contains(baseline.After, docs.ID) || !strings.Contains(baseline.Prompt, "git merge-base HEAD main") {
+		t.Errorf("baseline task: after %v\n%s", baseline.After, baseline.Prompt)
+	}
+	if !slices.ContainsFunc(notes, func(n string) bool { return strings.Contains(n, "adopt-baseline waits for "+docs.ID) }) {
+		t.Errorf("notes = %q", notes)
+	}
+}
+
+func TestProjectAdoptStale(t *testing.T) {
+	_, dir := adoptRunner(t)
+	t.Setenv("HRK_TASK", "")
+	if _, err := runCLI("project", "register", dir, "--name", "demo-app", "--team", "solo"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runCLI("project", "adopt", "stale", "demo-app"); err != nil || out != "demo-app holds no "+project.AsBuiltPath+" at HEAD; nothing to check\n" {
+		t.Fatalf("stale without a description: %q %v", out, err)
+	}
+	commitFiles(t, dir, map[string]string{"src/orders.ts": "pay()\n"})
+	built := gitIn(t, dir, "rev-parse", "HEAD")
+	commitFiles(t, dir, map[string]string{project.AsBuiltPath: "---\nbuilt-on: " + built + "\n---\n# As built\n\n" +
+		"## Orders\n- Paid by card. Evidence: `src/orders.ts:1`\n## Billing\n- Invoices: không rõ\n"})
+	out, err := runCLI("project", "adopt", "stale", "demo-app")
+	since := gitIn(t, dir, "rev-parse", "HEAD")
+	if err != nil || out != project.AsBuiltPath+" of demo-app: built on "+built[:12]+", last changed in "+since[:12]+", 1 evidence file(s); 0 stale, 1 current, 1 without evidence\nwithout evidence: Billing\n" {
+		t.Fatalf("stale on a fresh description: %q %v", out, err)
+	}
+	commitFiles(t, dir, map[string]string{"src/orders.ts": "pay(card)\n"})
+	change := gitIn(t, dir, "rev-parse", "--short", "HEAD")
+	out, err = runCLI("project", "adopt", "stale", "demo-app")
+	if err == nil || err.Error() != "1 section(s) of "+project.AsBuiltPath+" are stale" ||
+		!strings.Contains(out, "stale ## Orders: src/orders.ts changed in "+change+"\n") || !strings.Contains(out, "next: update the stale sections") {
+		t.Fatalf("stale after a change: %q %v", out, err)
+	}
+
+	// Missing evidence and a built-on that is no commit are reported, and
+	// neither makes the description stale.
+	zero := strings.Repeat("0", 40)
+	commitFiles(t, dir, map[string]string{project.AsBuiltPath: "---\nbuilt-on: " + zero + "\n---\n# As built\n\n" +
+		"## Orders\n- Paid by card. Evidence: `src/orders.ts:1`\n## Exports\n- CSV. Evidence: `src/export.ts`\n"})
+	out, err = runCLI("project", "adopt", "stale", "demo-app")
+	if err != nil || !strings.Contains(out, "warning: built-on "+zero+" of "+project.AsBuiltPath+" is no commit of this repository") ||
+		!strings.Contains(out, "missing evidence ## Exports: src/export.ts\n") || strings.Contains(out, "stale ##") {
+		t.Fatalf("stale with missing evidence: %q %v", out, err)
+	}
+}
+
+// A live project runs neither adoption stage: its docs and baseline come
+// before it goes live.
+func TestProjectRunAdoptStagesRefusedOnALiveProject(t *testing.T) {
+	r, dir := liveRunner(t)
+	for _, stage := range []string{project.AdoptDocsStage, project.AdoptBaselineStage} {
+		if _, err := runStage(t.Context(), r, stageRun{Project: "demo-app", Stage: stage, Cwd: dir}); err == nil || !strings.Contains(err.Error(), "live project") {
+			t.Errorf("%s on a live project: %v", stage, err)
+		}
+	}
+}

@@ -34,12 +34,18 @@ func newProjectAdoptCommand() *cobra.Command {
 			"runner reads the facts survey and the repository's docs, runs the repository's own " +
 			"checks through hrk heavy when that is safe, commits nothing, and writes audit.md and " +
 			"gaps.yaml in its out folder. Import the gaps and record the user's decisions with " +
-			"decide, record the process standard, then make the project live with finish. A path " +
-			"named like a subcommand (facts, decide, finish) is given as ./<name>.",
+			"decide, apply them on a branch other than the base with apply, write the reverse docs " +
+			"and the baseline with project run adopt-docs and adopt-baseline, then make the project " +
+			"live with finish. A path named like a subcommand (facts, decide, apply, stale, finish) " +
+			"is given as ./<name>.",
 		Example: `  hrk project adopt ~/code/shop --team small
   hrk project adopt decide shop --import-gaps <out folder>/gaps.yaml
   printf 'A1 keep "PR into main, deploy with deploy.sh"\n' | hrk project adopt decide shop --stdin
-  hrk project adopt decide shop --accept-recommended`,
+  hrk project adopt decide shop --accept-recommended
+  hrk project adopt apply shop --dry-run
+  hrk project run adopt-docs --project shop
+  hrk project run adopt-baseline --project shop
+  hrk project adopt finish shop`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
@@ -62,7 +68,8 @@ func newProjectAdoptCommand() *cobra.Command {
 	f.StringVar(&o.Name, "name", "", "project name of a repository not registered yet (default: the committed record's name, else the folder name)")
 	f.StringVar(&o.Agent, "agent", "", "agent spec harness[:model[:effort]] of the audit runner, overriding its kind's default")
 	f.StringVar(&o.Language, "language", "", "language of the audit runner's report summaries and questions")
-	cmd.AddCommand(newProjectAdoptFactsCommand(), newProjectAdoptDecideCommand(), newProjectAdoptFinishCommand())
+	cmd.AddCommand(newProjectAdoptFactsCommand(), newProjectAdoptDecideCommand(), newProjectAdoptApplyCommand(),
+		newProjectAdoptStaleCommand(), newProjectAdoptFinishCommand())
 	return cmd
 }
 
@@ -416,13 +423,170 @@ func printFacts(out io.Writer, f project.Facts, asJSON bool) error {
 	return err
 }
 
+func newProjectAdoptApplyCommand() *cobra.Command {
+	var dryRun bool
+	cmd := &cobra.Command{
+		Use:   "apply [name] [--dry-run]",
+		Short: "Record the decided adoption gaps in the process standard, then adopt the handbook layout",
+		Long: "apply records, with process set, the value of each decided gap (keep or move) whose area " +
+			"is a process key and whose value the committed process standard does not hold yet, then " +
+			"runs handbook apply: the missing handbook files and sections, never overwriting, moving or " +
+			"renaming a file. Each commits its files alone in the main checkout. A gap decided skip, one " +
+			"whose decision records no value and one whose area is not a process key record nothing; the " +
+			"adopt-baseline runner lists them in " + project.AdoptionPath + ". It refuses on a live or " +
+			"graduated project; before the audit's gaps are imported; while the newest audit's gaps are " +
+			"not imported, a gap is undecided, two gaps record different values for one key or an audit " +
+			"runs; without a team size; and while the main checkout is busy, on a detached HEAD or on the " +
+			"base branch, which takes merged work only, printing the command that creates a branch named " +
+			"as branch.pattern says. A decided value replaces a different committed one, such as one set " +
+			"with process set after the decision; the output prints it as key: old -> new. Running it again " +
+			"records nothing new. --dry-run prints the values and the handbook steps, says why apply would " +
+			"refuse in the checkout as it is, busy included, and changes nothing.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+				return err
+			}
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			store, p, err := openProject(name)
+			if err != nil {
+				return err
+			}
+			a, err := project.ApplyAdoption(cmd.Context(), store, p.Name, dryRun)
+			printAdoptApplied(cmd.OutOrStdout(), p.Name, a, dryRun, err == nil)
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print what would change and change nothing")
+	return cmd
+}
+
+// printAdoptApplied prints what adopt apply recorded, or would record on
+// a dry run, and the next step once it succeeded. After a failure it
+// prints only what was committed before it.
+func printAdoptApplied(out io.Writer, name string, a project.AdoptApplied, dryRun, ok bool) {
+	verb := "recorded"
+	if dryRun {
+		verb = "would record"
+	}
+	if ok || a.ProcessCommit != "" {
+		for _, k := range a.Keys() {
+			if was, ok := a.Replaced[k]; ok {
+				fmt.Fprintf(out, "%s %s: %s -> %s\n", verb, k, was, a.Values[k])
+				continue
+			}
+			fmt.Fprintf(out, "%s %s=%s\n", verb, k, a.Values[k])
+		}
+	}
+	if a.ProcessCommit != "" {
+		fmt.Fprintf(out, "committed %d value(s) in %s: %s\n", len(a.Values), project.ProcessPath, shortCommit(a.ProcessCommit))
+	}
+	if ok {
+		for _, g := range a.Other {
+			fmt.Fprintf(out, "note: %s %s is not a process key; the baseline lists it\n", g.ID, g.Area)
+		}
+	}
+	if ok || a.Handbook.Commit != "" {
+		for _, st := range a.Handbook.Steps {
+			if st.Action != project.HandbookKeep {
+				fmt.Fprintln(out, st.Line())
+			}
+		}
+	}
+	if a.Handbook.Commit != "" {
+		fmt.Fprintf(out, "changed %d handbook file(s); committed in %s\n", a.Handbook.Changes(), shortCommit(a.Handbook.Commit))
+	}
+	if !ok {
+		return
+	}
+	if dryRun {
+		fmt.Fprintf(out, "dry run: would record %d value(s) and change %d handbook file(s); nothing was changed\n", len(a.Values), a.Handbook.Changes())
+		if a.Refusal != "" {
+			fmt.Fprintf(out, "note: apply would refuse now: %s\n", a.Refusal)
+		}
+		return
+	}
+	if len(a.Values) == 0 && a.Handbook.Commit == "" {
+		fmt.Fprintln(out, "nothing to apply: the process standard holds the decided values and the handbook follows the layout")
+	}
+	if a.Handbook.Check.Project != "" {
+		printProcess(out, a.Handbook.Check)
+	}
+	fmt.Fprintf(out, "next: write the reverse docs, then the baseline, on this branch: hrk project run %s --project %s, then hrk project run %s --project %s\n",
+		project.AdoptDocsStage, name, project.AdoptBaselineStage, name)
+}
+
+func newProjectAdoptStaleCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "stale [name]",
+		Short: "Name the sections of the as-built description whose evidence changed since it was checked",
+		Long: "stale reads " + project.AsBuiltPath + " committed at HEAD: in each \"## \" section the " +
+			"paths in backticks after \"Evidence:\", and its front matter built-on, the merge base with the " +
+			"base branch it was written on. The description describes the tree of the commit that last " +
+			"changed it, so a section is stale when one of its evidence files differs between that commit " +
+			"and HEAD; stale names the commits since that touched each changed file. A description merged " +
+			"together with its change therefore stays current, squash merges included. A cited file the " +
+			"repository holds neither there nor at HEAD is listed as missing evidence, which makes no " +
+			"section stale. built-on that is no commit of HEAD's history only adds a warning. It changes " +
+			"nothing, prints nothing to update when HEAD holds no description, and exits non-zero while a " +
+			"section is stale. Update the description in the same pull request as a change that alters it, " +
+			"and commit it last.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			_, p, err := openProject(name)
+			if err != nil {
+				return err
+			}
+			st, err := project.CheckAsBuilt(cmd.Context(), p.Path)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if !st.Found {
+				_, err := fmt.Fprintf(out, "%s holds no %s at HEAD; nothing to check\n", p.Name, project.AsBuiltPath)
+				return err
+			}
+			fmt.Fprintf(out, "%s of %s: built on %s, last changed in %s, %d evidence file(s); %d stale, %d current, %d without evidence\n",
+				project.AsBuiltPath, p.Name, shortCommit(st.BuiltOn), shortCommit(st.Since), st.Files, len(st.Stale), len(st.Current), len(st.Unchecked))
+			if st.Warning != "" {
+				fmt.Fprintf(out, "warning: %s\n", st.Warning)
+			}
+			for _, line := range st.Lines() {
+				fmt.Fprintf(out, "stale %s\n", line)
+			}
+			for _, line := range st.MissingLines() {
+				fmt.Fprintf(out, "missing evidence %s\n", line)
+			}
+			if len(st.Unchecked) > 0 {
+				fmt.Fprintf(out, "without evidence: %s\n", strings.Join(st.Unchecked, ", "))
+			}
+			if len(st.Cut) > 0 {
+				fmt.Fprintf(out, "unchecked: more than %d evidence files cited; sections not fully checked: %s\n", project.MaxEvidenceFiles, strings.Join(st.Cut, ", "))
+			}
+			if len(st.Stale) == 0 {
+				return nil
+			}
+			fmt.Fprintf(out, "next: update the stale sections and their evidence in the pull request that changed them, set built-on to the merge base with the base branch and commit the description last\n")
+			return fmt.Errorf("%d section(s) of %s are stale", len(st.Stale), project.AsBuiltPath)
+		},
+	}
+}
+
 func newProjectAdoptFinishCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "finish [name]",
 		Short: "Turn a registered project into a live project",
 		Long: "finish records that the project is live, with the commit at HEAD of its main checkout " +
 			"and the time, then commits the kit's rendered records (handbook/product/project.md and " +
-			"the files beside it) alone. It refuses while the process standard misses a required " +
+			"the files beside it) alone. It refuses while HEAD holds no adoption baseline (" +
+			project.AdoptionPath + ", which the adopt-baseline runner writes); while the process standard misses a required " +
 			"item, counting the files a new project's scaffold milestone would write as missing; " +
 			"while the latest adopt-audit runner is done but its gaps are not imported, or an " +
 			"imported gap is undecided (see adopt decide); " +

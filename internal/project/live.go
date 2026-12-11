@@ -21,10 +21,11 @@ var DiscoveryStages = []string{"intake", "spec", "ux", "design", "architecture",
 func IsDiscoveryStage(stage string) bool { return slices.Contains(DiscoveryStages, stage) }
 
 // LiveRefusedStage reports whether project run refuses stage on a live
-// project: a discovery stage, the change request stage, graduation or the
-// adoption audit, whose gaps are decided before the project goes live.
+// project: a discovery stage, the change request stage, graduation or an
+// adoption stage, whose audit, docs and baseline come before the project
+// goes live.
 func LiveRefusedStage(stage string) bool {
-	return IsDiscoveryStage(stage) || stage == "change" || stage == GraduateStage || stage == AdoptAuditStage
+	return IsDiscoveryStage(stage) || stage == "change" || stage == GraduateStage || stage == AdoptAuditStage || adoptWritesHandbook(stage)
 }
 
 // baseBranchKey is the process value naming the branch merged work lands
@@ -232,7 +233,8 @@ type AdoptFinished struct {
 // the rendered records, at a commit point like a gate outcome. It refuses
 // while the latest adoption audit's gaps are not imported or a gap is
 // undecided; while the process standard, read as a live project reads it,
-// misses a required item; while a milestone is in progress, or a runner of a stage
+// misses a required item; while HEAD holds no adoption baseline; while a
+// milestone is in progress, or a runner of a stage
 // project run refuses on a live project has not ended; and while the main
 // checkout is busy, on the base branch or on a detached HEAD. Planned
 // milestones stay in the record and are not run.
@@ -286,6 +288,9 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	live := rec // the checklist and the base branch as the live project reads them
 	live.Mode = ModeLive
 	if err := RequireProcess(ctx, p.Path, live); err != nil {
+		return AdoptFinished{}, err
+	}
+	if err := baselineError(ctx, p.Path, rec); err != nil {
 		return AdoptFinished{}, err
 	}
 	// Refuse early, under no lock, so the mode is not left recorded but
