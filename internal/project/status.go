@@ -84,6 +84,9 @@ type Report struct {
 	Baseline bool
 	// AsBuiltWarning is AsBuiltWarning for a live project.
 	AsBuiltWarning string
+	// AdoptionUnmerged is AdoptionUnmerged for a live project: the step
+	// that brings the adoption into the base.
+	AdoptionUnmerged string
 	// Drafted is the first request of a live project whose request runner
 	// DraftTask is done, so its card waits for the user, and DraftReport
 	// what that runner reported; Ready is the first request the user made
@@ -203,7 +206,9 @@ func (r Report) Text() string {
 	var b strings.Builder
 	rec := r.Record
 	head := []string{r.Name}
-	if rec != nil {
+	// The type and track steer discovery from a brief; a live project, or
+	// one being adopted, has neither, so its header leaves them out.
+	if rec != nil && !rec.Live() && !r.adopting() {
 		head = append(head, rec.Type+"/"+rec.Track)
 	}
 	head = append(head, r.Path)
@@ -246,7 +251,7 @@ func (r Report) Text() string {
 				b.WriteString(oneLine(q.CheckoutWarning) + "\n")
 			}
 		}
-	} else if rec.Adoption != nil || r.Latest[AdoptAuditStage] != nil {
+	} else if r.adopting() {
 		// An adoption runs no discovery gate and no milestone.
 		stage := "adoption"
 		if strings.HasPrefix(r.Stage, "adopt-") {
@@ -278,6 +283,12 @@ func (r Report) Text() string {
 	}
 	fmt.Fprintf(&b, "next: %s\n", r.Next())
 	return b.String()
+}
+
+// adopting reports whether the project is being adopted: gaps imported,
+// or an adoption audit run.
+func (r Report) adopting() bool {
+	return r.Record != nil && (r.Record.Adoption != nil || r.Latest[AdoptAuditStage] != nil)
 }
 
 // writeLifecycle writes the stage, gates, gate drift, re-approval and
@@ -585,6 +596,9 @@ func (r Report) Next() string {
 // nothing waiting on the user: fill the process standard while it misses
 // a required item, else take the next request.
 func (r Report) liveNext() string {
+	if r.AdoptionUnmerged != "" {
+		return r.AdoptionUnmerged
+	}
 	if next := r.processNext(); next != "" {
 		return next
 	}

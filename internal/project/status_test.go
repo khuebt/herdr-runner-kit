@@ -351,7 +351,7 @@ func TestStatusOfAnAdoptionUnderWay(t *testing.T) {
 	if next := r.Next(); next != "the adoption audit t8 is failed and wrote no gaps to import: read why (hrk show t8), then run it again: hrk project run adopt-audit --project demo-app" {
 		t.Errorf("next with the audit failed = %q", next)
 	}
-	if text := r.Text(); !strings.Contains(text, "\nstage: adopt-audit\n") || strings.Contains(text, "gates:") || strings.Contains(text, "milestone:") {
+	if text := r.Text(); !strings.HasPrefix(text, "demo-app · /work/demo-app\nstage: adopt-audit\n") || strings.Contains(text, "gates:") || strings.Contains(text, "milestone:") {
 		t.Errorf("status with the audit failed:\n%s", text)
 	}
 

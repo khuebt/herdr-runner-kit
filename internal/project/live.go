@@ -128,6 +128,26 @@ func BaseWarning(ctx context.Context, root string, rec Record) string {
 	return ""
 }
 
+// AdoptionUnmerged says, as the step to take, that the base branch of
+// live project rec in root lacks the adoption baseline, so the adoption's
+// branch is not merged yet and every request, cut from the base, would
+// miss the process standard and the handbook; "" when the base holds it,
+// the project is not live or the base is unknown.
+func AdoptionUnmerged(ctx context.Context, root string, rec Record) string {
+	if !rec.Live() {
+		return ""
+	}
+	base, err := committedBase(ctx, root, rec.Name)
+	if err != nil || refHolding(ctx, root, AdoptionPath, base, "origin/"+base) != "" {
+		return ""
+	}
+	from := "the branch adopt finish committed on"
+	if b := HeadBranch(ctx, root); b != "" && b != base && refHolding(ctx, root, AdoptionPath, "HEAD") != "" {
+		from = b
+	}
+	return fmt.Sprintf("merge %s into %s through its pull request: %s lacks %s, and every request's branch is cut from %s", from, base, base, AdoptionPath, base)
+}
+
 // checkLiveBase refuses a commit into the main checkout of a live project
 // while it is on the base branch, which takes merged work only, or on a
 // detached HEAD, where the commit would land on no branch, and says how to
@@ -204,6 +224,13 @@ func (h branchHint) command(root string, values map[string]string) string {
 		cmd += " (or a name as the branch.pattern in " + ProcessPath + " says)"
 	}
 	return cmd
+}
+
+// HeadBranch is the branch the checkout at root is on, "" on a detached
+// HEAD or when git cannot tell.
+func HeadBranch(ctx context.Context, root string) string {
+	b, _ := git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+	return b
 }
 
 // liveSubject opens a refusal of checkLiveBaseWith: rec is a live project,

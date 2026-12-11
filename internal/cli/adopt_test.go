@@ -87,6 +87,9 @@ func TestProjectAdoptFacts(t *testing.T) {
 		len(f.SecretNames) != 1 || f.SecretNames[0] != ".env.local" {
 		t.Fatalf("facts: %+v", f)
 	}
+	if out, err := runCLI("project", "adopt", "facts", dir); err != nil || !strings.HasSuffix(out, "next: register and audit it: hrk project adopt "+dir+" --team <solo|small|large>\n") {
+		t.Fatalf("facts of a path: %v\n%s", err, out)
+	}
 	if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
 		t.Fatalf("facts created the state folder: %v", err)
 	}
@@ -99,7 +102,7 @@ func TestProjectAdoptFacts(t *testing.T) {
 	before := factsSnapshot(t, stateDir)
 	out, err = runCLI("project", "adopt", "facts", "demo-app")
 	if err != nil || !strings.HasPrefix(out, "facts of demo-app ("+dir+")\n") ||
-		!strings.Contains(out, "secret-looking tracked files (names only): .env.local\n") {
+		!strings.Contains(out, "secret-looking tracked files (names only): .env.local\n") || !strings.HasSuffix(out, "next: hrk project status demo-app\n") {
 		t.Fatalf("facts by name: %v\n%s", err, out)
 	}
 	if strings.Contains(out, "never read") {

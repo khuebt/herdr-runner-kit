@@ -326,6 +326,9 @@ func firstLine(out string, err error) string {
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./:=@+-]+$`)
 
+// ShellCommand quotes args for a POSIX shell.
+func ShellCommand(args []string) string { return shellCommand(args) }
+
 // shellCommand quotes args for a POSIX shell.
 func shellCommand(args []string) string {
 	quoted := make([]string, len(args))

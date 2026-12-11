@@ -561,3 +561,31 @@ func mustStage(t *testing.T, name string) Stage {
 	}
 	return st
 }
+
+// Until the adoption's branch is merged into the base, status asks for
+// the merge: every request is cut from the base.
+func TestAdoptionUnmergedAsksForTheMerge(t *testing.T) {
+	s, dir := adoptRepo(t)
+	commitChecklistFiles(t, dir, TeamSolo)
+	run(t, dir, "rm", "-q", AdoptionPath)
+	run(t, dir, "commit", "-q", "-m", "no baseline on main")
+	run(t, dir, "switch", "-q", "-c", "chore/adopt")
+	run(t, dir, "revert", "--no-edit", "HEAD")
+	if _, err := adoptFinish(s); err != nil {
+		t.Fatal(err)
+	}
+	rec := load(t, s)
+	ctx := context.Background()
+	if got := AdoptionUnmerged(ctx, dir, rec); got != "merge chore/adopt into main through its pull request: main lacks "+AdoptionPath+", and every request's branch is cut from main" {
+		t.Errorf("unmerged = %q", got)
+	}
+	r := Report{Name: "demo-app", Record: &rec, AdoptionUnmerged: AdoptionUnmerged(ctx, dir, rec)}
+	if next := r.liveNext(); !strings.HasPrefix(next, "merge chore/adopt into main") {
+		t.Errorf("next = %q", next)
+	}
+	run(t, dir, "switch", "-q", "main")
+	run(t, dir, "merge", "-q", "--ff-only", "chore/adopt")
+	if got := AdoptionUnmerged(ctx, dir, rec); got != "" {
+		t.Errorf("after the merge = %q", got)
+	}
+}

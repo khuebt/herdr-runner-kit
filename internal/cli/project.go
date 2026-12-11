@@ -290,6 +290,7 @@ func projectReport(ctx context.Context, s *state.Store, p state.Project) (projec
 			if rec.Live() {
 				r.Initiatives = project.InitiativeGates(ctx, p.Path, *rec)
 				r.AsBuiltWarning = project.AsBuiltWarning(ctx, p.Path, rec.Name)
+				r.AdoptionUnmerged = project.AdoptionUnmerged(ctx, p.Path, *rec)
 			}
 			c, err := project.CheckProcess(ctx, p.Path, *rec)
 			if err != nil {

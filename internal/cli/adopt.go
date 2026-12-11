@@ -375,7 +375,15 @@ func newProjectAdoptFactsCommand() *cobra.Command {
 				return err
 			}
 			f.Project, f.Warnings = name, append(warnings, f.Warnings...)
-			return printFacts(cmd.OutOrStdout(), f, asJSON)
+			if err := printFacts(cmd.OutOrStdout(), f, asJSON); err != nil || asJSON {
+				return err
+			}
+			next := "hrk project status " + name
+			if name == "" {
+				next = fmt.Sprintf("register and audit it: hrk project adopt %s --team <%s>", project.ShellCommand([]string{dir}), strings.Join(project.Teams, "|"))
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "next: %s\n", next)
+			return err
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the facts as JSON")
@@ -646,6 +654,12 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 			}
 			if d.Snapshot != "" {
 				fmt.Fprintf(out, "records: committed in %s\n", shortCommit(d.Snapshot))
+			}
+			if rec, lerr := project.Load(store, p.Name); lerr == nil {
+				if step := project.AdoptionUnmerged(cmd.Context(), p.Path, rec); step != "" {
+					_, err = fmt.Fprintf(out, "next: %s; then hrk project status %s\n", step, p.Name)
+					return err
+				}
 			}
 			_, err = fmt.Fprintf(out, "next: hrk project status %s\n", p.Name)
 			return err
