@@ -2,7 +2,9 @@ package project
 
 import (
 	"context"
+	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/khuebt/herdr-runner-kit/internal/task"
@@ -434,7 +436,14 @@ func TestLiveCommitsCarryTheBranchTicket(t *testing.T) {
 	if got := run(t, dir, "log", "-1", "--format=%s"); got != "GCD-25: docs(project): sync requests" {
 		t.Errorf("on GCD-25-release-notes: %q", got)
 	}
-	// Another branch gives no ticket at all.
+	var warned strings.Builder
+	noKeyOut, noKeyWarned = &warned, atomic.Bool{}
+	t.Cleanup(func() { noKeyOut = os.Stderr })
+	if warned.Len() != 0 {
+		t.Errorf("warned on a branch with a ticket: %q", warned.String())
+	}
+	// Another branch gives no ticket at all, with one warning since the
+	// format places a key.
 	run(t, dir, "switch", "-q", "-c", "chore/backlog")
 	addRequests(t, s, Request{Key: "GCD-32", Title: "Later too", Status: RequestBacklog, Opened: requestAt})
 	writeFile(t, dir, RequestCardPath("GCD-32"), cardText("GCD-32", "internal"))
@@ -443,5 +452,9 @@ func TestLiveCommitsCarryTheBranchTicket(t *testing.T) {
 	}
 	if got := run(t, dir, "log", "-1", "--format=%s"); got != "docs(project): sync requests" {
 		t.Errorf("on chore/backlog: %q", got)
+	}
+	want := "warning: commit.format places a ticket key, but the current branch carries none as branch.pattern names branches, so this commit carries no key; for one, commit from a branch that does: git -C " + shellCommand([]string{dir}) + " switch -c <a branch named as GCD-<n>-<slug>, with the ticket of this work>\n"
+	if liveMessage(context.Background(), dir, "x"); warned.String() != want {
+		t.Errorf("warning = %q, want it once: %q", warned.String(), want)
 	}
 }

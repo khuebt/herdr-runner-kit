@@ -2,8 +2,12 @@ package project
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 )
 
 // Process values that hold the ticket a kit commit carries. Discovery
@@ -112,22 +116,47 @@ func liveTicket(ctx context.Context, root string, values map[string]string) stri
 	return BranchTicket(BranchPattern(values), branch)
 }
 
-// liveMessage is msg with the ticket liveTicket finds, placed as the
+// noKeyWarned keeps keyedLiveTicket's warning to one per command, and
+// noKeyOut is where it goes.
+var (
+	noKeyWarned atomic.Bool
+	noKeyOut    io.Writer = os.Stderr
+)
+
+// keyedLiveTicket is liveTicket, and when it finds none while
+// commit.format places a key that it does not call optional, it warns
+// once on stderr that the commit carries no key and how to get one.
+func keyedLiveTicket(ctx context.Context, root string, values map[string]string) string {
+	key := liveTicket(ctx, root, values)
+	format := strings.TrimSpace(values["commit.format"])
+	if key != "" || !ticketToken.MatchString(format) || strings.Contains(strings.ToLower(format), "optional") || !noKeyWarned.CompareAndSwap(false, true) {
+		return key
+	}
+	branch := "<a branch named as branch.pattern in " + ProcessPath + " says>"
+	if pattern := BranchPattern(values); pattern != "" {
+		branch = "<a branch named as " + pattern + ", with the ticket of this work>"
+	}
+	fmt.Fprintf(noKeyOut, "warning: commit.format places a ticket key, but the current branch carries none as branch.pattern names branches, so this commit carries no key; for one, commit from a branch that does: git -C %s switch -c %s\n",
+		shellCommand([]string{root}), branch)
+	return key
+}
+
+// liveMessage is msg with the ticket keyedLiveTicket finds, placed as the
 // committed commit.format says.
 func liveMessage(ctx context.Context, root, msg string) string {
 	values, err := CommittedProcess(ctx, root)
 	if err != nil {
 		return msg
 	}
-	return WithTicket(values["commit.format"], liveTicket(ctx, root, values), msg)
+	return WithTicket(values["commit.format"], keyedLiveTicket(ctx, root, values), msg)
 }
 
 // kitMessage is msg with the ticket a kit commit on rec carries, from
-// values: liveTicket's on a live project or one being adopted, else the
+// values: keyedLiveTicket's on a live project or one being adopted, else the
 // discovery ticket.
 func kitMessage(ctx context.Context, root string, rec Record, values map[string]string, msg string) string {
 	if rec.Live() || rec.Adoption != nil {
-		return WithTicket(values["commit.format"], liveTicket(ctx, root, values), msg)
+		return WithTicket(values["commit.format"], keyedLiveTicket(ctx, root, values), msg)
 	}
 	return messageWith(values, "", msg)
 }

@@ -274,7 +274,8 @@ func TestInitiativeGate(t *testing.T) {
 	if d.Version != "v1" || d.Phases != 2 || d.Commit == "" || d.Replaced != "" || commitCount(t, dir) != commits+1 {
 		t.Fatalf("approve: %+v", d)
 	}
-	if msg := run(t, dir, "log", "-1", "--format=%s"); !strings.Contains(msg, "approve initiative ai-agent pack v1") {
+	// GCD-19-ai-agent does not match feat/ABC-<n>-<slug>, so the epic gives the key.
+	if msg := run(t, dir, "log", "-1", "--format=%s"); msg != "GCD-19 docs(project): approve initiative ai-agent pack v1" {
 		t.Errorf("commit message %q", msg)
 	}
 	tree := run(t, dir, "rev-parse", "HEAD:"+InitiativePackDir("ai-agent", 1))

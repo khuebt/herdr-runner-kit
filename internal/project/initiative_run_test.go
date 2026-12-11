@@ -503,7 +503,7 @@ func TestCloseInitiative(t *testing.T) {
 	if got := run(t, dir, "show", "HEAD:"+RequestCardPath("GCD-19")); got != strings.TrimSpace(cardText("GCD-19", "internal")) {
 		t.Errorf("epic card committed:\n%s", got)
 	}
-	if got := run(t, dir, "log", "-1", "--format=%s"); !strings.Contains(got, "close initiative ai-agent") || run(t, dir, "rev-parse", "HEAD^") != before {
+	if got := run(t, dir, "log", "-1", "--format=%s"); got != "GCD-19 docs(project): close initiative ai-agent" || run(t, dir, "rev-parse", "HEAD^") != before {
 		t.Errorf("commit %q", got)
 	}
 	if files := run(t, dir, "show", "--name-only", "--format=", "HEAD"); strings.Contains(files, "CHANGELOG") || strings.Contains(files, "release") {
