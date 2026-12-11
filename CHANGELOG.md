@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.21.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.20.0...v0.21.0) (2026-12-11)
+
+
+### Features
+
+* adopt apply, reverse docs and baseline for live projects ([#138](https://github.com/khuebt/herdr-runner-kit/issues/138)) ([499fe8f](https://github.com/khuebt/herdr-runner-kit/commit/499fe8f928448870802693b80e25c82e34aff2c1))
+* adopt audit stage and adopt decide for live repositories ([#134](https://github.com/khuebt/herdr-runner-kit/issues/134)) ([d5d1c01](https://github.com/khuebt/herdr-runner-kit/commit/d5d1c01c96de9add237ddf58076ba166eccb012c))
+* backlog and changelog writers for live projects ([#139](https://github.com/khuebt/herdr-runner-kit/issues/139)) ([25fe670](https://github.com/khuebt/herdr-runner-kit/commit/25fe670dafe1063933b7e4a826379340475116a4))
+* delta pack and initiative gate for live projects ([#136](https://github.com/khuebt/herdr-runner-kit/issues/136)) ([65f383e](https://github.com/khuebt/herdr-runner-kit/commit/65f383e9d62139c9af4a00bc278bbaaf247cacf9))
+* initiative run and close for live projects ([#140](https://github.com/khuebt/herdr-runner-kit/issues/140)) ([34c97a4](https://github.com/khuebt/herdr-runner-kit/commit/34c97a46bd194737008492235d663de17b33299c))
+* project request intake for live projects ([#135](https://github.com/khuebt/herdr-runner-kit/issues/135)) ([28d4b96](https://github.com/khuebt/herdr-runner-kit/commit/28d4b963410c68e3c2f556d2fbc7f6d5845c5dea))
+* request start, status moves and merged detection for live projects ([#137](https://github.com/khuebt/herdr-runner-kit/issues/137)) ([643df19](https://github.com/khuebt/herdr-runner-kit/commit/643df19ab415d87aae40ebc132eca4f22912e071))
+* write rules for runners on a live project ([#132](https://github.com/khuebt/herdr-runner-kit/issues/132)) ([eba43d1](https://github.com/khuebt/herdr-runner-kit/commit/eba43d16341b67cd350f3eb8a6bac38a24e3e9dd))
+
 ## [0.20.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.19.0...v0.20.0) (2026-12-11)
 
 
