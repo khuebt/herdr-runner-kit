@@ -89,7 +89,7 @@ func TestRefreshWarnsAndRefusesWhenTheFetchFails(t *testing.T) {
 	}
 	now := time.Now()
 	warn := strings.Join(f.Warnings(work, now), "\n")
-	if !strings.Contains(warn, "warning: could not fetch origin: ") || !strings.Contains(warn, "possibly stale (last successful fetch: under a minute ago)") {
+	if !strings.Contains(warn, "warning: could not fetch origin: fatal: ") || !strings.Contains(warn, "possibly stale (last successful fetch: under a minute ago)") {
 		t.Errorf("warnings: %s", warn)
 	}
 	err := f.Refusal(work, false, now)
@@ -101,6 +101,60 @@ func TestRefreshWarnsAndRefusesWhenTheFetchFails(t *testing.T) {
 	}
 	if !strings.Contains(f.Line(), "(possibly stale: the fetch failed)") {
 		t.Errorf("line: %s", f.Line())
+	}
+}
+
+// A tag the remote moved is not taken, and leaves the branches fresh: the
+// refs are not stale, the note says why, and fetch.prune prunes nothing.
+func TestRefreshWithAMovedTag(t *testing.T) {
+	seed, bare, work := remoteRepo(t)
+	ctx := context.Background()
+	run(t, seed, "push", "-q", bare, "main:gone")
+	advance(t, seed, bare, 1, "prod")
+	run(t, work, "fetch", "-q", "--tags", "origin")
+	run(t, work, "config", "fetch.prune", "true")
+	run(t, seed, "tag", "-f", "prod", "HEAD~1")
+	run(t, seed, "push", "-q", "-f", bare, "refs/tags/prod", ":gone")
+	upstream := advance(t, seed, bare, 1, "v2")
+	f := Refresh(ctx, work, map[string]string{baseBranchKey: "main"})
+	if !f.Fetched || f.Stale() || f.Commit != upstream || !strings.Contains(f.TagError, "prod") {
+		t.Fatalf("refresh: %+v", f)
+	}
+	if f.Refusal(work, false, time.Now()) != nil {
+		t.Error("a moved tag refuses")
+	}
+	if warn := strings.Join(f.Warnings(work, time.Now()), "\n"); !strings.Contains(warn, "note: some tags of origin were not updated (") {
+		t.Errorf("warnings: %s", warn)
+	}
+	if !strings.Contains(run(t, work, "tag", "--list"), "v2") {
+		t.Error("the new tag was not fetched")
+	}
+	if !strings.Contains(run(t, work, "branch", "-r"), "origin/gone") {
+		t.Error("the fetch pruned a remote-tracking branch")
+	}
+}
+
+// Several remotes, none origin and none the base's: the kit cannot tell
+// which to fetch, so it warns, names them and refuses the steps that write.
+func TestRefreshWithAnAmbiguousRemote(t *testing.T) {
+	_, bare, work := remoteRepo(t)
+	run(t, work, "remote", "rename", "origin", "upstream")
+	run(t, work, "remote", "add", "fork", bare)
+	run(t, work, "config", "--unset", "branch.main.remote")
+	f := Refresh(context.Background(), work, map[string]string{baseBranchKey: "main"})
+	if !f.Stale() || f.Fetched || strings.Join(f.Remotes, ",") != "fork,upstream" {
+		t.Fatalf("refresh: %+v", f)
+	}
+	if warn := strings.Join(f.Warnings(work, time.Now()), "\n"); !strings.Contains(warn, "warning: the remote of the base branch main is ambiguous: the repository has the remotes fork, upstream") {
+		t.Errorf("warnings: %s", warn)
+	}
+	err := f.Refusal(work, false, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "config branch.main.remote <remote>, or pass --allow-stale-refs") {
+		t.Errorf("refusal: %v", err)
+	}
+	run(t, work, "config", "branch.main.remote", "upstream")
+	if f := Refresh(context.Background(), work, map[string]string{baseBranchKey: "main"}); !f.Fetched || f.Ref != "upstream/main" {
+		t.Errorf("with the branch remote set: %+v", f)
 	}
 }
 

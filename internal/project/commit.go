@@ -303,7 +303,15 @@ func leftLock(ctx context.Context, root string) string {
 // children stop with it; whatever is left of the group after WaitDelay is
 // killed.
 func gitCombined(ctx context.Context, root string, args ...string) (string, error) {
+	return gitGroup(ctx, root, nil, args...)
+}
+
+// gitGroup is gitCombined with env added to the environment.
+func gitGroup(ctx context.Context, root string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", root}, args...)...)
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return signalGroup(cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = time.Second
