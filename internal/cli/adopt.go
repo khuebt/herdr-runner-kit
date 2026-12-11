@@ -414,8 +414,9 @@ func newProjectAdoptFactsCommand() *cobra.Command {
 			"process standard, else the prefix most commits hold); the merge style of the default branch; " +
 			"the docs found at their usual paths; the CI files; the scripts of the root package.json; the " +
 			"migration folders and their newest entry; whether plans/ and docs/ are git-ignored; and the " +
-			"names of tracked files that look like secrets, never their contents. It spawns nothing and " +
-			"writes nothing: no file, record or registry entry. It reads the registry file alone and never " +
+			"names of tracked files that look like secrets, never their contents. It spawns no runner and " +
+			"writes no file, record or registry entry; the fetch updates only the remote-tracking refs, tags " +
+			"and FETCH_HEAD. It reads the registry file alone and never " +
 			"creates, locks or migrates the kit's state folder; a registry it cannot read only warns. " +
 			"It first fetches the base branch's remote and prints the origin/<base> commit it describes; " +
 			"a failed fetch only warns.",
@@ -503,13 +504,15 @@ func printFacts(out io.Writer, f project.Facts, asJSON bool) error {
 
 // fetchHelp says how the adoption steps bring the base up to date.
 const fetchHelp = "Every adopt step that reads or decides from the repository first fetches the remote " +
-	"of the base branch (branch.<base>.remote, else origin) with its tags: git fetch --quiet --tags, " +
-	"with a timeout and no prompt; never a pull, merge, checkout, rebase or prune, and the working tree " +
+	"of the base branch (branch.<base>.remote, else origin, else the only remote): its branches, then " +
+	"its tags in a separate step that never moves a local tag, with a timeout, no prompt and " +
+	"--no-prune; never a pull, merge, checkout or rebase, and the working tree " +
 	"and current branch stay as they are. The base is origin/<base>. When the fetch fails, the steps " +
 	"that only read warn and go on; apply, finish and project run adopt-docs and adopt-baseline refuse " +
 	"unless --allow-stale-refs is given. A local base branch behind its upstream is reported with the " +
 	"command that fast-forwards it; the kit never moves it. A repository with no remote works on its " +
-	"local branches, with a note."
+	"local branches, with a note; several remotes without origin or branch.<base>.remote make it " +
+	"ambiguous, which the steps that write refuse unless --allow-stale-refs is given."
 
 func newProjectAdoptApplyCommand() *cobra.Command {
 	var flagName string
@@ -534,7 +537,7 @@ func newProjectAdoptApplyCommand() *cobra.Command {
 			"globs and files.* paths that match no file at HEAD. A decided value replaces a different committed one, such as one set " +
 			"with process set after the decision; the output prints it as key: old -> new. Running it again " +
 			"records nothing new. --dry-run prints the values and the handbook steps, says why apply would " +
-			"refuse in the checkout as it is, busy included, and changes nothing.",
+			"refuse in the checkout as it is, busy included, and changes nothing but what the fetch updates.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
@@ -751,8 +754,11 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 			"master), which takes merged work only. It also refuses while it cannot tell the base " +
 			"branch; after a failed fetch, unless --allow-stale-refs; while adopted-at or built-on is not " +
 			"the merge base with origin/<base>; while a review.paths glob or files.* path matches no file " +
-			"at HEAD; and while one of the audit's quick checks (checks: in gaps.yaml) passes at the merge " +
-			"base and fails at HEAD. A live project has no gate outcome or milestone, so run finish again to commit " +
+			"at HEAD. The audit's quick checks (checks: in gaps.yaml), kept at import, run only with " +
+			"--run-checks, at HEAD and, when one fails, at the merge base; finish refuses one that passes " +
+			"at the base and fails at HEAD, or that it could not compare, and --skip-checks goes live " +
+			"without them. --update-bases moves adopted-at and built-on to the merge base after a sync " +
+			"merge when the files they cite did not change. A live project has no gate outcome or milestone, so run finish again to commit " +
 			"its later record changes (decisions, backlog, team, dependencies, change requests, " +
 			"handbook adoption), or the records a failed commit left out.",
 		Args: cobra.MaximumNArgs(1),
