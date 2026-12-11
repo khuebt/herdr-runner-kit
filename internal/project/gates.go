@@ -125,11 +125,11 @@ func committedPackIn(ctx context.Context, root, dir string) (int, error) {
 // committedFile returns the content of rel at HEAD. ok is false when HEAD
 // does not hold it.
 func committedFile(ctx context.Context, root, rel string) ([]byte, bool, error) {
-	out, err := git(ctx, root, "ls-tree", "--name-only", "HEAD", "--", rel)
+	out, err := git(ctx, root, "ls-tree", "-z", "--name-only", "HEAD", "--", rel)
 	if err != nil {
 		return nil, false, err
 	}
-	if out != rel {
+	if strings.TrimSuffix(out, "\x00") != rel {
 		return nil, false, nil
 	}
 	cmd := exec.CommandContext(ctx, "git", "-C", root, "show", "HEAD:"+rel)
@@ -180,6 +180,9 @@ type GateState struct {
 	// holds the pack folder the outcome was recorded for, renamed or
 	// deleted since; Changed is then set too.
 	Missing bool
+	// Layout is where an initiative's packs live; set only by
+	// ReadInitiativeGate.
+	Layout PackLayout
 }
 
 // ReadGate reads gate name of rec's project in root. Openness is derived
@@ -207,7 +210,12 @@ func ReadGate(ctx context.Context, root string, rec Record, name string) (GateSt
 		}
 	case GatePack:
 		// Each pack version keeps its own folder.
-		pack, err := readPackGate(ctx, root, name, ApprovalFolder(rec), rec.Gates.Pack)
+		dir := ApprovalFolder(rec)
+		committed, err := committedPackIn(ctx, root, dir)
+		if err != nil {
+			return g, err
+		}
+		pack, err := readPackGate(ctx, root, name, committed, func(n int) string { return packIn(dir, n) }, rec.Gates.Pack)
 		pack.Track = spec.Track
 		return pack, err
 	default:
@@ -224,16 +232,13 @@ func ReadGate(ctx context.Context, root string, rec Record, name string) (GateSt
 	return g, nil
 }
 
-// readPackGate reads a gate whose versions are the pack-v<n> folders under
-// dir, with outcome o recorded for it: the highest version committed, and
-// whether the content of the decided version changed since.
-func readPackGate(ctx context.Context, root, name, dir string, o Gate) (GateState, error) {
-	g := GateState{Name: name, Outcome: o}
+// readPackGate reads a gate whose artifacts are artifact(n), with outcome
+// o recorded for it and committed the highest version at HEAD: whether the
+// content of the decided version changed since.
+func readPackGate(ctx context.Context, root, name string, committed int, artifact func(n int) string, o Gate) (GateState, error) {
+	g := GateState{Name: name, Outcome: o, Committed: committed}
 	var err error
-	if g.Committed, err = committedPackIn(ctx, root, dir); err != nil {
-		return g, err
-	}
-	g.Changed, err = contentChanged(ctx, root, packIn(dir, versionNumber(o.Version)), o)
+	g.Changed, err = contentChanged(ctx, root, artifact(versionNumber(o.Version)), o)
 	return g, err
 }
 
@@ -263,11 +268,11 @@ func artifactPath(rec Record, gate string, n int) string {
 // committedID returns the git object id of rel at HEAD, the blob of a file
 // or the tree of a folder, or "" when HEAD does not hold rel.
 func committedID(ctx context.Context, root, rel string) (string, error) {
-	out, err := git(ctx, root, "ls-tree", "HEAD", "--", rel)
+	out, err := git(ctx, root, "ls-tree", "-z", "HEAD", "--", rel)
 	if err != nil {
 		return "", err
 	}
-	meta, entry, ok := strings.Cut(out, "\t")
+	meta, entry, ok := strings.Cut(strings.TrimSuffix(out, "\x00"), "\t")
 	if !ok || entry != rel {
 		return "", nil
 	}
@@ -640,7 +645,12 @@ func committedArtifact(ctx context.Context, root string, rec Record, gate string
 		return SpecInfo{}, 0, "", err
 	}
 	if gate == GatePack {
-		n, id, err := committedPack(ctx, root, ApprovalFolder(rec), PackHTML, "run the pack stage first")
+		dir := ApprovalFolder(rec)
+		n, err := committedPackIn(ctx, root, dir)
+		if err != nil {
+			return SpecInfo{}, 0, "", err
+		}
+		id, err := committedPack(ctx, root, dir, n, func(n int) string { return packIn(dir, n) }, PackHTML, "run the pack stage first")
 		return spec, n, id, err
 	}
 	if !ok {
@@ -653,26 +663,24 @@ func committedArtifact(ctx context.Context, root string, rec Record, gate string
 	return spec, spec.Version, id, nil
 }
 
-// committedPack returns the highest pack version committed at HEAD under
-// dir and the tree id of its folder, refusing when there is none, when it
-// lacks file, or when it has uncommitted changes. hint says how to write a
+// committedPack returns the tree or blob id of version n, the highest
+// pack version committed under dir, of the artifact artifact(n), refusing
+// when there is none, when the artifact lacks file ("" when it is a file
+// itself), or when it has uncommitted changes. hint says how to write a
 // first pack.
-func committedPack(ctx context.Context, root, dir, file, hint string) (int, string, error) {
-	n, err := committedPackIn(ctx, root, dir)
-	if err != nil {
-		return 0, "", err
-	}
+func committedPack(ctx context.Context, root, dir string, n int, artifact func(int) string, file, hint string) (string, error) {
 	if n == 0 {
-		return 0, "", fmt.Errorf("HEAD holds no pack under %s/; %s", dir, hint)
+		return "", fmt.Errorf("HEAD holds no pack under %s/; %s", dir, hint)
 	}
-	folder := packIn(dir, n)
-	if gone, err := missing(ctx, root, folder+"/"+file); err != nil {
-		return 0, "", err
-	} else if gone {
-		return 0, "", fmt.Errorf("HEAD holds no %s/%s", folder, file)
+	rel := artifact(n)
+	if file != "" {
+		if gone, err := missing(ctx, root, rel+"/"+file); err != nil {
+			return "", err
+		} else if gone {
+			return "", fmt.Errorf("HEAD holds no %s/%s", rel, file)
+		}
 	}
-	id, err := committedContent(ctx, root, folder)
-	return n, id, err
+	return committedContent(ctx, root, rel)
 }
 
 // committedContent returns the git object id of rel at HEAD, refusing a
@@ -697,8 +705,8 @@ func committedContent(ctx context.Context, root, rel string) (string, error) {
 
 // missing reports whether HEAD lacks the file rel.
 func missing(ctx context.Context, root, rel string) (bool, error) {
-	out, err := git(ctx, root, "ls-tree", "--name-only", "HEAD", "--", rel)
-	return out != rel, err
+	out, err := git(ctx, root, "ls-tree", "-z", "--name-only", "HEAD", "--", rel)
+	return strings.TrimSuffix(out, "\x00") != rel, err
 }
 
 // applyRoadmap replaces the record's milestones with the block's, keeping

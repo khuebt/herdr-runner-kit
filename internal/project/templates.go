@@ -151,6 +151,12 @@ type StageData struct {
 	Epic          string
 	PreviousPack  string
 	DraftCard     string
+	// Where the pack is written, from its PackLayout: PackFile is the
+	// markdown file of PackVersion, PackArtifact what is committed for it
+	// (its folder, or the file), PackScope the paths the runner may write,
+	// and PackFlat whether the packs are single files.
+	PackFile, PackArtifact, PackScope string
+	PackFlat                          bool
 	// Milestone stages: the milestone, its folder and plan, and the
 	// branch merged work lands on. MilestoneTitle, Features, Backlog and
 	// Reference are already fenced as untrusted data, or empty.
@@ -512,10 +518,14 @@ var guardedFolders = []string{".git/", ".claude/", ".codex/", ".agents/", BriefD
 // characters other than spaces pass, so no format character such as a
 // right-to-left override hides what the path says.
 func safeRecordedPath(it ProcessItem, v string) bool {
+	return plainRecordedPath(v) && checkProcessValue(it, v) == nil
+}
+
+func plainRecordedPath(v string) bool {
 	plain := !strings.HasPrefix(v, "!") && !strings.ContainsFunc(v, func(r rune) bool {
 		return !unicode.IsPrint(r) || unicode.IsSpace(r) || strings.ContainsRune("`*?[]{}:", r)
 	})
-	return v != "" && plain && checkProcessValue(it, v) == nil &&
+	return v != "" && plain &&
 		!slices.ContainsFunc(guardedFolders, func(dir string) bool { return underDir(v, dir) })
 }
 
@@ -642,11 +652,20 @@ func Preamble(h task.Harness, rec Record, root, stage, ticket string, code bool)
 		// initiatives folder.
 		if i := slices.IndexFunc(rec.Initiatives, func(in Initiative) bool { return in.Epic == ticket }); i >= 0 && ticket != "" {
 			slug := rec.Initiatives[i].Slug
-			n, err := committedPackIn(context.Background(), root, InitiativeDir(slug))
+			layout, err := InitiativeLayout(values, slug)
 			if err != nil {
 				return "", err
 			}
-			d.Initiative, d.InitiativeDir, d.PackVersion = slug, InitiativeDir(slug), n+1
+			n, err := layout.Committed(context.Background(), root)
+			if err != nil {
+				return "", err
+			}
+			d.Initiative = slug
+			d.setPackLayout(layout, n+1)
+		} else if l, err := InitiativeLayout(values, ""); err != nil {
+			return "", err
+		} else if l.Flat() {
+			d.PackScope = l.Dir + "/"
 		}
 	}
 	if s, err := LoadStage(name); err == nil {
@@ -747,4 +766,10 @@ func execute(name, text string, h task.Harness, data any) (string, error) {
 		return "", fmt.Errorf("render template %s: %w", name, err)
 	}
 	return strings.TrimSpace(b.String()), nil
+}
+
+// setPackLayout fills the pack location of version n of an initiative.
+func (d *StageData) setPackLayout(l PackLayout, n int) {
+	d.InitiativeDir, d.PackVersion = l.Folder(), n
+	d.PackFile, d.PackArtifact, d.PackScope, d.PackFlat = l.File(n), l.Where(n), l.Scope(), l.Flat()
 }

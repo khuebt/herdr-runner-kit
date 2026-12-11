@@ -205,7 +205,11 @@ func approvedRun(ctx context.Context, root string, rec Record, in Initiative) (I
 		return InitiativeRun{}, err
 	}
 	n := versionNumber(in.Gate.Version)
-	rel := InitiativePackDir(in.Slug, n) + "/" + DeltaPackFile
+	layout, err := InitiativeLayout(values, in.Slug)
+	if err != nil {
+		return InitiativeRun{}, err
+	}
+	rel := layout.File(n)
 	data, ok, err := committedFile(ctx, root, rel)
 	switch {
 	case err != nil:

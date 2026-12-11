@@ -631,8 +631,8 @@ func (r Report) liveNext() string {
 			q.Key, r.DraftTask, r.DraftTask, q.Key, r.Name, q.Key, r.Name)
 	case i >= 0:
 		g := r.Initiatives[i]
-		return fmt.Sprintf("the delta pack of initiative %s is committed at %s/%s: ask the user to read it, then record their decision: hrk project initiative approve|changes|reject %s --by <name> --project %s",
-			g.Initiative.Slug, InitiativePackDir(g.Initiative.Slug, g.Gate.Committed), DeltaPackFile, g.Initiative.Slug, r.Name)
+		return fmt.Sprintf("the delta pack of initiative %s is committed at %s: ask the user to read it, then record their decision: hrk project initiative approve|changes|reject %s --by <name> --project %s",
+			g.Initiative.Slug, g.Gate.Layout.File(g.Gate.Committed), g.Initiative.Slug, r.Name)
 	case r.initiativeNext() != "":
 		return r.initiativeNext()
 	case r.Ready != nil && r.Ready.Class == ClassScope:

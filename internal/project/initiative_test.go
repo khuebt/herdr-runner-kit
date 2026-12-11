@@ -2,6 +2,8 @@ package project
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,7 +44,11 @@ func deltaPackText(n int, phases string) string {
 // commitDeltaPack commits version n of the ai-agent pack.
 func commitDeltaPack(t *testing.T, dir string, n int, phases string) {
 	t.Helper()
-	rel := InitiativePackDir("ai-agent", n) + "/" + DeltaPackFile
+	layout, err := CommittedLayout(t.Context(), dir, "ai-agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := layout.File(n)
 	writeFile(t, dir, rel, deltaPackText(n, phases))
 	run(t, dir, "add", rel)
 	run(t, dir, "commit", "-q", "-m", "docs(initiative): ai-agent pack v"+strconv.Itoa(n))
@@ -520,7 +526,9 @@ func TestDeltaPackStage(t *testing.T) {
 	}
 
 	data := NewStageData(rec, dir, Tools{}, "Phase the rollout by tenant", initiativeAt)
-	DeltaPackStageData(context.Background(), s, &data, dir, opened)
+	if err := DeltaPackStageData(context.Background(), s, &data, dir, opened); err != nil {
+		t.Fatal(err)
+	}
 	text, err := stage.Render(task.Claude, data)
 	if err != nil {
 		t.Fatal(err)
@@ -556,7 +564,9 @@ func TestDeltaPackStage(t *testing.T) {
 	if opened, err = openInitiative(s, p, "GCD-19", ""); err != nil {
 		t.Fatal(err)
 	}
-	DeltaPackStageData(context.Background(), s, &data, dir, opened)
+	if err := DeltaPackStageData(context.Background(), s, &data, dir, opened); err != nil {
+		t.Fatal(err)
+	}
 	if text, err = stage.Render(task.Claude, data); err != nil || !strings.Contains(text, "Read "+folder+"/pack.md, the version before this one") {
 		t.Errorf("second pack prompt: %v\n%s", err, text)
 	}
@@ -622,9 +632,14 @@ func TestRecordValidatesInitiatives(t *testing.T) {
 
 // approvedInitiative is initiativeProject with pack v1 of ai-agent
 // committed and approved.
-func approvedInitiative(t *testing.T) (*state.Store, state.Project, string) {
+func approvedInitiative(t *testing.T, folders ...string) (*state.Store, state.Project, string) {
 	t.Helper()
 	s, p, dir := initiativeProject(t)
+	if len(folders) > 0 && folders[0] != "" {
+		if _, err := SetProcess(t.Context(), s, "demo-app", map[string]string{InitiativesKey: folders[0]}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := openInitiative(s, p, "GCD-19", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -800,5 +815,110 @@ func TestOpenInitiativeRefusesADoneRequest(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "request GCD-19 is "+status+": its work is done") || strings.Contains(err.Error(), "request set") {
 			t.Errorf("%s: %v", status, err)
 		}
+	}
+}
+
+func TestInitiativeFlatVersionsAndDecisions(t *testing.T) {
+	s, p, dir := initiativeProject(t)
+	if _, err := SetProcess(t.Context(), s, "demo-app", map[string]string{InitiativesKey: "handbook/initiatives"}); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := openInitiative(s, p, "GCD-19", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitDeltaPack(t, dir, 1, twoPhases)
+	// Other initiatives and unrelated files do not advance this one's version.
+	writeFile(t, dir, "handbook/initiatives/another-pack-v99.md", "unrelated")
+	writeFile(t, dir, "handbook/initiatives/ai-agent-pack-v3.md.bak", "unrelated")
+	run(t, dir, "add", "handbook/initiatives")
+	run(t, dir, "commit", "-qm", "docs: unrelated packs")
+	if d, err := decideInitiative(s, "changes", func(o *InitiativeDecideOptions) { o.Note = "Clarify rollout" }); err != nil || d.File != "handbook/initiatives/ai-agent-pack-v1.md" {
+		t.Fatalf("changes: %+v %v", d, err)
+	}
+	if opened, err = openInitiative(s, p, "GCD-19", ""); err != nil || opened.Version != 2 {
+		t.Fatalf("next pack: %+v %v", opened, err)
+	}
+	data := NewStageData(load(t, s), dir, Tools{}, "", initiativeAt)
+	if err := DeltaPackStageData(t.Context(), s, &data, dir, opened); err != nil {
+		t.Fatal(err)
+	}
+	if data.PackFile != "handbook/initiatives/ai-agent-pack-v2.md" || data.PreviousPack != "handbook/initiatives/ai-agent-pack-v1.md" {
+		t.Fatalf("stage: %+v", data)
+	}
+	pre, err := Preamble(task.Claude, load(t, s), dir, DeltaPackStage, "GCD-19", false)
+	if err != nil || !strings.Contains(pre, "handbook/initiatives/ai-agent-pack-v<n>.md") {
+		t.Fatalf("preamble: %s %v", pre, err)
+	}
+	commitDeltaPack(t, dir, 2, twoPhases)
+	if _, err := decideInitiative(s, "reject", func(o *InitiativeDecideOptions) { o.Note = "Wrong scope" }); err != nil {
+		t.Fatal(err)
+	}
+	commitDeltaPack(t, dir, 3, twoPhases)
+	if _, err := decideInitiative(s, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	// A sibling file does not invalidate the approved file's blob.
+	writeFile(t, dir, "handbook/initiatives/another-pack-v99.md", "updated")
+	run(t, dir, "commit", "-qam", "docs: update unrelated pack")
+	if err := RequireInitiative(t.Context(), dir, load(t, s), "ai-agent"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "handbook/initiatives/ai-agent-pack-v3.md", deltaPackText(3, twoPhases)+"Changed\n")
+	run(t, dir, "commit", "-qam", "docs: change approved pack")
+	if g := initiativeGate(t, s, dir); !g.Gate.Changed {
+		t.Fatalf("changed file gate: %+v", g)
+	}
+	run(t, dir, "rm", "handbook/initiatives/ai-agent-pack-v3.md")
+	run(t, dir, "commit", "-qm", "docs: remove approved pack")
+	if g := initiativeGate(t, s, dir); !g.Gate.Missing || !g.Gate.Changed {
+		t.Fatalf("missing file gate: %+v", g)
+	}
+}
+
+func TestInitiativeLayoutRejectsUnsafeRecordedPaths(t *testing.T) {
+	item, ok := ProcessItemByKey(InitiativesKey)
+	if !ok || handbookItem(item) {
+		t.Fatal("initiative packs are optional workflow output, not a handbook scaffold document")
+	}
+	for _, folder := range []string{"../packs", "/packs", "packs/../other", ".git/packs", ".agents/packs", "handbook/*", "handbook/my packs", "!packs"} {
+		t.Run(folder, func(t *testing.T) {
+			if _, err := ParseProcessValues([]string{InitiativesKey + "=" + folder}); err == nil {
+				t.Fatal("process accepted unsafe folder")
+			}
+			if _, err := InitiativeLayout(map[string]string{InitiativesKey: folder}, "ai-agent"); err == nil {
+				t.Fatal("layout accepted hand-edited unsafe folder")
+			}
+		})
+	}
+	for _, folder := range []string{"", "handbook/initiatives", "docs/packs", "handbook/đề-xuất"} {
+		if _, err := ParseProcessValues([]string{InitiativesKey + "=" + folder}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFlatPackNeverOverwritesAnUncommittedFile(t *testing.T) {
+	s, p, dir := initiativeProject(t)
+	if _, err := SetProcess(t.Context(), s, "demo-app", map[string]string{InitiativesKey: "docs/packs"}); err != nil {
+		t.Fatal(err)
+	}
+	// The folder holds no pack yet, which the live-project path check accepts.
+	if wrong, err := PathMismatches(t.Context(), dir, map[string]string{InitiativesKey: "docs/packs", "files.adr": "docs/adr"}, Record{}); err != nil || len(wrong) != 1 || !strings.Contains(wrong[0], "files.adr") {
+		t.Fatalf("path mismatches: %v %v", wrong, err)
+	}
+	const notes = "hand-written notes\n"
+	writeFile(t, dir, "docs/packs/ai-agent-pack-v1.md", notes)
+	if _, err := openInitiative(s, p, "GCD-19", ""); err == nil || !strings.Contains(err.Error(), "docs/packs/ai-agent-pack-v1.md already exists") {
+		t.Fatalf("open over an uncommitted file: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "docs/packs/ai-agent-pack-v1.md")); err != nil || string(data) != notes {
+		t.Fatalf("file changed: %q %v", data, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "docs/packs/ai-agent-pack-v1.md")); err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := openInitiative(s, p, "GCD-19", ""); err != nil || opened.Version != 1 {
+		t.Fatalf("open: %+v %v", opened, err)
 	}
 }
