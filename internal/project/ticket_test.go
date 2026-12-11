@@ -284,6 +284,28 @@ func TestPreambleCarriesTheTicketKey(t *testing.T) {
 	if got, err := Preamble(task.Claude, rec, t.TempDir(), "spec", "", false); err != nil || strings.Contains(got, "carries the ticket") {
 		t.Errorf("no process standard: %v\n%s", err, got)
 	}
+	if got, _ := Preamble(task.Claude, rec, dir, "spec", "", false); !strings.Contains(got, `such as "ABC-12 docs(project): approve spec v2"`) {
+		t.Errorf("example message:\n%s", got)
+	}
+}
+
+// A stage runner of a project being adopted takes the ticket of the main
+// checkout's branch, placed as commit.format says, never the discovery
+// ticket.
+func TestPreambleOfAnAdoptionTakesTheBranchTicket(t *testing.T) {
+	values := map[string]string{"commit.format": "ABC-<n>: <type>(<scope>): <subject>", TicketDiscoveryKey: "ABC-12", "branch.pattern": "ABC-<n>-<slug>"}
+	_, _, dir := teamProject(t, TeamSmall, values)
+	rec := NewRecord("demo-app")
+	rec.Adoption = &Adoption{}
+	got, err := Preamble(task.Claude, rec, dir, AdoptDocsStage, "", false)
+	if err != nil || strings.Contains(got, "carries the ticket") {
+		t.Errorf("on a branch the pattern does not name: %v\n%s", err, got)
+	}
+	run(t, dir, "switch", "-q", "-c", "ABC-30-adopt-hrk")
+	got, err = Preamble(task.Claude, rec, dir, AdoptDocsStage, "", false)
+	if err != nil || !strings.Contains(got, "carries the ticket ABC-30") || !strings.Contains(got, `such as "ABC-30: docs(project): approve spec v2"`) {
+		t.Errorf("on ABC-30-adopt-hrk: %v\n%s", err, got)
+	}
 }
 
 // A task's own ticket wins over the key the standard records for its
@@ -365,4 +387,61 @@ func commitProcessValues(t *testing.T, dir string, values map[string]string) {
 	writeFile(t, dir, ProcessPath, string(data))
 	run(t, dir, "add", ProcessPath)
 	run(t, dir, "commit", "-q", "-m", "docs(process): record")
+}
+
+func TestBranchTicket(t *testing.T) {
+	for _, c := range []struct{ pattern, branch, want string }{
+		{"GCD-<n>-<slug>", "GCD-25-release-notes", "GCD-25"},
+		{"GCD-<n>-<slug>", "GCD-25", ""},
+		{"GCD-<n>-<slug>", "CSD-25-other-project", ""},
+		{"GCD-<n>-<slug>", "chore/backlog", ""},
+		{"feat/ABC-<n>-<slug>", "feat/ABC-7-filter", "ABC-7"},
+		{"feat/ABC-<n>-<slug>", "fix/ABC-7-filter", ""},
+		{"feat/ABC-123-<slug>", "feat/OPS-9-filter", "OPS-9"},
+		{"<ticket>/<slug>", "GCD-3/x", "GCD-3"},
+		{"<slug>", "GCD-3-x", ""},
+		{"", "GCD-3-x", ""},
+	} {
+		if got := BranchTicket(c.pattern, c.branch); got != c.want {
+			t.Errorf("BranchTicket(%q, %q) = %q, want %q", c.pattern, c.branch, got, c.want)
+		}
+	}
+}
+
+func TestLiveCommitsCarryTheBranchTicket(t *testing.T) {
+	s, _, dir := requestProject(t)
+	values, err := CommittedProcess(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values["branch.pattern"] = "GCD-<n>-<slug>"
+	values["commit.format"] = "GCD-<n>: <type>(<scope>): <subject>"
+	values[TicketDiscoveryKey] = "GCD-19"
+	data, err := RenderProcess(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, ProcessPath, string(data))
+	run(t, dir, "commit", "-q", "-am", "docs: branch pattern")
+	addRequests(t, s, Request{Key: "GCD-31", Title: "Later", Status: RequestBacklog, Opened: requestAt})
+	writeFile(t, dir, RequestCardPath("GCD-31"), cardText("GCD-31", "internal"))
+
+	// A branch the pattern names gives its ticket, never the discovery one.
+	run(t, dir, "switch", "-q", "-c", "GCD-25-release-notes")
+	if _, err := SyncRequests(context.Background(), s, "demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, dir, "log", "-1", "--format=%s"); got != "GCD-25: docs(project): sync requests" {
+		t.Errorf("on GCD-25-release-notes: %q", got)
+	}
+	// Another branch gives no ticket at all.
+	run(t, dir, "switch", "-q", "-c", "chore/backlog")
+	addRequests(t, s, Request{Key: "GCD-32", Title: "Later too", Status: RequestBacklog, Opened: requestAt})
+	writeFile(t, dir, RequestCardPath("GCD-32"), cardText("GCD-32", "internal"))
+	if _, err := SyncRequests(context.Background(), s, "demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, dir, "log", "-1", "--format=%s"); got != "docs(project): sync requests" {
+		t.Errorf("on chore/backlog: %q", got)
+	}
 }

@@ -887,7 +887,7 @@ func CloseInitiative(ctx context.Context, s *state.Store, p state.Project, o Ini
 	if err != nil {
 		return InitiativeClosed{}, err
 	}
-	msg := WithTicket(run.Values["commit.format"], in.Epic, "docs(project): close initiative "+in.Slug)
+	msg := WithTicket(run.Values["commit.format"], liveTicket(ctx, p.Path, run.Values), "docs(project): close initiative "+in.Slug)
 	sha, err := commitClose(ctx, s, p, msg, epic)
 	if err != nil {
 		return out, fmt.Errorf("initiative %s is closed in the kit's record, but its records are not committed: %w", in.Slug, err)

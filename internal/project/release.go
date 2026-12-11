@@ -270,7 +270,7 @@ func SyncRequests(ctx context.Context, s *state.Store, name string) (RequestsSyn
 			return out, fmt.Errorf("git add: %s", firstLine(o, err))
 		}
 	}
-	out.Commit, err = commitRendered(ctx, s, p, ticketMessage(ctx, p.Path, "", "docs(project): sync requests"), RenderedPaths, out.Cards...)
+	out.Commit, err = commitRendered(ctx, s, p, liveMessage(ctx, p.Path, "docs(project): sync requests"), RenderedPaths, out.Cards...)
 	return out, err
 }
 
@@ -474,7 +474,7 @@ func ReleaseNotes(ctx context.Context, s *state.Store, name string, o ReleaseOpt
 	if out, err := gitLocked(ctx, p.Path, "add", "--", n.Changelog); err != nil {
 		return n, undo(fmt.Errorf("git add: %s", firstLine(out, err)))
 	}
-	msg := ticketMessage(ctx, p.Path, "", "docs(changelog): release notes for "+n.Version)
+	msg := liveMessage(ctx, p.Path, "docs(changelog): release notes for "+n.Version)
 	n.Commit, err = commitRenderedWith(ctx, s, p, msg, RenderedPaths, release, n.Changelog)
 	var refused *commitError
 	switch {

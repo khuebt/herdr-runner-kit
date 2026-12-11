@@ -327,7 +327,7 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 		return AdoptFinished{}, err
 	}
 	done := AdoptFinished{Commit: head, At: at, Planned: planned}
-	done.Snapshot, err = Commit(ctx, s, name, ticketMessage(ctx, p.Path, "", "docs(project): adopt as a live project"))
+	done.Snapshot, err = Commit(ctx, s, name, liveMessage(ctx, p.Path, "docs(project): adopt as a live project"))
 	if err != nil {
 		return done, fmt.Errorf("%s is live in the kit's record, but its records are not committed: %w\nonce the cause is fixed, run hrk project adopt finish %s again to commit them", name, err, name)
 	}
@@ -367,7 +367,7 @@ func recommitAdoption(ctx context.Context, s *state.Store, p state.Project, rec 
 	if done.Updated {
 		msg = "docs(project): update records"
 	}
-	done.Snapshot, err = Commit(ctx, s, p.Name, ticketMessage(ctx, p.Path, "", msg))
+	done.Snapshot, err = Commit(ctx, s, p.Name, liveMessage(ctx, p.Path, msg))
 	return done, err
 }
 

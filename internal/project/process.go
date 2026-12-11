@@ -869,8 +869,8 @@ func setProcess(ctx context.Context, s *state.Store, name string, values map[str
 		// one this commit carries. The subject stays within 100
 		// characters, key included.
 		msg := "docs(process): record " + strings.Join(keys, ", ")
-		overhead := len([]rune(messageWith(current, "", msg))) - len([]rune(msg))
-		msg = messageWith(current, "", clip(msg, 100-overhead))
+		overhead := len([]rune(kitMessage(ctx, p.Path, guard, current, msg))) - len([]rune(msg))
+		msg = kitMessage(ctx, p.Path, guard, current, clip(msg, 100-overhead))
 		if set.Commit, err = commitPaths(ctx, p.Path, msg, []string{ProcessPath}); err != nil {
 			return ProcessSet{}, err
 		}

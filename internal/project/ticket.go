@@ -56,6 +56,82 @@ func TicketKey(values map[string]string, milestone string) string {
 	return ""
 }
 
+// BranchTicket returns the ticket key that branch carries where pattern,
+// a branch.pattern such as GCD-<n>-<slug> or feat/ABC-<n>-<slug>, places
+// one: "" when the pattern places no key or branch does not match it. A
+// pattern key with a placeholder number, such as GCD-<n>, takes only its
+// own project key; a sample such as ABC-123, or a <ticket> placeholder,
+// takes any.
+func BranchTicket(pattern, branch string) string {
+	loc := ticketToken.FindStringIndex(pattern)
+	if loc == nil {
+		return ""
+	}
+	key := `[A-Z][A-Z0-9_]{1,9}-[0-9]+`
+	if tok := pattern[loc[0]:loc[1]]; tok[0] != '<' && strings.Contains(tok, "<") {
+		prefix, _, _ := strings.Cut(tok, "-")
+		key = regexp.QuoteMeta(prefix) + `-[0-9]+`
+	}
+	re, err := regexp.Compile("^" + patternRegexp(pattern[:loc[0]]) + "(" + key + ")" + patternRegexp(pattern[loc[1]:]) + "$")
+	if err != nil {
+		return ""
+	}
+	if m := re.FindStringSubmatch(branch); m != nil && IsTicketKey(m[1]) {
+		return m[1]
+	}
+	return ""
+}
+
+// patternRegexp is part of a branch pattern as a regular expression: each
+// placeholder, such as <slug>, stands for one or more characters.
+func patternRegexp(part string) string {
+	var b strings.Builder
+	for part != "" {
+		i := strings.IndexByte(part, '<')
+		j := strings.IndexByte(part, '>')
+		if i < 0 || j < i {
+			b.WriteString(regexp.QuoteMeta(part))
+			break
+		}
+		b.WriteString(regexp.QuoteMeta(part[:i]) + ".+")
+		part = part[j+1:]
+	}
+	return b.String()
+}
+
+// liveTicket is the ticket a kit commit on a live project, or one being
+// adopted, carries: the one the main checkout's branch at root carries as
+// the recorded branch.pattern places it, "" when its name does not match
+// the pattern, no usable pattern is recorded, or HEAD is detached. Such a
+// project's discovery ticket names no branch's work, so it is never used.
+func liveTicket(ctx context.Context, root string, values map[string]string) string {
+	branch, err := git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return BranchTicket(BranchPattern(values), branch)
+}
+
+// liveMessage is msg with the ticket liveTicket finds, placed as the
+// committed commit.format says.
+func liveMessage(ctx context.Context, root, msg string) string {
+	values, err := CommittedProcess(ctx, root)
+	if err != nil {
+		return msg
+	}
+	return WithTicket(values["commit.format"], liveTicket(ctx, root, values), msg)
+}
+
+// kitMessage is msg with the ticket a kit commit on rec carries, from
+// values: liveTicket's on a live project or one being adopted, else the
+// discovery ticket.
+func kitMessage(ctx context.Context, root string, rec Record, values map[string]string, msg string) string {
+	if rec.Live() || rec.Adoption != nil {
+		return WithTicket(values["commit.format"], liveTicket(ctx, root, values), msg)
+	}
+	return messageWith(values, "", msg)
+}
+
 // IsTicketKey reports whether s is a ticket key, such as ABC-123.
 func IsTicketKey(s string) bool { return ticketValue.MatchString(s) }
 

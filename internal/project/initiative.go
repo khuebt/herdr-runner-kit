@@ -770,7 +770,7 @@ func DecideInitiative(ctx context.Context, s *state.Store, name string, o Initia
 	}); err != nil {
 		return InitiativeDecided{}, err
 	}
-	msg := WithTicket(values["commit.format"], in.Epic, fmt.Sprintf("docs(project): %s initiative %s pack %s", commitVerb[status], in.Slug, d.Version))
+	msg := WithTicket(values["commit.format"], liveTicket(ctx, p.Path, values), fmt.Sprintf("docs(project): %s initiative %s pack %s", commitVerb[status], in.Slug, d.Version))
 	sha, err := Commit(ctx, s, name, msg)
 	if err != nil {
 		return d, fmt.Errorf("%s %s is %s in the kit's record, but its records are not committed: %w", label, d.Version, status, err)
