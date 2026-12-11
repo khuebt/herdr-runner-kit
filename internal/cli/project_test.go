@@ -85,6 +85,11 @@ func TestProjectGuard(t *testing.T) {
 		{"project", "request", "GCD-1", "--stdin"},
 		{"project", "request", "GCD-2", "--brief", "brief.md", "--project", "demo-app"},
 		{"project", "request", "set", "GCD-1", "ready"},
+		{"project", "initiative", "pack", "GCD-19"},
+		{"project", "initiative", "pack", "GCD-19", "--slug", "ai-agent", "--stdin", "--project", "demo-app"},
+		{"project", "initiative", "approve", "ai-agent", "--by", "Sun"},
+		{"project", "initiative", "changes", "ai-agent", "--by", "Sun", "--stdin"},
+		{"project", "initiative", "reject", "ai-agent", "--by", "Sun", "--note", "no", "--project", "demo-app"},
 		{"project", "adopt", "finish", "demo-app"},
 		{"project", "graduate", "--project", "demo-app", "--export", t.TempDir(), "--include-original", "--yes"},
 	} {

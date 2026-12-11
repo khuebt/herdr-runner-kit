@@ -176,6 +176,10 @@ type GateState struct {
 	// Changed is set when the content committed for the outcome's version
 	// is not the content the outcome was recorded for.
 	Changed bool
+	// Missing is set, for an initiative's gate only, when HEAD no longer
+	// holds the pack folder the outcome was recorded for, renamed or
+	// deleted since; Changed is then set too.
+	Missing bool
 }
 
 // ReadGate reads gate name of rec's project in root. Openness is derived

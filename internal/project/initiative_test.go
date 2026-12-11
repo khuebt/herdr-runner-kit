@@ -88,7 +88,7 @@ func initiativeGate(t *testing.T, s *state.Store, dir string) InitiativeGate {
 
 func TestParseDeltaPack(t *testing.T) {
 	values := map[string]string{"jira.key": "GCD"}
-	pack, err := ParseDeltaPack([]byte(deltaPackText(2, twoPhases)), "ai-agent", "GCD-19", 2, values)
+	pack, err := ParseDeltaPack([]byte(deltaPackText(2, twoPhases)), "ai-agent", "GCD-19", 2, values, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestParseDeltaPack(t *testing.T) {
 	}
 	// A heading with a dash and a note still opens the phases section.
 	withNote := strings.Replace(deltaPackText(2, twoPhases), "## Phases\n", "## Phases — one ticket each\n", 1)
-	if _, err := ParseDeltaPack([]byte(withNote), "ai-agent", "GCD-19", 2, values); err != nil {
+	if _, err := ParseDeltaPack([]byte(withNote), "ai-agent", "GCD-19", 2, values, "main"); err != nil {
 		t.Errorf("phases heading with a note: %v", err)
 	}
 
@@ -124,6 +124,14 @@ func TestParseDeltaPack(t *testing.T) {
 		{"remote branch", deltaPackText(2, strings.Replace(phase(""), "GCD-41-one", "origin/GCD-41-one", 1)), "without a remote"},
 		{"bad branch", deltaPackText(2, strings.Replace(phase(""), "GCD-41-one", "GCD-41..one", 1)), "want one branch name"},
 		{"branch twice", deltaPackText(2, phase("  - id: P2\n    ticket: GCD-42\n    title: Two\n    branch: GCD-41-one\n")), "P1 and P2 both use branch GCD-41-one"},
+		{"base branch", deltaPackText(2, strings.Replace(phase(""), "GCD-41-one", "main", 1)), "P1 uses branch main, the base branch"},
+		{"ticket twice", deltaPackText(2, phase("  - id: P2\n    ticket: GCD-41\n    title: Two\n    branch: GCD-42-two\n")), "P1 and P2 both take ticket GCD-41"},
+		{"epic as ticket", deltaPackText(2, strings.Replace(phase(""), "ticket: GCD-41", "ticket: GCD-19", 1)), "P1 takes ticket GCD-19, the initiative's epic"},
+		{"dependency twice", deltaPackText(2, phase("  - id: P2\n    ticket: GCD-42\n    title: Two\n    branch: GCD-42-two\n    dependsOn: [P1, P1]\n")), "P2 lists dependency P1 twice"},
+		{"absolute path", deltaPackText(2, phase("    paths: [/etc/passwd]\n")), `phases: P1 paths glob "/etc/passwd": want a clean path`},
+		{"parent path", deltaPackText(2, phase("    paths: [../x]\n")), `phases: P1 paths glob "../x": want a clean path`},
+		{"path twice", deltaPackText(2, phase("    paths: [src/**, src/**]\n")), `glob "src/**" is given twice`},
+		{"path with a comma", deltaPackText(2, phase("    paths: [\"a,b\"]\n")), "holds a comma"},
 		{"unknown dependency", deltaPackText(2, phase("    dependsOn: [P9]\n")), `P1.dependsOn names "P9"`},
 		{"cycle", deltaPackText(2, phase("    dependsOn: [P2]\n  - id: P2\n    ticket: GCD-42\n    title: Two\n    branch: GCD-42-two\n    dependsOn: [P1]\n")), "dependency cycle P1 -> P2 -> P1"},
 		{"other initiative", strings.Replace(deltaPackText(2, twoPhases), "initiative: ai-agent", "initiative: inbox", 1), `names initiative "inbox", not ai-agent`},
@@ -133,7 +141,7 @@ func TestParseDeltaPack(t *testing.T) {
 		{"unknown front matter", strings.Replace(deltaPackText(2, twoPhases), "version: 2\n", "version: 2\nstatus: draft\n", 1), "field status not found"},
 		{"no front matter", "## Phases\n```yaml\n" + twoPhases + "```\n", "has no front matter"},
 	} {
-		if _, err := ParseDeltaPack([]byte(c.text), "ai-agent", "GCD-19", 2, values); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := ParseDeltaPack([]byte(c.text), "ai-agent", "GCD-19", 2, values, "main"); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
 		}
 	}
@@ -557,8 +565,14 @@ func TestDeltaPackStage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(pre, "Write and commit only these paths: "+InitiativePackDir("ai-agent", 2)+"/.") || !strings.Contains(pre, "carries the ticket GCD-19") {
+	// The kept runner writes each revision the user asks for as the next
+	// pack-v<n> folder, so its write rule covers the whole initiative folder.
+	if !strings.Contains(pre, "Write and commit only these paths: "+InitiativeDir("ai-agent")+"/.") || !strings.Contains(pre, "carries the ticket GCD-19") {
 		t.Errorf("delta-pack preamble:\n%s", pre)
+	}
+	if !strings.Contains(text, "never edit a pack folder that is already committed") ||
+		!strings.Contains(text, "write the next version in a new pack-v<n> folder under "+InitiativeDir("ai-agent")+"/") {
+		t.Errorf("delta-pack prompt lacks the revision rule:\n%s", text)
 	}
 	// With no initiative for its ticket, the runner may write only under
 	// the initiatives folder.
@@ -602,5 +616,169 @@ func TestRecordValidatesInitiatives(t *testing.T) {
 	}
 	if err := checkInitiatives([]Initiative{good, {Slug: "inbox", Epic: "GCD-30"}}); err != nil {
 		t.Error(err)
+	}
+}
+
+// approvedInitiative is initiativeProject with pack v1 of ai-agent
+// committed and approved.
+func approvedInitiative(t *testing.T) (*state.Store, state.Project, string) {
+	t.Helper()
+	s, p, dir := initiativeProject(t)
+	if _, err := openInitiative(s, p, "GCD-19", ""); err != nil {
+		t.Fatal(err)
+	}
+	commitDeltaPack(t, dir, 1, twoPhases)
+	if _, err := decideInitiative(s, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	return s, p, dir
+}
+
+func TestInitiativeGateReopensWhenTheApprovedPackIsGone(t *testing.T) {
+	ctx := context.Background()
+	v1, v2 := InitiativePackDir("ai-agent", 1), InitiativePackDir("ai-agent", 2)
+	for _, c := range []struct {
+		name string
+		move func(t *testing.T, dir string)
+	}{
+		{"renamed and edited", func(t *testing.T, dir string) {
+			run(t, dir, "mv", v1, v2)
+			writeFile(t, dir, v2+"/"+DeltaPackFile, deltaPackText(2, strings.Replace(twoPhases, "Replies behind the flag", "Replies to every customer", 1)))
+			run(t, dir, "add", "-A")
+			run(t, dir, "commit", "-q", "-m", "docs(initiative): move pack")
+		}},
+		{"deleted, then a new pack", func(t *testing.T, dir string) {
+			run(t, dir, "rm", "-q", "-r", v1)
+			run(t, dir, "commit", "-q", "-m", "docs(initiative): drop pack v1")
+			commitDeltaPack(t, dir, 2, twoPhases)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _, dir := approvedInitiative(t)
+			c.move(t, dir)
+			g := initiativeGate(t, s, dir)
+			if !g.Gate.Missing || !g.Gate.Changed || g.Gate.Committed != 2 {
+				t.Fatalf("gate = %+v", g.Gate)
+			}
+			if g.Status() != GateOpen || g.Passed() || !g.Waiting() {
+				t.Fatalf("the approved pack is gone: %s passed=%v waiting=%v", g.Status(), g.Passed(), g.Waiting())
+			}
+			if err := RequireInitiative(ctx, dir, load(t, s), "ai-agent"); err == nil || !strings.Contains(err.Error(), v1+", so its approval no longer holds") {
+				t.Errorf("phases after the approved pack is gone: %v", err)
+			}
+			st, err := ReadInitiativeStatus(ctx, dir, load(t, s), "ai-agent")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text := st.Text("demo-app"); !strings.Contains(text, "warning: pack v1, which was approved, is no longer committed at "+v1+"/") ||
+				!strings.Contains(text, "next: ask the user to read "+v2+"/pack.md") {
+				t.Errorf("status:\n%s", text)
+			}
+			// The user decides the pack HEAD holds, which passes again.
+			if d, err := decideInitiative(s, "approve"); err != nil || d.Version != "v2" {
+				t.Fatalf("approve v2: %+v %v", d, err)
+			}
+			if err := RequireInitiative(ctx, dir, load(t, s), "ai-agent"); err != nil {
+				t.Errorf("phases after v2 is approved: %v", err)
+			}
+		})
+	}
+	t.Run("deleted with no other pack", func(t *testing.T) {
+		s, _, dir := approvedInitiative(t)
+		run(t, dir, "rm", "-q", "-r", v1)
+		run(t, dir, "commit", "-q", "-m", "docs(initiative): drop pack v1")
+		if g := initiativeGate(t, s, dir); g.Passed() || g.Status() != GateOpen || g.Gate.Committed != 0 {
+			t.Fatalf("no pack left: %s passed=%v %+v", g.Status(), g.Passed(), g.Gate)
+		}
+	})
+}
+
+func TestScopeRequestTakenBackClosesTheGateItReopened(t *testing.T) {
+	ctx := context.Background()
+	s, p, dir := approvedInitiative(t)
+	scope := func(o *RequestOptions) { o.Class, o.Initiative = ClassScope, "ai-agent" }
+	var opened []RequestOpened
+	for _, key := range []string{"GCD-31", "GCD-32", "GCD-33"} {
+		o, err := openRequest(s, p, key, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened = append(opened, o)
+	}
+	reason := func() Reapproval { return load(t, s).Initiatives[0].Reapproval }
+	if r := reason(); r.Reason != "scope changed by GCD-31, GCD-32, GCD-33" {
+		t.Fatalf("reapproval = %+v", r)
+	}
+	move := func(key, status, route string) {
+		t.Helper()
+		if _, err := SetRequest(s, "demo-app", RequestMove{Key: key, Status: status, Route: route, Note: "not now", By: "Lan Pham", Now: requestAt}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move("GCD-31", RequestRejected, "")
+	if r := reason(); !r.Needed || r.Reason != "scope changed by GCD-32, GCD-33" {
+		t.Fatalf("after GCD-31 is rejected: %+v", r)
+	}
+	if got := load(t, s).Decisions; !strings.Contains(got[len(got)-1].Text, "initiative ai-agent no longer waits on it for re-approval") {
+		t.Errorf("decision = %q", got[len(got)-1].Text)
+	}
+	// A request whose runner failed to start is dropped with its key.
+	if err := DropRequest(s, p, opened[2]); err != nil {
+		t.Fatal(err)
+	}
+	if r := reason(); !r.Needed || r.Reason != "scope changed by GCD-32" {
+		t.Fatalf("after GCD-33 is dropped: %+v", r)
+	}
+	move("GCD-32", RequestBacklog, "")
+	if r := reason(); r.Needed || r.Reason != "" {
+		t.Fatalf("after GCD-32 goes to the backlog: %+v", r)
+	}
+	if err := RequireInitiative(ctx, dir, load(t, s), "ai-agent"); err != nil {
+		t.Errorf("phases once every scope change is taken back: %v", err)
+	}
+	// Made ready from the backlog, it reopens the gate again.
+	move("GCD-32", RequestReady, "initiative:ai-agent")
+	if r := reason(); !r.Needed || r.Reason != "scope changed by GCD-32" {
+		t.Fatalf("after GCD-32 is made ready: %+v", r)
+	}
+	// A request of another class leaves the reason as it is.
+	if _, err := openRequest(s, p, "GCD-34"); err != nil {
+		t.Fatal(err)
+	}
+	move("GCD-34", RequestRejected, "")
+	if r := reason(); r.Reason != "scope changed by GCD-32" {
+		t.Fatalf("after another request is rejected: %+v", r)
+	}
+}
+
+func TestOpenInitiativeRefusesWhileItsRunnerWorks(t *testing.T) {
+	s, p, _ := initiativeProject(t)
+	if _, err := openInitiative(s, p, "GCD-19", ""); err != nil {
+		t.Fatal(err)
+	}
+	packer := &task.Task{
+		Kind: "report", Agent: "claude", Title: "pack", Owner: task.ProjectOwner("demo-app"), Project: "demo-app",
+		Stage: DeltaPackStage, Ticket: "GCD-19", Gate: task.GateAuto, Status: task.Running,
+	}
+	if err := s.Create(packer); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetInitiativeTask(s, "demo-app", "ai-agent", packer.ID); err != nil {
+		t.Fatal(err)
+	}
+	before := recordJSON(t, s)
+	if _, err := openInitiative(s, p, "GCD-19", ""); err == nil ||
+		!strings.Contains(err.Error(), "initiative ai-agent already has delta-pack runner "+packer.ID+", which is running") ||
+		!strings.Contains(err.Error(), "hrk project initiative changes ai-agent --by <name> --stdin") {
+		t.Fatalf("a second pack while the first runs: %v", err)
+	}
+	if recordJSON(t, s) != before {
+		t.Fatal("a refused pack changed the record")
+	}
+	if _, _, err := s.SetStatus(packer.ID, task.Done); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openInitiative(s, p, "GCD-19", ""); err != nil {
+		t.Errorf("a pack once the first runner is done: %v", err)
 	}
 }

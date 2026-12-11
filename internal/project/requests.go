@@ -641,6 +641,7 @@ func DropRequest(s *state.Store, p state.Project, opened RequestOpened) error {
 		if i < 0 || len(rec.Requests[i].Tasks) > 0 {
 			return fmt.Errorf("request %s cannot be dropped", key)
 		}
+		releaseInitiative(rec, rec.Requests[i])
 		rec.Requests = slices.Delete(rec.Requests, i, i+1)
 		if opened.From != "" {
 			if j := slices.IndexFunc(rec.Backlog, func(it BacklogItem) bool { return it.ID == opened.From && it.To == key }); j >= 0 {
@@ -820,8 +821,10 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 			if err := checkReady(*q); err != nil {
 				return err
 			}
-			// A request taken in as a scope change reopened the gate then.
-			if !wasScope {
+			// A request taken in as a scope change reopened the gate then,
+			// unless it was rejected or put in the backlog since, which
+			// took it back.
+			if !wasScope || q.Status == RequestBacklog || q.Status == RequestRejected {
 				if err := reopenInitiative(rec, *q); err != nil {
 					return err
 				}
@@ -839,6 +842,9 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 		text += " by " + o.By
 		if o.Note != "" {
 			text += ": " + o.Note
+		}
+		if (o.Status == RequestBacklog || o.Status == RequestRejected) && releaseInitiative(rec, *q) {
+			text += fmt.Sprintf("; initiative %s no longer waits on it for re-approval", q.Initiative)
 		}
 		rec.Decisions = append(rec.Decisions, Decision{At: stamp(o.Now), Text: text})
 		out.Request = *q

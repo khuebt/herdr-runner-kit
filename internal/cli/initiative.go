@@ -160,8 +160,9 @@ var initiativeVerbs = map[string]struct{ short, long string }{
 			"committed at HEAD, bound to the content of its folder, and commits the records on the " +
 			"current branch. It refuses a pack with changes not committed, a version already decided " +
 			"for the same content, and a pack whose front matter or phases do not check: unique phase " +
-			"ids and branches, ticket keys of the project, dependencies on known phases without a " +
-			"cycle, and branch names git accepts. An approval clears a scope change that reopened the " +
+			"ids, tickets and branches, ticket keys of the project other than the epic, dependencies " +
+			"on known phases, each once and without a cycle, branch names git accepts other than the " +
+			"base branch, and paths that are clean globs relative to the repository root. An approval clears a scope change that reopened the " +
 			"gate. Only the user decides it: run it when they said so, naming them with --by.",
 	},
 	"changes": {

@@ -149,6 +149,11 @@ func OpenInitiative(ctx context.Context, s *state.Store, p state.Project, o Init
 	if err := checkInitiativeOwner(rec, o.Slug, q.Key); err != nil {
 		return InitiativeOpened{}, err
 	}
+	if in, err := findInitiative(&rec, o.Slug); err == nil {
+		if err := checkPackRunner(s, *in); err != nil {
+			return InitiativeOpened{}, err
+		}
+	}
 	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
 		return InitiativeOpened{}, err
 	}
@@ -165,6 +170,9 @@ func OpenInitiative(ctx context.Context, s *state.Store, p state.Project, o Init
 			return err
 		}
 		if in, err := findInitiative(rec, o.Slug); err == nil {
+			if err := checkPackRunner(s, *in); err != nil {
+				return err
+			}
 			out.Initiative = *in
 			return nil
 		}
@@ -176,6 +184,22 @@ func OpenInitiative(ctx context.Context, s *state.Store, p state.Project, o Init
 		return nil
 	})
 	return out, err
+}
+
+// checkPackRunner refuses a second delta-pack runner of initiative in
+// while its latest one has not finished: both would write the same pack
+// version in the main checkout. A runner the kit no longer knows passes.
+func checkPackRunner(s *state.Store, in Initiative) error {
+	id := in.LastTask()
+	if id == "" {
+		return nil
+	}
+	t, err := s.Get(id)
+	if err != nil || t.Status.Terminal() {
+		return nil
+	}
+	return fmt.Errorf("initiative %s already has delta-pack runner %s, which is %s; wait for its report (hrk wait %s), then ask for a revision through it: hrk project initiative changes %s --by <name> --stdin",
+		in.Slug, id, t.Status, id, in.Slug)
 }
 
 // initiativeSlugOf returns the slug of request q's initiative: slug when
@@ -313,8 +337,9 @@ type DeltaPack struct {
 
 // ParseDeltaPack reads delta pack markdown: its front matter, which must
 // name initiative slug, epic and version n, and the yaml block of its
-// Phases section, checked by checkPhases against the process values.
-func ParseDeltaPack(markdown []byte, slug, epic string, n int, values map[string]string) (DeltaPack, error) {
+// Phases section, checked by checkPhases against the process values and
+// base, the project's base branch ("" when the kit cannot tell it).
+func ParseDeltaPack(markdown []byte, slug, epic string, n int, values map[string]string, base string) (DeltaPack, error) {
 	front, body, err := splitFrontMatter(markdown)
 	if err != nil {
 		return DeltaPack{}, fmt.Errorf("the delta pack %w", err)
@@ -341,7 +366,7 @@ func ParseDeltaPack(markdown []byte, slug, epic string, n int, values map[string
 	case p.BuiltOn == "":
 		return DeltaPack{}, errors.New("the delta pack's front matter needs built-on: the base commit it was written against")
 	}
-	if p.Phases, err = parsePhases(body, values); err != nil {
+	if p.Phases, err = parsePhases(body, values, base, epic); err != nil {
 		return DeltaPack{}, err
 	}
 	return p, nil
@@ -350,7 +375,7 @@ func ParseDeltaPack(markdown []byte, slug, epic string, n int, values map[string
 // parsePhases reads the first yaml block after the Phases heading of a
 // delta pack's body. Decoding is strict and every text is flattened to one
 // short line.
-func parsePhases(body []byte, values map[string]string) ([]Phase, error) {
+func parsePhases(body []byte, values map[string]string, base, epic string) ([]Phase, error) {
 	section, ok := sectionAfter(body, phasesHeading)
 	if !ok {
 		return nil, errors.New("the delta pack has no \"## Phases\" section")
@@ -376,7 +401,7 @@ func parsePhases(body []byte, values map[string]string) ([]Phase, error) {
 		flatAll(ph.DependsOn)
 		flatAll(ph.Paths)
 	}
-	if err := checkPhases(block.Phases, values); err != nil {
+	if err := checkPhases(block.Phases, values, base, epic); err != nil {
 		return nil, err
 	}
 	return block.Phases, nil
@@ -403,15 +428,17 @@ func sectionAfter(body []byte, title string) ([]byte, bool) {
 }
 
 // checkPhases refuses a phase list that is empty, a phase without an id,
-// a title or a branch, an id or a branch given twice, a ticket that is not
-// a ticket key of the project, a branch that is not one branch name, and
-// dependencies on unknown phases or in a cycle.
-func checkPhases(phases []Phase, values map[string]string) error {
+// a title or a branch, an id, a ticket or a branch given twice, a ticket
+// that is not a ticket key of the project or is the epic itself, a branch
+// that is not one branch name or is base, the base branch, a dependency
+// listed twice, paths that are not clean globs relative to the repository
+// root, and dependencies on unknown phases or in a cycle.
+func checkPhases(phases []Phase, values map[string]string, base, epic string) error {
 	if len(phases) == 0 {
 		return errors.New("phases: the block lists no phase")
 	}
 	seen := map[string][]string{}
-	branches := map[string]string{}
+	branches, tickets := map[string]string{}, map[string]string{}
 	order := make([]string, 0, len(phases))
 	for i, ph := range phases {
 		field := fmt.Sprintf("phases[%d]", i)
@@ -421,6 +448,13 @@ func checkPhases(phases []Phase, values map[string]string) error {
 		if err := CheckRequestKey(values, ph.Ticket); err != nil {
 			return fmt.Errorf("phases: %s ticket: %w", ph.ID, err)
 		}
+		if ph.Ticket == epic {
+			return fmt.Errorf("phases: %s takes ticket %s, the initiative's epic; each phase is its own ticket under the epic", ph.ID, ph.Ticket)
+		}
+		if other, dup := tickets[ph.Ticket]; dup {
+			return fmt.Errorf("phases: %s and %s both take ticket %s; each phase is one ticket", other, ph.ID, ph.Ticket)
+		}
+		tickets[ph.Ticket] = ph.ID
 		if ph.Title == "" {
 			return fmt.Errorf("phases: %s has no title", ph.ID)
 		}
@@ -430,14 +464,41 @@ func checkPhases(phases []Phase, values map[string]string) error {
 		if err := CheckBranchName(ph.Branch); err != nil {
 			return fmt.Errorf("phases: %s branch %w", ph.ID, err)
 		}
+		if base != "" && ph.Branch == base {
+			return fmt.Errorf("phases: %s uses branch %s, the base branch, which takes merged work only; give it its own branch", ph.ID, ph.Branch)
+		}
 		if other, dup := branches[ph.Branch]; dup {
 			return fmt.Errorf("phases: %s and %s both use branch %s", other, ph.ID, ph.Branch)
 		}
 		branches[ph.Branch] = ph.ID
+		for j, dep := range ph.DependsOn {
+			if slices.Contains(ph.DependsOn[:j], dep) {
+				return fmt.Errorf("phases: %s lists dependency %s twice", ph.ID, dep)
+			}
+		}
+		if err := checkPhasePaths(ph); err != nil {
+			return err
+		}
 		seen[ph.ID] = ph.DependsOn
 		order = append(order, ph.ID)
 	}
 	return checkGraph("phases", order, seen)
+}
+
+// checkPhasePaths refuses paths of phase ph that are not clean globs
+// relative to the repository root, as review.paths takes them, or that are
+// given twice.
+func checkPhasePaths(ph Phase) error {
+	if len(ph.Paths) == 0 {
+		return nil
+	}
+	it := ProcessItem{Key: "phases: " + ph.ID + " paths", Example: "src/billing/**"}
+	for _, g := range ph.Paths {
+		if strings.Contains(g, ",") {
+			return fmt.Errorf("%s glob %q holds a comma; list each glob as its own entry", it.Key, g)
+		}
+	}
+	return checkGlobList(it, strings.Join(ph.Paths, ","))
 }
 
 // InitiativeGate is an initiative with its gate as the committed packs and
@@ -450,9 +511,22 @@ type InitiativeGate struct {
 }
 
 // ReadInitiativeGate reads the gate of initiative in from its packs
-// committed at HEAD of root.
+// committed at HEAD of root. Unlike the spec and pack gates, a decided
+// pack folder that HEAD no longer holds counts as changed, so renaming or
+// deleting the approved pack reopens the gate rather than letting a later
+// pack pass on the old approval.
 func ReadInitiativeGate(ctx context.Context, root string, in Initiative) (GateState, error) {
-	return readPackGate(ctx, root, gateLabel(in.Slug), InitiativeDir(in.Slug), in.Gate)
+	g, err := readPackGate(ctx, root, gateLabel(in.Slug), InitiativeDir(in.Slug), in.Gate)
+	if err != nil || g.Changed || in.Gate.Content == "" {
+		return g, err
+	}
+	id, err := committedID(ctx, root, InitiativePackDir(in.Slug, versionNumber(in.Gate.Version)))
+	if err != nil {
+		return g, err
+	}
+	g.Missing = id == ""
+	g.Changed = g.Missing
+	return g, nil
 }
 
 // InitiativeGates reads the gate of each initiative of rec. A gate that
@@ -521,6 +595,10 @@ func RequireInitiative(ctx context.Context, root string, rec Record, slug string
 	if in.Reapproval.Needed {
 		return fmt.Errorf("initiative %s needs its pack approved again: %s; write a new pack (hrk project initiative pack %s), then approve it",
 			slug, orDash(oneLine(in.Reapproval.Reason)), in.Epic)
+	}
+	if o := g.Outcome; o.Status == GateApproved && g.Missing {
+		return fmt.Errorf("%s %s is no longer committed at %s, so its approval no longer holds; ask the user to decide the committed pack (hrk project initiative approve %s --by <name>)",
+			g.Name, o.Version, InitiativePackDir(slug, versionNumber(o.Version)), slug)
 	}
 	if o := g.Outcome; o.Status == GateApproved && g.Changed {
 		return fmt.Errorf("%s %s changed since its approval; ask the user to decide it again (hrk project initiative approve %s --by <name>)",
@@ -617,7 +695,11 @@ func DecideInitiative(ctx context.Context, s *state.Store, name string, o Initia
 		if err != nil {
 			return InitiativeDecided{}, err
 		}
-		pack, err := ParseDeltaPack(data, in.Slug, in.Epic, n, values)
+		base, err := liveBase(ctx, p.Path, name, values)
+		if err != nil {
+			return InitiativeDecided{}, fmt.Errorf("approve %s %s: the kit does not know the base branch its phases must not use: %w", label, d.Version, err)
+		}
+		pack, err := ParseDeltaPack(data, in.Slug, in.Epic, n, values, base)
 		if err != nil {
 			return InitiativeDecided{}, fmt.Errorf("approve %s %s: %s/%s: %w; ask its runner to fix it as a new version",
 				label, d.Version, d.Folder, DeltaPackFile, err)
@@ -691,7 +773,7 @@ func reopenInitiative(rec *Record, q Request) error {
 		return fmt.Errorf("initiative %s has no approved pack to reopen (its gate is %s); ask for the change as a revision of its pack: hrk project initiative changes %s --by <name> --stdin",
 			in.Slug, gateLine(in.Gate), in.Slug)
 	}
-	reason := "scope changed by " + q.Key
+	reason := scopeReason + q.Key
 	switch {
 	case !in.Reapproval.Needed || in.Reapproval.Reason == "":
 		in.Reapproval = Reapproval{Needed: true, Reason: reason}
@@ -699,6 +781,47 @@ func reopenInitiative(rec *Record, q Request) error {
 		in.Reapproval.Reason += ", " + q.Key
 	}
 	return nil
+}
+
+// releaseInitiative takes scope request q back from the re-approval of its
+// initiative, when q is rejected, put in the backlog or dropped: its key
+// leaves the reason, and the initiative no longer needs re-approval once
+// no key remains. It reports whether the initiative named q.
+func releaseInitiative(rec *Record, q Request) bool {
+	if q.Class != ClassScope || q.Initiative == "" {
+		return false
+	}
+	in, err := findInitiative(rec, q.Initiative)
+	if err != nil || !in.Reapproval.Needed || !namesKey(in.Reapproval.Reason, q.Key) {
+		return false
+	}
+	var keys []string
+	for _, k := range reasonKeys(in.Reapproval.Reason) {
+		if k != q.Key && !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		in.Reapproval = Reapproval{}
+		return true
+	}
+	in.Reapproval.Reason = scopeReason + strings.Join(keys, ", ")
+	return true
+}
+
+// scopeReason opens the re-approval reason of an initiative, followed by
+// the keys of the scope requests that reopened it.
+const scopeReason = "scope changed by "
+
+// reasonKeys returns the ticket keys a re-approval reason names, in order.
+func reasonKeys(reason string) []string {
+	var keys []string
+	for _, w := range strings.FieldsFunc(reason, keyBreak) {
+		if IsTicketKey(w) {
+			keys = append(keys, w)
+		}
+	}
+	return keys
 }
 
 // initiativesLine lists the initiatives as "ai-agent GCD-19 approved v1 ·
@@ -763,7 +886,10 @@ func ReadInitiativeStatus(ctx context.Context, root string, rec Record, slug str
 			st.PackErr = fmt.Sprintf("read %s: %v", ProcessPath, err)
 			break
 		}
-		pack, err := ParseDeltaPack(data, slug, in.Epic, g.Committed, values)
+		// A base the kit cannot tell skips that one check: status shows
+		// the base warning on its own.
+		base, _ := liveBase(ctx, root, rec.Name, values)
+		pack, err := ParseDeltaPack(data, slug, in.Epic, g.Committed, values, base)
 		if err != nil {
 			st.PackErr = err.Error()
 			break
@@ -790,7 +916,10 @@ func (st InitiativeStatus) Text(name string) string {
 	if in.Reapproval.Needed {
 		fmt.Fprintf(&b, "re-approval needed: %s\n", orDash(oneLine(in.Reapproval.Reason)))
 	}
-	if o := g.Outcome; g.Changed {
+	if o := g.Outcome; g.Missing {
+		fmt.Fprintf(&b, "warning: pack %s, which was %s, is no longer committed at %s/; the outcome no longer holds for any pack\n",
+			o.Version, strings.ReplaceAll(o.Status, "-", " "), InitiativePackDir(in.Slug, versionNumber(o.Version)))
+	} else if g.Changed {
 		fmt.Fprintf(&b, "warning: pack %s changed since it was %s; see what changed: git -C %s diff %s HEAD:%s\n",
 			o.Version, strings.ReplaceAll(o.Status, "-", " "), shellCommand([]string{st.Root}), o.Content, InitiativePackDir(in.Slug, versionNumber(o.Version)))
 	}
@@ -851,7 +980,10 @@ func scopeWaiting(rec Record, q Request) bool {
 // namesKey reports whether text names ticket key as a whole word, so
 // GCD-3 is not found in GCD-31.
 func namesKey(text, key string) bool {
-	return slices.Contains(strings.FieldsFunc(text, func(r rune) bool {
-		return r != '-' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}), key)
+	return slices.Contains(strings.FieldsFunc(text, keyBreak), key)
+}
+
+// keyBreak reports whether r separates ticket keys in text.
+func keyBreak(r rune) bool {
+	return r != '-' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
 }
