@@ -95,7 +95,7 @@ func spawnTask(ctx context.Context, r *runner.Runner, o runner.SpawnOptions, rev
 	}
 	if t.Project != "" {
 		parallelNote(r.Store, t.Project, o.Warn)
-		if _, err := fmt.Fprintln(errOut, writeRuleNote(t, r.WritesCode(t))); err != nil {
+		if _, err := fmt.Fprintln(errOut, writeRuleNote(t, r.WritesCode(t), liveProject(r.Store, t.Project))); err != nil {
 			return err
 		}
 	}
@@ -146,10 +146,14 @@ func patternNote(ctx context.Context, t *task.Task, title string) string {
 }
 
 // writeRuleNote tells the main session which write rule a project task got
-// from its kind: code, or the handbook only.
-func writeRuleNote(t *task.Task, code bool) string {
+// from its kind: code, or the docs only, which on a live project follow the
+// repository's own layout.
+func writeRuleNote(t *task.Task, code, live bool) string {
 	if code {
 		return "note: " + t.ID + " may change code (kind " + t.Kind + "), besides the project docs."
+	}
+	if live {
+		return "note: " + t.ID + " may write only the docs its task names (kind " + t.Kind + "): files under handbook/, under docs/ or plans/ when this live repository tracks them, and the paths its process standard records; use a code, flow or fix task to change code."
 	}
 	return "note: " + t.ID + " may write only the handbook files its task names (kind " + t.Kind + "); use a code, flow or fix task to change code."
 }
@@ -164,6 +168,13 @@ func branchNote(branch string, recent []string) string {
 	}
 	return note + "; recent branches here: " + strings.Join(recent, ", ") +
 		". Pass --branch to follow the repository's convention."
+}
+
+// liveProject reports whether project name is live; a record that cannot
+// be read is not.
+func liveProject(s *state.Store, name string) bool {
+	rec, err := project.Load(s, name)
+	return err == nil && rec.Live()
 }
 
 // parallelNote tells the main session, through warn, when more runners of
