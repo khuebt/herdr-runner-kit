@@ -220,7 +220,7 @@ func checkLiveBaseWith(ctx context.Context, root string, rec Record, values map[
 		return fmt.Errorf("%s and its main checkout %s is on the base branch %s, which takes merged work only; create a branch for this commit first: %s, then retry",
 			liveSubject(rec), root, base, branchCmd)
 	}
-	if why := sharedBranch(ctx, root, head, values); why != "" && !(h.release && releaseBranch(head, values)) {
+	if why := sharedBranch(head, values); why != "" && (!h.release || !releaseBranch(head, values)) {
 		return fmt.Errorf("%s and its main checkout %s is on %s, a shared branch (%s) that takes merged work only; create a branch for this commit first: %s, then retry",
 			liveSubject(rec), root, head, why, branchCmd)
 	}
@@ -249,11 +249,11 @@ var sharedBranches = []string{"main", "master", "develop", "development", "relea
 // sharedBranch says why branch, which is not the base, is a shared branch
 // that takes merged work only, "" when it is not: one of sharedBranches,
 // or a branch the process values branch.protection, branch.model or
-// release.branch-pattern name, as a word that names a branch of root, a
-// glob such as release/*, or a pattern such as release/<version>. A
+// release.branch-pattern name, as a word equal to it, a glob such as
+// release/*, or a pattern such as release/<version>. A
 // shared branch that is the user's own work branch is unlikely; a commit
 // it refuses goes on a new branch.
-func sharedBranch(ctx context.Context, root, branch string, values map[string]string) string {
+func sharedBranch(branch string, values map[string]string) string {
 	for _, p := range sharedBranches {
 		if ok, _ := path.Match(p, branch); ok {
 			return "every team shares " + p
@@ -295,7 +295,7 @@ func branchWords(v string) []string {
 	v = placeholder.ReplaceAllString(v, "*")
 	var out []string
 	for _, w := range strings.FieldsFunc(v, func(r rune) bool {
-		return !(r == '/' || r == '*' || r == '-' || r == '_' || r == '.' || unicode.IsLetter(r) || unicode.IsDigit(r))
+		return r != '/' && r != '*' && r != '-' && r != '_' && r != '.' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	}) {
 		if w = strings.Trim(w, "./-"); w != "" && w != "*" {
 			out = append(out, w)

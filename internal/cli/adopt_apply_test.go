@@ -152,7 +152,7 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 	if docs.Kind != "report" || docs.UseWorktree || docs.Cwd != dir || !docs.Keep || !strings.Contains(docs.Prompt, `"Accepted, ghi lại lúc adopt"`) {
 		t.Errorf("docs task = %+v", docs)
 	}
-	if !slices.Contains(baseline.After, docs.ID) || !strings.Contains(baseline.Prompt, "git merge-base HEAD main") {
+	if !slices.Contains(baseline.After, docs.ID) || !strings.Contains(baseline.Prompt, "the merge base of HEAD with origin/main") {
 		t.Errorf("baseline task: after %v\n%s", baseline.After, baseline.Prompt)
 	}
 	if !slices.ContainsFunc(notes, func(n string) bool { return strings.Contains(n, "adopt-baseline waits for "+docs.ID) }) {

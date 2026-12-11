@@ -124,8 +124,8 @@ func TestProcessSetCommitCarriesTheKeyItRecords(t *testing.T) {
 	}
 }
 
-// Many keys make a long subject: the key counts, so the subject stays
-// within 100 characters.
+// Many keys make a long subject: the key counts, so the subject counts
+// the values whole instead of cutting their keys.
 func TestProcessSetSubjectStaysBoundedWithTheKey(t *testing.T) {
 	s, _, dir := teamProject(t, TeamSolo, map[string]string{"commit.format": "type(scope): subject ABC-<n>", TicketDiscoveryKey: "ABC-12"})
 	vals := map[string]string{}
@@ -136,7 +136,7 @@ func TestProcessSetSubjectStaysBoundedWithTheKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := run(t, dir, "log", "-1", "--format=%s")
-	if n := len([]rune(got)); n > 100 || !strings.HasSuffix(got, " ABC-12") || !strings.Contains(got, "…") {
+	if n := len([]rune(got)); n > 100 || got != "docs(process): record 10 process values ABC-12" {
 		t.Errorf("subject of %d characters = %q", n, got)
 	}
 }
