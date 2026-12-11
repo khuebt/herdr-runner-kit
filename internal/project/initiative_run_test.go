@@ -457,7 +457,8 @@ func TestCloseInitiative(t *testing.T) {
 	if _, err := s.Update(t3.ID, func(x *task.Task) error { x.Status = task.Done; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := closeIt(nil); err == nil || !strings.Contains(err.Error(), "- P2 GCD-42: branch GCD-42-ai-replies of "+t3.ID+" is not merged into the base yet (request in-progress)") {
+	if _, err := closeIt(nil); err == nil || !strings.Contains(err.Error(), "- P2 GCD-42: branch GCD-42-ai-replies of "+t3.ID+" is not merged into the base yet (request in-progress)") ||
+		!strings.Contains(err.Error(), "hrk project request set GCD-42 merged --by <name> --project demo-app") {
 		t.Errorf("P2 not merged: %v", err)
 	}
 	mergePhase(t, s, dir, t3)
@@ -466,20 +467,43 @@ func TestCloseInitiative(t *testing.T) {
 	head := run(t, dir, "branch", "--show-current")
 	run(t, dir, "switch", "-q", "main")
 	run(t, dir, "merge", "-q", "--no-ff", "-m", "merge the initiative", head)
-	if _, err := closeIt(nil); err == nil || !strings.Contains(err.Error(), "switch -c <branch>") {
+	if _, err := closeIt(nil); err == nil || !strings.Contains(err.Error(), "switch -c feat/GCD-19-ai-agent-close") {
 		t.Errorf("close on the base: %v", err)
 	}
 	run(t, dir, "switch", "-q", head)
+
+	// A phase card still holding the template's changelog line, and an
+	// epic with no card anywhere, are named.
+	phaseTemplate := "---\nkey: GCD-41\n---\n## Changelog line\ninternal, unless this phase changes what users see: then one sentence for them.\n"
+	writeFile(t, dir, RequestCardPath("GCD-41"), phaseTemplate)
+	run(t, dir, "add", RequestCardPath("GCD-41"))
+	run(t, dir, "commit", "-q", "-m", "docs: card of GCD-41")
+	if _, err := closeIt(nil); err == nil ||
+		!strings.Contains(err.Error(), "- P1 GCD-41: its card handbook/product/requests/GCD-41.md on HEAD still holds the card template's changelog line") ||
+		!strings.Contains(err.Error(), "- epic GCD-19: no card on this branch or on main, and its request runner left no draft") ||
+		strings.Contains(err.Error(), "P2 GCD-42") {
+		t.Errorf("template line and no epic card: %v", err)
+	}
+	writeFile(t, dir, RequestCardPath("GCD-41"), cardText("GCD-41", "internal"))
+	run(t, dir, "commit", "-q", "-am", "docs: changelog line of GCD-41")
+	// The epic's card is the draft its request runner wrote.
+	epic := load(t, s)
+	q, _ := findRequest(&epic, "GCD-19")
+	writeFile(t, s.TaskDir(q.LastTask()), "out/GCD-19.md", cardText("GCD-19", "internal"))
 	before := run(t, dir, "rev-parse", "HEAD")
 
 	c, err := closeIt(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(c.Phases, []string{"P1 GCD-41", "P2 GCD-42"}) || !slices.Equal(c.Settled, []string{"GCD-19", "GCD-31"}) || c.Commit == "" {
+	if !slices.Equal(c.Phases, []string{"P1 GCD-41", "P2 GCD-42"}) || !slices.Equal(c.Settled, []string{"GCD-19", "GCD-31"}) || c.Commit == "" ||
+		c.EpicCard != RequestCardPath("GCD-19") {
 		t.Errorf("closed = %+v", c)
 	}
-	if got := run(t, dir, "log", "-1", "--format=%s"); !strings.Contains(got, "close initiative ai-agent") || run(t, dir, "rev-parse", "HEAD^") != before {
+	if got := run(t, dir, "show", "HEAD:"+RequestCardPath("GCD-19")); got != strings.TrimSpace(cardText("GCD-19", "internal")) {
+		t.Errorf("epic card committed:\n%s", got)
+	}
+	if got := run(t, dir, "log", "-1", "--format=%s"); got != "GCD-19 docs(project): close initiative ai-agent" || run(t, dir, "rev-parse", "HEAD^") != before {
 		t.Errorf("commit %q", got)
 	}
 	if files := run(t, dir, "show", "--name-only", "--format=", "HEAD"); strings.Contains(files, "CHANGELOG") || strings.Contains(files, "release") {
@@ -562,7 +586,12 @@ func TestInitiativeStatusShowsThePhases(t *testing.T) {
 		return st.Text("demo-app")
 	}
 	if got := status(); !strings.Contains(got, "(branch GCD-41-ai-shadow-pipeline, migration, flag ai_agent_shadow) · not run\n") ||
-		!strings.Contains(got, "next: its pack is approved; run its phases: hrk project initiative run ai-agent --project demo-app") {
+		!strings.Contains(got, "\nnote: phase P2 (after P1) is cut from main like every phase and starts once the runner of the phase it follows is done, not merged") ||
+		!strings.Contains(got, "next: its pack is approved, but the phases are cut from main, and main does not hold the approved pack handbook/product/initiatives/ai-agent/pack-v1/pack.md, which its runner reads first; merge GCD-19-ai-agent into main through its pull request") {
+		t.Errorf("before run, the pack not on main:\n%s", got)
+	}
+	run(t, dir, "branch", "-f", "main", "HEAD")
+	if got := status(); !strings.Contains(got, "next: its pack is approved; run its phases: hrk project initiative run ai-agent --project demo-app") {
 		t.Errorf("before run:\n%s", got)
 	}
 	run1, err := runPhases(s, p)
@@ -799,7 +828,8 @@ func TestCloseRefusesAPhaseThePackDropped(t *testing.T) {
 	if next := report().initiativeNext(); !strings.Contains(next, "every phase request of initiative ai-agent is merged: close it") {
 		t.Errorf("next: %q", next)
 	}
-	if c, err := closeIt(); err != nil || !slices.Equal(c.Phases, []string{"P1 GCD-41"}) {
+	commitCard(t, dir, "GCD-19", "internal")
+	if c, err := closeIt(); err != nil || !slices.Equal(c.Phases, []string{"P1 GCD-41"}) || c.EpicCard != "" {
 		t.Errorf("close: %+v %v", c, err)
 	}
 }
@@ -831,5 +861,22 @@ func TestInitiativeRunRefusesAMissingApprovedPack(t *testing.T) {
 	run(t, dir, "commit", "-q", "-m", "drop the pack")
 	if _, err := runPhases(s, p); err == nil || !strings.Contains(err.Error(), "initiative ai-agent pack v1 is no longer committed at handbook/product/initiatives/ai-agent/pack-v1, so its approval no longer holds") {
 		t.Errorf("missing pack: %v", err)
+	}
+}
+
+// A phase card the base holds with the template's line is fixed after the
+// base is merged in, never by a second copy on this branch.
+func TestPhaseCardsUnfilledOnTheBase(t *testing.T) {
+	_, _, dir := approvedInitiative(t)
+	head := run(t, dir, "branch", "--show-current")
+	run(t, dir, "switch", "-q", "main")
+	writeFile(t, dir, RequestCardPath("GCD-41"), "---\nkey: GCD-41\n---\n## Changelog line\ninternal, unless this phase changes what users see: then one sentence for them.\n")
+	run(t, dir, "add", RequestCardPath("GCD-41"))
+	run(t, dir, "commit", "-q", "-m", "docs: card of GCD-41")
+	run(t, dir, "switch", "-q", head)
+	r := InitiativeRun{Base: "main", Pack: DeltaPack{Phases: []Phase{{ID: "P1", Ticket: "GCD-41"}, {ID: "P2", Ticket: "GCD-42"}}}}
+	lines, err := phaseCardsUnfilled(context.Background(), dir, r)
+	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], "- P1 GCD-41: its card handbook/product/requests/GCD-41.md on main still holds the card template's changelog line; merge main into this branch, then write") {
+		t.Errorf("lines %q %v", lines, err)
 	}
 }

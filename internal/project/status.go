@@ -84,6 +84,9 @@ type Report struct {
 	Baseline bool
 	// AsBuiltWarning is AsBuiltWarning for a live project.
 	AsBuiltWarning string
+	// AdoptionUnmerged is AdoptionUnmerged for a live project: the step
+	// that brings the adoption into the base.
+	AdoptionUnmerged string
 	// Drafted is the first request of a live project whose request runner
 	// DraftTask is done, so its card waits for the user, and DraftReport
 	// what that runner reported; Ready is the first request the user made
@@ -203,7 +206,9 @@ func (r Report) Text() string {
 	var b strings.Builder
 	rec := r.Record
 	head := []string{r.Name}
-	if rec != nil {
+	// The type and track steer discovery from a brief; a live project, or
+	// one being adopted, has neither, so its header leaves them out.
+	if rec != nil && !rec.Live() && !r.adopting() {
 		head = append(head, rec.Type+"/"+rec.Track)
 	}
 	head = append(head, r.Path)
@@ -246,6 +251,14 @@ func (r Report) Text() string {
 				b.WriteString(oneLine(q.CheckoutWarning) + "\n")
 			}
 		}
+	} else if r.adopting() {
+		// An adoption runs no discovery gate and no milestone.
+		stage := "adoption"
+		if strings.HasPrefix(r.Stage, "adopt-") {
+			stage = r.Stage
+		}
+		fmt.Fprintf(&b, "stage: %s\n", stage)
+		r.writeAdoption(&b)
 	} else {
 		r.writeLifecycle(&b)
 		r.writeAdoption(&b)
@@ -270,6 +283,12 @@ func (r Report) Text() string {
 	}
 	fmt.Fprintf(&b, "next: %s\n", r.Next())
 	return b.String()
+}
+
+// adopting reports whether the project is being adopted: gaps imported,
+// or an adoption audit run.
+func (r Report) adopting() bool {
+	return r.Record != nil && (r.Record.Adoption != nil || r.Latest[AdoptAuditStage] != nil)
 }
 
 // writeLifecycle writes the stage, gates, gate drift, re-approval and
@@ -312,6 +331,9 @@ func (r Report) writeAdoption(b *strings.Builder) {
 	parts := make([]string, 0, len(open))
 	for _, g := range open {
 		part := fmt.Sprintf("%s %s (recommended %s", g.ID, g.Area, g.Recommended)
+		if v := oneLine(g.Proposed); v != "" {
+			part += fmt.Sprintf(" %q", clip(v, 60))
+		}
 		if g.Human {
 			part += ", for the user"
 		}
@@ -345,7 +367,9 @@ func (r Report) adoptNext() string {
 		return fmt.Sprintf("apply %s on a branch other than the base, after a dry run: hrk project adopt apply %s --dry-run, then hrk project adopt apply %s",
 			what, r.Name, r.Name)
 	}
-	if next := r.processNext(); next != "" {
+	// A missing file is created at the end; the docs and baseline come
+	// first.
+	if next := r.processNext(); next != "" && (r.Baseline || r.Process == nil || !r.Process.filesOnly()) {
 		return next
 	}
 	if !r.Baseline {
@@ -360,7 +384,7 @@ func (r Report) adoptNext() string {
 		}
 		return fmt.Sprintf("record the adoption baseline on this branch: %s", baseline)
 	}
-	return fmt.Sprintf("once hrk project check %s lists no missing required item and no required file that M0 writes, make it live on a branch other than the base: hrk project adopt finish %s",
+	return fmt.Sprintf("once hrk project check %s lists no missing required item, make it live on a branch other than the base: hrk project adopt finish %s",
 		r.Name, r.Name)
 }
 
@@ -392,11 +416,12 @@ func (r Report) processNext() string {
 		return fmt.Sprintf("ask the user for the team size (%s), then record it: %s", TeamHelp, r.Process.SetCommand())
 	}
 	keys := []string{}
-	for _, g := range r.Process.Required() {
+	missing := r.Process.Required()
+	for _, g := range missing {
 		keys = append(keys, g.Item.Key)
 	}
-	return fmt.Sprintf("the process standard misses %d required item(s) (%s): ask the user for every missing value, recommended ones too, in one message, then record them: %s",
-		len(keys), strings.Join(keys, ", "), r.Process.SetCommand())
+	return fmt.Sprintf("the process standard misses %d required item(s) (%s): %s",
+		len(keys), strings.Join(keys, ", "), r.Process.fillSteps(missing, ", recommended ones too,"))
 }
 
 // changesLine lists the change requests not yet done, rejected or moved
@@ -546,6 +571,12 @@ func (r Report) Next() string {
 		return r.liveNext()
 	case r.Audit != nil:
 		return fmt.Sprintf("read the audit.md %s wrote, then import its gaps: %s", r.Audit.ID, ImportGapsCommand(r.Name, AuditGapsPath(r.Audit)))
+	case rec.Adoption == nil && r.Latest[AdoptAuditStage] != nil:
+		// The audit ended without done: the project is being adopted, not
+		// discovered from a brief.
+		t := r.Latest[AdoptAuditStage]
+		return fmt.Sprintf("the adoption audit %s is %s and wrote no gaps to import: read why (hrk show %s), then run it again: hrk project run %s --project %s",
+			t.ID, t.Status, t.ID, AdoptAuditStage, r.Name)
 	case len(UndecidedGaps(*rec)) > 0:
 		return GapsNext(*rec)
 	case rec.Adoption != nil:
@@ -565,6 +596,9 @@ func (r Report) Next() string {
 // nothing waiting on the user: fill the process standard while it misses
 // a required item, else take the next request.
 func (r Report) liveNext() string {
+	if r.AdoptionUnmerged != "" {
+		return r.AdoptionUnmerged
+	}
 	if next := r.processNext(); next != "" {
 		return next
 	}

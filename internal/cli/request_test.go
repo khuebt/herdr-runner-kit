@@ -189,7 +189,8 @@ func TestProjectInitiative(t *testing.T) {
 	}
 	folder := project.InitiativePackDir("ai-agent", 1)
 	if !strings.Contains(out.String(), "initiative ai-agent recorded for request GCD-19 of demo-app") ||
-		!strings.Contains(out.String(), "it writes "+folder+"/ and commits it on the current branch") {
+		!strings.Contains(out.String(), "it writes "+folder+"/ and commits it on chore/adopt, the main checkout's branch") ||
+		!strings.Contains(out.String(), "note: merge that branch into the base before initiative run") || !strings.Contains(out.String(), "switch -c feat/GCD-19-ai-agent-pack") {
 		t.Errorf("output:\n%s", out.String())
 	}
 	if tasks, err = r.Store.List(); err != nil {
@@ -241,8 +242,14 @@ func TestProjectInitiative(t *testing.T) {
 	}
 	got, err = runCLI("project", "initiative", "status", "ai-agent", "--project", "demo-app")
 	if err != nil || !strings.Contains(got, "gate: approved; pack v1 committed; outcome: approved v1 by Sun") ||
-		!strings.Contains(got, "- P1 GCD-41 Shadow pipeline (branch GCD-41-ai-shadow)") || !strings.Contains(got, "next: its pack is approved; run its phases: hrk project initiative run ai-agent --project demo-app") {
+		!strings.Contains(got, "- P1 GCD-41 Shadow pipeline (branch GCD-41-ai-shadow)") ||
+		!strings.Contains(got, "next: its pack is approved, but the phases are cut from main, and main does not hold the approved pack "+folder+"/pack.md, which its runner reads first; merge chore/adopt into main through its pull request") {
 		t.Fatalf("status: %q %v", got, err)
+	}
+	gitIn(t, dir, "branch", "-f", "main", "HEAD")
+	got, err = runCLI("project", "initiative", "status", "ai-agent", "--project", "demo-app")
+	if err != nil || !strings.Contains(got, "next: its pack is approved; run its phases: hrk project initiative run ai-agent --project demo-app") {
+		t.Fatalf("status with the pack on main: %q %v", got, err)
 	}
 }
 

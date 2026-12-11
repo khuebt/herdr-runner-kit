@@ -135,12 +135,12 @@ func TestAdoptFinish(t *testing.T) {
 	before := recordJSON(t, s)
 	// The project is not live yet, and the refusals say so.
 	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "demo-app is going live and its main checkout "+dir+" is on the base branch main") ||
-		!strings.Contains(err.Error(), "git -C "+dir+" switch -c <branch>") || !strings.Contains(err.Error(), "branch.pattern says") {
+		!strings.Contains(err.Error(), "git -C "+dir+" switch -c 'feat/ABC-<ticket number>-adopt-hrk' (as branch.pattern names branches, with the ticket of this work)") {
 		t.Fatalf("finish on the base branch: %v", err)
 	}
 	run(t, dir, "switch", "-q", "--detach", "HEAD")
 	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "demo-app is going live and its main checkout "+dir+" is on a detached HEAD") ||
-		!strings.Contains(err.Error(), "switch -c <branch>") {
+		!strings.Contains(err.Error(), "switch -c ") {
 		t.Fatalf("finish on a detached HEAD: %v", err)
 	}
 	if recordJSON(t, s) != before {
@@ -288,7 +288,7 @@ func TestLiveProjectCommitPointsRefuseTheBaseBranch(t *testing.T) {
 	ctx := context.Background()
 	refused := func(what, want string, err error) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "switch -c <branch>") {
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "switch -c ") {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
@@ -353,7 +353,7 @@ func TestLiveProcessSetRefusesTheCurrentBase(t *testing.T) {
 	before := run(t, dir, "rev-parse", "HEAD")
 	_, err := SetProcess(ctx, s, "demo-app", map[string]string{baseBranchKey: "feat/setup"})
 	if err == nil || !strings.Contains(err.Error(), "demo-app is a live project and its main checkout "+dir+" is on the base branch main") ||
-		!strings.Contains(err.Error(), "switch -c <branch>") {
+		!strings.Contains(err.Error(), "switch -c ") {
 		t.Fatalf("process set branch.base=feat/setup on main: %v", err)
 	}
 	if after := run(t, dir, "rev-parse", "HEAD"); after != before {
@@ -560,4 +560,65 @@ func mustStage(t *testing.T, name string) Stage {
 		t.Fatal(err)
 	}
 	return st
+}
+
+// Until the adoption's branch is merged into the base, status asks for
+// the merge: every request is cut from the base.
+func TestAdoptionUnmergedAsksForTheMerge(t *testing.T) {
+	s, dir := adoptRepo(t)
+	commitChecklistFiles(t, dir, TeamSolo)
+	run(t, dir, "rm", "-q", AdoptionPath)
+	run(t, dir, "commit", "-q", "-m", "no baseline on main")
+	run(t, dir, "switch", "-q", "-c", "chore/adopt")
+	run(t, dir, "revert", "--no-edit", "HEAD")
+	if _, err := adoptFinish(s); err != nil {
+		t.Fatal(err)
+	}
+	rec := load(t, s)
+	ctx := context.Background()
+	if got := AdoptionUnmerged(ctx, dir, rec); got != "merge chore/adopt into main through its pull request: main lacks "+AdoptionPath+", and every request's branch is cut from main" {
+		t.Errorf("unmerged = %q", got)
+	}
+	r := Report{Name: "demo-app", Record: &rec, AdoptionUnmerged: AdoptionUnmerged(ctx, dir, rec)}
+	if next := r.liveNext(); !strings.HasPrefix(next, "merge chore/adopt into main") {
+		t.Errorf("next = %q", next)
+	}
+	run(t, dir, "switch", "-q", "main")
+	if got := AdoptionUnmerged(ctx, dir, rec); !strings.HasPrefix(got, "merge chore/adopt into main") {
+		t.Errorf("on main with chore/adopt unmerged = %q", got)
+	}
+	run(t, dir, "merge", "-q", "--ff-only", "chore/adopt")
+	if got := AdoptionUnmerged(ctx, dir, rec); got != "" {
+		t.Errorf("after the merge = %q", got)
+	}
+}
+
+// A project live since before adopt finish wrote the baseline has no
+// adoption.md on any ref: status gives its normal next steps, not a merge
+// of a branch that does not exist.
+func TestAdoptionUnmergedIgnoresAProjectLiveWithoutBaseline(t *testing.T) {
+	s, dir := adoptRepo(t)
+	commitChecklistFiles(t, dir, TeamSolo)
+	run(t, dir, "rm", "-q", AdoptionPath)
+	run(t, dir, "commit", "-q", "-m", "no baseline on main")
+	run(t, dir, "switch", "-q", "-c", "chore/adopt")
+	run(t, dir, "revert", "--no-edit", "HEAD")
+	if _, err := adoptFinish(s); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "switch", "-q", "main")
+	run(t, dir, "branch", "-q", "-D", "chore/adopt")
+	rec := load(t, s)
+	ctx := context.Background()
+	if got := AdoptionUnmerged(ctx, dir, rec); got != "" {
+		t.Errorf("on main = %q", got)
+	}
+	run(t, dir, "switch", "-q", "-c", "feature/x")
+	if got := AdoptionUnmerged(ctx, dir, rec); got != "" {
+		t.Errorf("on a side branch = %q", got)
+	}
+	r := Report{Name: "demo-app", Record: &rec}
+	if next := r.liveNext(); strings.HasPrefix(next, "merge ") {
+		t.Errorf("next = %q", next)
+	}
 }

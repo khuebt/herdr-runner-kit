@@ -177,6 +177,8 @@ type RequestsSynced struct {
 	// Copied the keys whose card was copied from its request runner's
 	// draft.
 	Cards, Copied []string
+	// Skipped says, one line each, which cards sync left out and why.
+	Skipped []string
 	// Commit is the new commit, "" when everything was up to date.
 	Commit string
 }
@@ -202,7 +204,7 @@ func SyncRequests(ctx context.Context, s *state.Store, name string) (RequestsSyn
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return RequestsSynced{}, err
 	}
-	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
+	if err := checkLiveBase(ctx, p.Path, rec, branchHint{slug: "sync-requests", records: true}); err != nil {
 		return RequestsSynced{}, err
 	}
 	var out RequestsSynced
@@ -212,11 +214,16 @@ func SyncRequests(ctx context.Context, s *state.Store, name string) (RequestsSyn
 	}
 	var cards []card
 	var missing []string
+	base, _ := committedBase(ctx, p.Path, name)
 	for _, q := range sortedRequests(rec.Requests) {
 		if q.Status != RequestBacklog && q.Status != RequestRejected {
 			continue
 		}
 		rel := RequestCardPath(q.Key)
+		if q.Starting != "" {
+			out.Skipped = append(out.Skipped, fmt.Sprintf("%s: being started, so its runner commits its card", q.Key))
+			continue
+		}
 		if data, found, err := readRepoFile(p.Path, rel); err != nil {
 			return RequestsSynced{}, err
 		} else if found {
@@ -224,6 +231,12 @@ func SyncRequests(ctx context.Context, s *state.Store, name string) (RequestsSyn
 				return RequestsSynced{}, fmt.Errorf("%w; fix it, then retry", err)
 			}
 			cards = append(cards, card{key: q.Key, rel: rel})
+			continue
+		}
+		// A copy of a card the base holds would meet it in an add/add
+		// conflict.
+		if ref := refHolding(ctx, p.Path, rel, base, "origin/"+base); base != "" && ref != "" {
+			out.Skipped = append(out.Skipped, fmt.Sprintf("%s: %s holds its card already; merge %s into this branch to get it", q.Key, ref, ref))
 			continue
 		}
 		draft, err := syncDraft(s, q)
@@ -257,7 +270,7 @@ func SyncRequests(ctx context.Context, s *state.Store, name string) (RequestsSyn
 			return out, fmt.Errorf("git add: %s", firstLine(o, err))
 		}
 	}
-	out.Commit, err = commitRendered(ctx, s, p, ticketMessage(ctx, p.Path, "", "docs(project): sync requests"), RenderedPaths, out.Cards...)
+	out.Commit, err = commitRendered(ctx, s, p, liveMessage(ctx, p.Path, "docs(project): sync requests"), RenderedPaths, out.Cards...)
 	return out, err
 }
 
@@ -381,7 +394,7 @@ func ReleaseNotes(ctx context.Context, s *state.Store, name string, o ReleaseOpt
 	if err != nil {
 		return n, fmt.Errorf("read %s: %w", ProcessPath, err)
 	}
-	if err := collectLines(ctx, p.Path, rec, values, &n); err != nil {
+	if err := collectLines(ctx, s, p.Path, rec, values, &n); err != nil {
 		return n, err
 	}
 	release := func(r *Record) error {
@@ -418,7 +431,7 @@ func ReleaseNotes(ctx context.Context, s *state.Store, name string, o ReleaseOpt
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return n, err
 	}
-	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
+	if err := checkLiveBase(ctx, p.Path, rec, branchHint{slug: "release-" + n.Version, records: true}); err != nil {
 		return n, err
 	}
 	old, _, err := readRepoFile(p.Path, n.Changelog)
@@ -461,7 +474,7 @@ func ReleaseNotes(ctx context.Context, s *state.Store, name string, o ReleaseOpt
 	if out, err := gitLocked(ctx, p.Path, "add", "--", n.Changelog); err != nil {
 		return n, undo(fmt.Errorf("git add: %s", firstLine(out, err)))
 	}
-	msg := ticketMessage(ctx, p.Path, "", "docs(changelog): release notes for "+n.Version)
+	msg := liveMessage(ctx, p.Path, "docs(changelog): release notes for "+n.Version)
 	n.Commit, err = commitRenderedWith(ctx, s, p, msg, RenderedPaths, release, n.Changelog)
 	var refused *commitError
 	switch {
@@ -522,9 +535,9 @@ func restoreHead(ctx context.Context, root string, paths []string) (string, erro
 // committed or has no changelog line, and refuses a line that still holds
 // a ticket key, held nothing but keys, or looks like it holds a secret or
 // contact details.
-func collectLines(ctx context.Context, root string, rec Record, values map[string]string, n *ReleaseNoted) error {
+func collectLines(ctx context.Context, s *state.Store, root string, rec Record, values map[string]string, n *ReleaseNoted) error {
 	keys := ticketKeys(rec, values)
-	var missing []string
+	var missing, unfilled, empty []string
 	for _, q := range sortedRequests(rec.Requests) {
 		if q.Status != RequestMerged {
 			continue
@@ -536,8 +549,15 @@ func collectLines(ctx context.Context, root string, rec Record, values map[strin
 			return err
 		}
 		entries := cardChangelog(data)
-		if !found || len(entries) == 0 {
+		switch {
+		case !found:
 			missing = append(missing, q.Key)
+			continue
+		case templateChangelog(data):
+			unfilled = append(unfilled, q.Key)
+			continue
+		case len(entries) == 0:
+			empty = append(empty, q.Key)
 			continue
 		}
 		var lines []string
@@ -564,11 +584,66 @@ func collectLines(ctx context.Context, root string, rec Record, values map[strin
 	case len(n.Released) == 0:
 		return fmt.Errorf("%s has no merged request waiting for a release: a request in review becomes merged once the cleanup check of hrk wait or hrk cleanup finds its work branch merged, or, when it was merged where cleanup does not look, with: hrk project request set <KEY> merged --project %s; see the requests with: hrk project request list --project %s",
 			rec.Name, rec.Name, rec.Name)
+	case len(unfilled) > 0:
+		return fmt.Errorf("the card of merged request(s) %s still holds the card template's changelog line, not one written for this change; write one sentence for the product's users, or \"internal\" when they see no change, under %q in %s, commit it, then retry",
+			strings.Join(unfilled, ", "), "## "+changelogSection, RequestCardPath(unfilled[0]))
+	case len(empty) > 0:
+		return fmt.Errorf("the committed card of merged request(s) %s has no %q section; write the line, \"internal\" when users see no change, in %s, commit it, then retry",
+			strings.Join(empty, ", "), "## "+changelogSection, RequestCardPath(empty[0]))
 	case len(missing) > 0:
-		return fmt.Errorf("the card of merged request(s) %s is not committed on this branch or has no %q section; merge the base branch into this one, or write the line, \"internal\" when users see no change, in %s and commit it, then retry",
-			strings.Join(missing, ", "), "## "+changelogSection, RequestCardPath(missing[0]))
+		return missingCards(ctx, s, root, rec, values, missing)
 	}
 	return nil
+}
+
+// missingCards refuses the merged requests keys whose card HEAD of the
+// checkout at root lacks, saying for each how to get it: merge the base
+// branch that holds it, or write and commit it.
+func missingCards(ctx context.Context, s *state.Store, root string, rec Record, values map[string]string, keys []string) error {
+	base, _ := liveBase(ctx, root, rec.Name, values)
+	var lines []string
+	for _, key := range keys {
+		card := RequestCardPath(key)
+		if ref := refHolding(ctx, root, card, base, "origin/"+base); base != "" && ref != "" {
+			lines = append(lines, fmt.Sprintf("- %s: %s holds %s, this branch does not; merge it into this branch: git -C %s merge %s", key, ref, card, shellCommand([]string{root}), ref))
+			continue
+		}
+		line := fmt.Sprintf("- %s: no branch the kit reads holds %s; write it from the skill's card template %s, with the line for the product's users or \"internal\" under %q, and commit it on this branch", key, card, requestCardTemplate, "## "+changelogSection)
+		line += epicCardNote(s, rec, key)
+		lines = append(lines, line)
+	}
+	return fmt.Errorf("release notes read the changelog line from each merged request's card as this branch commits it, and these cards are missing:\n%s\nthen retry", strings.Join(lines, "\n"))
+}
+
+// refHolding returns the first of refs at which rel is committed, "" when
+// none holds it or a ref does not exist.
+func refHolding(ctx context.Context, root, rel string, refs ...string) string {
+	for _, ref := range refs {
+		if _, err := git(ctx, root, "cat-file", "-e", ref+":"+rel); err == nil {
+			return ref
+		}
+	}
+	return ""
+}
+
+// epicCardNote is what missingCards adds for request key when it is the
+// epic of one of rec's initiatives: close commits the card of an open
+// one; for a closed one, which close no longer takes, the user commits it
+// by hand, or copies the draft its request runner wrote. "" otherwise.
+func epicCardNote(s *state.Store, rec Record, key string) string {
+	i := slices.IndexFunc(rec.Initiatives, func(in Initiative) bool { return in.Epic == key })
+	if i < 0 {
+		return ""
+	}
+	in := rec.Initiatives[i]
+	if in.Closed.IsZero() {
+		return fmt.Sprintf(" (it is the epic of initiative %s: initiative close commits its card, from this checkout or from the draft its request runner left)", in.Slug)
+	}
+	note := fmt.Sprintf(" (it is the epic of initiative %s, closed already, so no kit command commits its card: commit %s by hand", in.Slug, RequestCardPath(key))
+	if q, err := findRequest(&rec, key); err == nil && q.LastTask() != "" {
+		note += fmt.Sprintf(", or copy it from the request runner's out folder: %s", filepath.Join(s.TaskDir(q.LastTask()), "out", key+".md"))
+	}
+	return note + ")"
 }
 
 // readCommitted reads rel as HEAD of the checkout at root has it; found is
@@ -593,10 +668,10 @@ func readCommitted(ctx context.Context, root, rel string) (data []byte, found bo
 
 // cardChangelog returns the entries of a request card's changelog line
 // section: each bullet and each paragraph, with the lines that continue it.
-// A section left as the card template has it holds none.
+// A section left as the request or phase card template has it holds none.
 func cardChangelog(data []byte) []string {
 	section := changelogSectionOf(data, changelogSection)
-	if template, err := skill.Files.ReadFile(requestCardTemplate); err == nil && oneLine(section) == oneLine(changelogSectionOf(template, changelogSection)) {
+	if templateChangelog(data) {
 		return nil
 	}
 	var entries []string
@@ -623,6 +698,19 @@ func cardChangelog(data []byte) []string {
 		}
 	}
 	return out
+}
+
+// templateChangelog reports whether the changelog line section of a card
+// is still as the request card template or the phase card template has
+// it: the runner left the placeholder, which is no line for users.
+func templateChangelog(data []byte) bool {
+	section := oneLine(changelogSectionOf(data, changelogSection))
+	for _, name := range []string{requestCardTemplate, phaseCardTemplate} {
+		if t, err := skill.Files.ReadFile(name); err == nil && section != "" && section == oneLine(changelogSectionOf(t, changelogSection)) {
+			return true
+		}
+	}
+	return false
 }
 
 func cutBullet(line string) (string, bool) {

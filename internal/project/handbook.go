@@ -412,6 +412,10 @@ func applyHandbook(ctx context.Context, s *state.Store, name string, dryRun, goi
 		return HandbookApply{}, fmt.Errorf("project %s has no team size, which decides the handbook files it keeps; ask the user (%s), then record it with: hrk project team <%s> --project %s",
 			name, TeamHelp, strings.Join(Teams, "|"), name)
 	}
+	guard := rec
+	if goingLive {
+		guard.Mode = ModeLive
+	}
 	if !dryRun {
 		unlock, err := s.LockProject(name, "checkout")
 		if err != nil {
@@ -421,11 +425,7 @@ func applyHandbook(ctx context.Context, s *state.Store, name string, dryRun, goi
 		if err := checkCheckout(ctx, s, p); err != nil {
 			return HandbookApply{}, err
 		}
-		guard := rec
-		if goingLive {
-			guard.Mode = ModeLive
-		}
-		if err := checkLiveBase(ctx, p.Path, guard); err != nil {
+		if err := checkLiveBase(ctx, p.Path, guard, branchHint{slug: "handbook-layout"}); err != nil {
 			return HandbookApply{}, err
 		}
 	}
@@ -464,7 +464,7 @@ func applyHandbook(ctx context.Context, s *state.Store, name string, dryRun, goi
 		if out, err := gitLocked(ctx, p.Path, append([]string{"add", "--"}, paths...)...); err != nil {
 			return a, unstage(ctx, p.Path, paths, fmt.Errorf("git add: %s", firstLine(out, err)))
 		}
-		msg := messageWith(values, "", fmt.Sprintf("docs(handbook): standard layout, %d file(s)", len(paths)))
+		msg := kitMessage(ctx, p.Path, guard, values, fmt.Sprintf("docs(handbook): standard layout, %d file(s)", len(paths)))
 		if a.Commit, err = commitPaths(ctx, p.Path, msg, paths); err != nil {
 			var ce *commitError
 			if errors.As(err, &ce) {

@@ -249,10 +249,11 @@ func adoptionProject(ctx context.Context, s *state.Store, name string) (state.Pr
 func goingLiveBase(ctx context.Context, root string, rec Record, committed, next map[string]string) error {
 	live := rec
 	live.Mode = ModeLive
-	if err := checkLiveOldBase(ctx, root, live, committed); err != nil {
+	hint := branchHint{slug: "adopt-hrk"}
+	if err := checkLiveOldBase(ctx, root, live, committed, hint); err != nil {
 		return err
 	}
-	return checkLiveBaseWith(ctx, root, live, next)
+	return checkLiveBaseWith(ctx, root, live, next, hint)
 }
 
 // AdoptStageData fills d for the adoption stage of d's project that writes the reverse docs or the baseline: the facts survey and the

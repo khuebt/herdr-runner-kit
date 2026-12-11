@@ -282,8 +282,10 @@ func CheckTeam(team string) error {
 type ProcessGap struct {
 	Item  ProcessItem
 	Level string
-	// Paths are where a file item was looked for.
-	Paths []string
+	// Paths are where a file item was looked for; Recorded is set when
+	// they are the value the process standard records for it.
+	Paths    []string
+	Recorded bool
 }
 
 // ProcessCheck is the checklist of a project held against its committed
@@ -383,8 +385,36 @@ func (c ProcessCheck) Err() error {
 	for i, g := range missing {
 		keys[i] = g.Item.Key
 	}
-	return fmt.Errorf("the process standard of %s (%s team) misses %d required item(s): %s; ask the user for every missing value in one message, record them with: %s, then retry; hrk project check %s lists them",
-		c.Project, c.Team, len(missing), strings.Join(keys, ", "), c.SetCommand(), c.Project)
+	return fmt.Errorf("the process standard of %s (%s team) misses %d required item(s): %s; %s, then retry; hrk project check %s lists them",
+		c.Project, c.Team, len(missing), strings.Join(keys, ", "), c.fillSteps(missing, ""), c.Project)
+}
+
+// filesOnly reports whether every missing required item is a file.
+func (c ProcessCheck) filesOnly() bool {
+	return !slices.ContainsFunc(c.Required(), func(g ProcessGap) bool { return g.Item.Kind != KindFile })
+}
+
+// fillSteps says how to fill the missing items: ask the user for the
+// values and record them, and create and commit each missing file, or
+// record where it lives when no path is recorded for it yet. also widens
+// the values asked for, such as to the recommended ones.
+func (c ProcessCheck) fillSteps(missing []ProcessGap, also string) string {
+	var values, steps []string
+	for _, g := range missing {
+		switch {
+		case g.Item.Kind != KindFile:
+			values = append(values, g.Item.Key)
+		case g.Recorded:
+			steps = append(steps, fmt.Sprintf("create and commit %s, the path %s records", strings.Join(g.Paths, " or "), g.Item.Key))
+		default:
+			steps = append(steps, fmt.Sprintf("create and commit %s, or record where the repository keeps it: hrk project process set --project %s %s=<path>",
+				strings.Join(g.Paths, " or "), c.Project, g.Item.Key))
+		}
+	}
+	if len(values) > 0 {
+		steps = append([]string{fmt.Sprintf("ask the user for every missing value (%s)%s in one message, record them with: %s", strings.Join(values, ", "), also, c.SetCommand())}, steps...)
+	}
+	return strings.Join(steps, "; ")
 }
 
 // Warning is the note on missing recommended items, "" when none.
@@ -450,8 +480,9 @@ func CheckProcess(ctx context.Context, root string, rec Record) (ProcessCheck, e
 	if err != nil {
 		return c, err
 	}
-	// A live project has no scaffold milestone to write its files.
-	scaffolded := scaffoldDone(rec) || rec.Live()
+	// A live project, or one being adopted, has no scaffold milestone to
+	// write its files: a file it lacks is missing.
+	scaffolded := scaffoldDone(rec) || rec.Live() || rec.Adoption != nil
 	for _, it := range Checklist {
 		level := it.Level(rec.Team)
 		if level == "" || (it.Forge && noForge(values)) {
@@ -478,12 +509,13 @@ func CheckProcess(ctx context.Context, root string, rec Record) (ProcessCheck, e
 		if err != nil {
 			return c, err
 		}
+		gap := ProcessGap{Item: it, Level: level, Paths: paths, Recorded: v != ""}
 		switch {
 		case found:
 		case scaffolded:
-			c.Missing = append(c.Missing, ProcessGap{Item: it, Level: level, Paths: paths})
+			c.Missing = append(c.Missing, gap)
 		default:
-			c.Pending = append(c.Pending, ProcessGap{Item: it, Level: level, Paths: paths})
+			c.Pending = append(c.Pending, gap)
 		}
 	}
 	return c, nil
@@ -796,7 +828,7 @@ func setProcess(ctx context.Context, s *state.Store, name string, values map[str
 	// Neither the base the committed values give nor the one being
 	// recorded may take the commit; a broken committed base is skipped
 	// so it can be put right.
-	if err := checkLiveOldBase(ctx, p.Path, guard, current); err != nil {
+	if err := checkLiveOldBase(ctx, p.Path, guard, current, branchHint{slug: "process-standard"}); err != nil {
 		return ProcessSet{}, err
 	}
 	for k, v := range values {
@@ -806,7 +838,7 @@ func setProcess(ctx context.Context, s *state.Store, name string, values map[str
 			current[k] = v
 		}
 	}
-	if err := checkLiveBaseWith(ctx, p.Path, guard, current); err != nil {
+	if err := checkLiveBaseWith(ctx, p.Path, guard, current, branchHint{slug: "process-standard"}); err != nil {
 		return ProcessSet{}, err
 	}
 	data, err := RenderProcess(current)
@@ -837,8 +869,8 @@ func setProcess(ctx context.Context, s *state.Store, name string, values map[str
 		// one this commit carries. The subject stays within 100
 		// characters, key included.
 		msg := "docs(process): record " + strings.Join(keys, ", ")
-		overhead := len([]rune(messageWith(current, "", msg))) - len([]rune(msg))
-		msg = messageWith(current, "", clip(msg, 100-overhead))
+		overhead := len([]rune(kitMessage(ctx, p.Path, guard, current, msg))) - len([]rune(msg))
+		msg = kitMessage(ctx, p.Path, guard, current, clip(msg, 100-overhead))
 		if set.Commit, err = commitPaths(ctx, p.Path, msg, []string{ProcessPath}); err != nil {
 			return ProcessSet{}, err
 		}

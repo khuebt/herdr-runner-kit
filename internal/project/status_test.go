@@ -344,8 +344,19 @@ func TestStatusOfAnAdoptionUnderWay(t *testing.T) {
 		Outputs: []string{"/state/tasks/t9/out/audit.md", "/state/tasks/t9/out/gaps.yaml"},
 	}
 
+	// An audit that failed points to the audit again, never to discovery,
+	// and the status shows no discovery gate or milestone.
+	failed := &task.Task{ID: "t8", Project: "demo-app", Stage: AdoptAuditStage, Status: task.Failed, CreatedAt: created}
+	r := Status(&rec, reg, []*task.Task{failed}, time.Now())
+	if next := r.Next(); next != "the adoption audit t8 is failed and wrote no gaps to import: read why (hrk show t8), then run it again: hrk project run adopt-audit --project demo-app" {
+		t.Errorf("next with the audit failed = %q", next)
+	}
+	if text := r.Text(); !strings.HasPrefix(text, "demo-app · /work/demo-app\nstage: adopt-audit\n") || strings.Contains(text, "gates:") || strings.Contains(text, "milestone:") {
+		t.Errorf("status with the audit failed:\n%s", text)
+	}
+
 	// A done audit whose gaps are not imported: import them.
-	r := Status(&rec, reg, []*task.Task{audit}, time.Now())
+	r = Status(&rec, reg, []*task.Task{audit}, time.Now())
 	if next := r.Next(); next != "read the audit.md t9 wrote, then import its gaps: hrk project adopt decide demo-app --import-gaps /state/tasks/t9/out/gaps.yaml" {
 		t.Errorf("next with the audit done = %q", next)
 	}
@@ -363,7 +374,7 @@ func TestStatusOfAnAdoptionUnderWay(t *testing.T) {
 		t.Errorf("an imported audit is pending: %+v", r.Audit)
 	}
 	text := r.Text()
-	if !strings.Contains(text, "adoption gaps: 3, 3 undecided: A1 release.process (recommended keep, for the user) · A2 branch.base (recommended keep) · A3 files.pr-template (recommended skip)\n") {
+	if !strings.Contains(text, "adoption gaps: 3, 3 undecided: A1 release.process (recommended keep \"PR into master, deploy with deploy-live.sh; each deploy is…\", for the user) · A2 branch.base (recommended keep \"master\") · A3 files.pr-template (recommended skip)\n") {
 		t.Errorf("status lacks the gaps:\n%s", text)
 	}
 	if next := r.Next(); !strings.Contains(next, "ask the user to decide the gaps that are theirs (A1), at most five per round") ||

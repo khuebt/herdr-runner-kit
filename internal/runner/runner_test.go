@@ -1206,6 +1206,13 @@ func TestSlugAndTitle(t *testing.T) {
 	if got := Slug(strings.Repeat("abc ", 20), 10); len(got) > 10 || strings.HasSuffix(got, "-") {
 		t.Errorf("Slug cut = %q", got)
 	}
+	// A cut falls after a whole word; a single word too long is cut.
+	if got := Slug("CSV export of the conversation report", 32); got != "csv-export-of-the-conversation" {
+		t.Errorf("Slug at a word boundary = %q", got)
+	}
+	if got := Slug("Supercalifragilisticexpialidocious", 10); got != "supercalif" {
+		t.Errorf("Slug of one long word = %q", got)
+	}
 	if got := BranchName("hrk/", "t3", "!!!"); got != "hrk/t3" {
 		t.Errorf("BranchName = %q", got)
 	}

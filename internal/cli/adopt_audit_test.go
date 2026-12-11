@@ -236,15 +236,19 @@ func TestProjectAdoptDecideCommand(t *testing.T) {
 
 	out, err := runIn("", "project", "adopt", "decide", "demo-app", "--import-gaps", file)
 	if err != nil || !strings.Contains(out, "imported 2 adoption gap(s) into demo-app\n") ||
-		!strings.Contains(out, "  A1 release.process: keep|move, recommended keep, for the user\n") ||
+		!strings.Contains(out, "  A1 release.process: keep|move, recommended keep \"PR into main; each deploy is a release\", for the user\n") ||
 		!strings.Contains(out, "next: ask the user to decide the gaps that are theirs (A1)") {
 		t.Fatalf("import: %q %v", out, err)
 	}
 	if _, err := runIn("", "project", "adopt", "decide", "demo-app", "--accept-recommended"); err == nil || !strings.Contains(err.Error(), "gap(s) A1 are for the user") {
 		t.Fatalf("accept with A1 undecided: %v", err)
 	}
-	out, err = runIn("A1 move \"release/<date> branches, tagged\"\n", "project", "adopt", "decide", "demo-app", "--stdin", "--accept-recommended")
-	if err != nil || !strings.Contains(out, "decided A1 move\n") || !strings.Contains(out, "accepted A2 move (recommended)\n") || strings.Contains(out, "undecided") {
+	if _, err := runIn("", "project", "adopt", "decide", "demo-app", "--project", "other", "--accept-recommended"); err == nil || !strings.Contains(err.Error(), "the name demo-app and --project other differ") {
+		t.Errorf("name and --project differ: %v", err)
+	}
+	out, err = runIn("A1 move \"release/<date> branches, tagged\"\n", "project", "adopt", "decide", "--project", "demo-app", "--stdin", "--accept-recommended")
+	if err != nil || !strings.Contains(out, "decided A1 move \"release/<date> branches, tagged\"\n") ||
+		!strings.Contains(out, "accepted A2 move \"type(scope): subject [ABC-12]\" (recommended)\n") || strings.Contains(out, "undecided") {
 		t.Fatalf("decide and accept: %q %v", out, err)
 	}
 	rec, err := project.Load(r.Store, "demo-app")

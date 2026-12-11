@@ -290,6 +290,7 @@ func projectReport(ctx context.Context, s *state.Store, p state.Project) (projec
 			if rec.Live() {
 				r.Initiatives = project.InitiativeGates(ctx, p.Path, *rec)
 				r.AsBuiltWarning = project.AsBuiltWarning(ctx, p.Path, rec.Name)
+				r.AdoptionUnmerged = project.AdoptionUnmerged(ctx, p.Path, *rec)
 			}
 			c, err := project.CheckProcess(ctx, p.Path, *rec)
 			if err != nil {
@@ -700,8 +701,9 @@ func changeApplyText(id string, milestoneRunning bool) string {
 const packHoldReason = "review the earlier stages before the pack; release to build it"
 
 // releaseEarlierStage lets gc close the kept tabs of the finished tasks t
-// replaces: the earlier runs of its project stage. A tab already past its
-// close time closes at once.
+// replaces: the earlier runs of its project stage, for its ticket when it
+// carries one, so the request runner of another request keeps its tab. A
+// tab already past its close time closes at once.
 func releaseEarlierStage(ctx context.Context, r *runner.Runner, t *task.Task, warn func(string)) {
 	tasks, err := r.Store.List()
 	if err != nil {
@@ -709,7 +711,7 @@ func releaseEarlierStage(ctx context.Context, r *runner.Runner, t *task.Task, wa
 	}
 	for _, old := range tasks {
 		if old.ID == t.ID || old.Project != t.Project || old.Stage != t.Stage || !old.Keep ||
-			!old.Status.Terminal() || old.Herdr.Closed {
+			!old.Status.Terminal() || old.Herdr.Closed || old.Ticket != t.Ticket {
 			continue
 		}
 		_, err := r.Keep(ctx, old.ID, false)
@@ -719,7 +721,7 @@ func releaseEarlierStage(ctx context.Context, r *runner.Runner, t *task.Task, wa
 		if err != nil {
 			warn(fmt.Sprintf("note: %s (earlier %s) keeps its tab open: %v", old.ID, t.Stage, err))
 		} else {
-			warn(fmt.Sprintf("note: %s (earlier %s) will close", old.ID, t.Stage))
+			warn(fmt.Sprintf("note: %s, the earlier %s run, lets its kept tab close: %s replaces it", old.ID, t.Stage, t.ID))
 		}
 	}
 }

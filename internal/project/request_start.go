@@ -175,6 +175,9 @@ func StartRequest(ctx context.Context, s *state.Store, p state.Project, o Reques
 	if st.Branch, err = requestBranch(values, o, *nq); err != nil {
 		return RequestStart{}, err
 	}
+	if w := unmergedCard(ctx, p.Path, st.Base, q.Key); w != "" {
+		st.Notes = append(st.Notes, w)
+	}
 	if localBranch(ctx, p.Path, st.Branch) {
 		return RequestStart{}, fmt.Errorf("branch %s already exists in %s, perhaps from an earlier run of %s; remove it once its work is safe (hrk cleanup), or name another with --branch", st.Branch, p.Path, q.Key)
 	}
@@ -209,6 +212,28 @@ func StartRequest(ctx context.Context, s *state.Store, p state.Project, o Reques
 		st.Notes = append(st.Notes, fmt.Sprintf("note: the title the request runner reported for %s looks like it holds a secret or contact details, so it was not recorded; give one with hrk project request set", q.Key))
 	}
 	return st, nil
+}
+
+// unmergedCard warns, with the way out, when a local branch commits the
+// card of request key and base lacks it, as request sync commits a backlog
+// request's card on a side branch: the runner, cut from base, commits the
+// card too, so the two branches meet in an add/add conflict on it. It is
+// "" when base holds the card or no local branch commits it.
+func unmergedCard(ctx context.Context, root, base, key string) string {
+	rel := RequestCardPath(key)
+	if refHolding(ctx, root, rel, base) != "" {
+		return ""
+	}
+	sha, err := git(ctx, root, "rev-list", "-1", "--branches", "--not", base, "--", rel)
+	if err != nil || sha == "" {
+		return ""
+	}
+	branch := "a local branch"
+	if out, err := git(ctx, root, "branch", "--format=%(refname:short)", "--contains", sha); err == nil && out != "" {
+		branch = "branch " + strings.Fields(out)[0]
+	}
+	return fmt.Sprintf("warning: %s commits %s, as request sync does, and %s does not hold it yet; this runner, cut from %s, commits the card too, so the two meet in an add/add conflict on it. To avoid it, merge that branch into %s before starting a synced request; now, once this runner's branch is merged into %s, resolve the conflict where git reports it with the base's card: git checkout %s -- %s, then git add %s and finish the merge",
+		branch, rel, base, base, base, base, base, rel, rel)
 }
 
 // startReport checks that request q may start and returns its request

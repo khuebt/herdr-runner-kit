@@ -73,8 +73,19 @@ func TestProjectInitiativeRun(t *testing.T) {
 		return runInitiative(t.Context(), &out, r, o, "ai-agent", "Lan", dryRun)
 	}
 
-	// A dry run prints the waves and starts nothing.
+	// The phases are cut from main, which lacks the approved pack: run
+	// refuses with the merge to make, and a dry run warns.
 	_, before := phaseTasks(t, r)
+	if err := run(false); err == nil || !strings.Contains(err.Error(), "initiative ai-agent cannot run: each phase is cut from main, and main does not hold the approved pack "+
+		project.InitiativePackDir("ai-agent", 1)+"/pack.md, which its runner reads first; merge chore/adopt into main through its pull request") {
+		t.Fatalf("run without the pack on main: %v", err)
+	}
+	if err := run(true); err != nil || !strings.Contains(out.String(), "warning: run would refuse now: each phase is cut from main, and main does not hold") {
+		t.Fatalf("dry run without the pack on main: %v\n%s", err, out.String())
+	}
+	gitIn(t, dir, "branch", "-f", "main", "HEAD")
+
+	// A dry run prints the waves and starts nothing.
 	if err := run(true); err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +95,8 @@ func TestProjectInitiativeRun(t *testing.T) {
 		"  P3 GCD-43 Agent dashboard: starts on GCD-43-ai-dashboard from main, no review\n" +
 		"wave 2:\n" +
 		"  P2 GCD-42 Replies behind the flag: starts on GCD-42-ai-replies from main after P1, no review\n" +
+		"note: phase P2 (after P1) is cut from main like every phase and starts once the runner of the phase it follows is done, not merged, so its branch lacks that phase's code; " +
+		"when it builds on that code, merge the earlier phase into main, then have its runner merge main into its branch (hrk send <task> \"merge main\")\n" +
 		"dry run: nothing was started or recorded\n"
 	if out.String() != want {
 		t.Fatalf("dry run:\n%s\nwant\n%s", out.String(), want)
@@ -248,7 +261,8 @@ func TestProjectInitiativeRun(t *testing.T) {
 }
 
 func TestProjectInitiativeRunQueuesAMissingReview(t *testing.T) {
-	r, _ := approvedPhases(t)
+	r, dir := approvedPhases(t)
+	gitIn(t, dir, "branch", "-f", "main", "HEAD")
 	var out bytes.Buffer
 	var warnings []string
 	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(w string) { warnings = append(warnings, w) }}

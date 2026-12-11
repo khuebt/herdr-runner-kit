@@ -274,7 +274,8 @@ func TestInitiativeGate(t *testing.T) {
 	if d.Version != "v1" || d.Phases != 2 || d.Commit == "" || d.Replaced != "" || commitCount(t, dir) != commits+1 {
 		t.Fatalf("approve: %+v", d)
 	}
-	if msg := run(t, dir, "log", "-1", "--format=%s"); !strings.Contains(msg, "approve initiative ai-agent pack v1") {
+	// GCD-19-ai-agent does not match feat/ABC-<n>-<slug>, so the epic gives the key.
+	if msg := run(t, dir, "log", "-1", "--format=%s"); msg != "GCD-19 docs(project): approve initiative ai-agent pack v1" {
 		t.Errorf("commit message %q", msg)
 	}
 	tree := run(t, dir, "rev-parse", "HEAD:"+InitiativePackDir("ai-agent", 1))
@@ -780,5 +781,24 @@ func TestOpenInitiativeRefusesWhileItsRunnerWorks(t *testing.T) {
 	}
 	if _, err := openInitiative(s, p, "GCD-19", ""); err != nil {
 		t.Errorf("a pack once the first runner is done: %v", err)
+	}
+}
+
+// A request whose work is done takes no new pack, and the refusal names a
+// command that runs rather than a move the record refuses.
+func TestOpenInitiativeRefusesADoneRequest(t *testing.T) {
+	s, p, _ := initiativeProject(t)
+	for _, status := range []string{RequestMerged, RequestReleased} {
+		if _, err := Update(s, "demo-app", func(r *Record) error {
+			q, err := findRequest(r, "GCD-19")
+			q.Status = status
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := openInitiative(s, p, "GCD-19", "")
+		if err == nil || !strings.Contains(err.Error(), "request GCD-19 is "+status+": its work is done") || strings.Contains(err.Error(), "request set") {
+			t.Errorf("%s: %v", status, err)
+		}
 	}
 }

@@ -164,7 +164,7 @@ func OpenInitiative(ctx context.Context, s *state.Store, p state.Project, o Init
 			return InitiativeOpened{}, err
 		}
 	}
-	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
+	if err := checkLiveBase(ctx, p.Path, rec, branchHint{ticket: q.Key, slug: o.Slug + "-pack"}); err != nil {
 		return InitiativeOpened{}, err
 	}
 	n, err := committedPackIn(ctx, p.Path, InitiativeDir(o.Slug))
@@ -216,7 +216,12 @@ func checkPackRunner(s *state.Store, in Initiative) error {
 // given, else the one its route names. The request must be ready or in
 // progress on an initiative route, and a slug given must match it.
 func initiativeSlugOf(q Request, slug string) (string, error) {
-	if q.Status != RequestReady && q.Status != RequestInProgress {
+	switch q.Status {
+	case RequestReady, RequestInProgress:
+	case RequestMerged, RequestReleased:
+		return "", fmt.Errorf("request %s is %s: its work is done, so it takes no new delta pack; take the new work in as a request of its own: hrk project request <KEY> --stdin",
+			q.Key, q.Status)
+	default:
 		return "", fmt.Errorf("request %s is %s; a delta pack is written for a request the user made ready on an initiative route: hrk project request set %s ready --route %s<slug>",
 			q.Key, q.Status, q.Key, routeInitiative)
 	}
@@ -737,7 +742,7 @@ func DecideInitiative(ctx context.Context, s *state.Store, name string, o Initia
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return InitiativeDecided{}, err
 	}
-	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
+	if err := checkLiveBase(ctx, p.Path, rec, branchHint{ticket: in.Epic, slug: in.Slug + "-pack"}); err != nil {
 		return InitiativeDecided{}, err
 	}
 	if _, err := Update(s, name, func(rec *Record) error {
@@ -770,7 +775,7 @@ func DecideInitiative(ctx context.Context, s *state.Store, name string, o Initia
 	}); err != nil {
 		return InitiativeDecided{}, err
 	}
-	msg := WithTicket(values["commit.format"], in.Epic, fmt.Sprintf("docs(project): %s initiative %s pack %s", commitVerb[status], in.Slug, d.Version))
+	msg := WithTicket(values["commit.format"], firstOf(liveTicket(ctx, p.Path, values), in.Epic), fmt.Sprintf("docs(project): %s initiative %s pack %s", commitVerb[status], in.Slug, d.Version))
 	sha, err := Commit(ctx, s, name, msg)
 	if err != nil {
 		return d, fmt.Errorf("%s %s is %s in the kit's record, but its records are not committed: %w", label, d.Version, status, err)
@@ -912,6 +917,9 @@ type InitiativeStatus struct {
 	// to the status of its request; SetRunners fills them.
 	Runners  map[string]*task.Task
 	Requests map[string]string
+	// Base is the branch the phases are cut from, "" when the kit cannot
+	// tell; PackOffBase is as InitiativeRun's.
+	Base, PackOffBase string
 }
 
 // SetRunners fills the phase runners and their requests' statuses of st,
@@ -970,6 +978,10 @@ func ReadInitiativeStatus(ctx context.Context, root string, rec Record, slug str
 		// A base the kit cannot tell skips that one check: status shows
 		// the base warning on its own.
 		base, _ := liveBase(ctx, root, rec.Name, values)
+		st.Base = base
+		if n := versionNumber(g.Outcome.Version); base != "" && g.Outcome.Status == GateApproved && !g.Changed && n > 0 && in.Closed.IsZero() {
+			st.PackOffBase = packOffBase(ctx, root, base, InitiativePackDir(slug, n)+"/"+DeltaPackFile)
+		}
 		pack, err := ParseDeltaPack(data, slug, in.Epic, g.Committed, values, base)
 		if err != nil {
 			st.PackErr = err.Error()
@@ -1042,6 +1054,9 @@ func (st InitiativeStatus) Text(name string) string {
 			}
 			b.WriteString(line + ")" + st.phaseState(ph, pack.Phases, name) + "\n")
 		}
+		if note := DependentNote(pack.Phases, firstOf(st.Base, "the base branch")); note != "" && in.Closed.IsZero() {
+			b.WriteString(note + "\n")
+		}
 	}
 	fmt.Fprintf(&b, "next: %s\n", st.next(name))
 	return b.String()
@@ -1100,6 +1115,9 @@ func (st InitiativeStatus) runNext(name string) string {
 	run := fmt.Sprintf("hrk project initiative run %s --project %s", slug, name)
 	phases := st.runPhases()
 	if st.Runners == nil || len(phases) == 0 {
+		if st.PackOffBase != "" {
+			return "its pack is approved, but the phases are cut from " + st.Base + ", and " + st.PackOffBase
+		}
 		return "its pack is approved; run its phases: " + run
 	}
 	var never, ended, busy, open []string
@@ -1117,6 +1135,8 @@ func (st InitiativeStatus) runNext(name string) string {
 		}
 	}
 	switch {
+	case st.PackOffBase != "" && (len(ended) > 0 || len(never) > 0):
+		return "its pack is approved, but the phases are cut from " + st.Base + ", and " + st.PackOffBase
 	case len(ended) > 0:
 		return fmt.Sprintf("phase %s ended without done, which blocks the phases after it; run them again: %s", strings.Join(ended, ", "), run)
 	case len(never) == len(phases):

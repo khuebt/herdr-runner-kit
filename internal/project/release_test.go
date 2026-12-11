@@ -107,6 +107,7 @@ func TestCardChangelogDropsInternalLinesAndTicketKeys(t *testing.T) {
 		{"internal with a reason", "Internal (refactor only).", nil, ""},
 		{"names shaped like keys stay", "Checksums now use SHA-256, UTF-8 and ISO-8601 days; fixes CVE-2026-1234.", []string{"Checksums now use SHA-256, UTF-8 and ISO-8601 days; fixes CVE-2026-1234."}, ""},
 		{"template left as it is", "One sentence for the product's users, or \"internal\" when users see no change.", nil, ""},
+		{"phase template left as it is", "internal, unless this phase changes what users see: then one sentence for them.", nil, ""},
 		{"empty", "", nil, ""},
 		{"lower case key", "Fixes gcd-25 filter.", []string{"Fixes filter."}, ""},
 		{"key inside a bracket", "Filter chats (see GCD-25).", []string{"Filter chats (see)."}, ""},
@@ -287,7 +288,26 @@ func TestReleaseNotesRefusals(t *testing.T) {
 	run(t, dir, "add", RequestCardPath("GCD-21"))
 	run(t, dir, "commit", "-q", "-m", "docs: card of GCD-21")
 	addRequests(t, s, Request{Key: "GCD-21", Status: RequestMerged})
-	refused("without cards", "merged request(s) GCD-20, GCD-21 is not committed on this branch")
+	refused("a card without the section", "the committed card of merged request(s) GCD-21 has no \"## Changelog line\" section")
+	commitCard(t, dir, "GCD-21", "internal")
+	refused("a card not committed", "- GCD-20: no branch the kit reads holds handbook/product/requests/GCD-20.md; write it from the skill's card template")
+
+	// A card on the base branch only is merged in.
+	run(t, dir, "switch", "-q", "main")
+	commitCard(t, dir, "GCD-20", "internal")
+	run(t, dir, "switch", "-q", "release/v1.3.0")
+	refused("a card on the base only", "- GCD-20: main holds handbook/product/requests/GCD-20.md, this branch does not; merge it into this branch: git -C "+dir+" merge main")
+	run(t, dir, "merge", "-q", "main")
+
+	// A card still holding the request or the phase card template's line
+	// is refused with its key, never released as a line.
+	for _, line := range []string{
+		"One sentence for the product's users, or \"internal\" when users see no change.",
+		"internal, unless this phase changes what users see: then one sentence for them.",
+	} {
+		commitCard(t, dir, "GCD-21", line)
+		refused("the template line "+line, "the card of merged request(s) GCD-21 still holds the card template's changelog line")
+	}
 }
 
 func TestReleaseNotesWithTheRepositorysOwnTool(t *testing.T) {
@@ -423,4 +443,82 @@ func readFile(t *testing.T, dir, rel string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func TestSyncRequestsAndStartAvoidAnAddAddConflictOnTheCard(t *testing.T) {
+	s, p, dir := requestProject(t)
+	ctx := context.Background()
+	for _, key := range []string{"GCD-40", "GCD-41", "GCD-42"} {
+		if _, err := openRequest(s, p, key); err != nil {
+			t.Fatal(err)
+		}
+		tk := requestRunner(t, s, key, "class -> small", "route -> fix")
+		writeFile(t, filepath.Join(s.TaskDir(tk.ID), "out"), key+".md", cardText(key, "internal"))
+		if _, err := SetRequest(s, "demo-app", RequestMove{Key: key, Status: RequestBacklog, By: "Lan", Now: requestAt}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// GCD-41's card reached main already, and GCD-42 is being started.
+	commitCard(t, dir, "GCD-41", "internal")
+	if _, err := Update(s, "demo-app", func(r *Record) error {
+		q, err := findRequest(r, "GCD-42")
+		q.Starting = "token"
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "switch", "-q", "-c", "chore/GCD-40-backlog", "HEAD~1")
+	synced, err := SyncRequests(ctx, s, "demo-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(synced.Copied, []string{"GCD-40"}) || !slices.Equal(synced.Skipped, []string{
+		"GCD-41: main holds its card already; merge main into this branch to get it",
+		"GCD-42: being started, so its runner commits its card",
+	}) {
+		t.Fatalf("synced %+v", synced)
+	}
+
+	// Starting GCD-40 while only the side branch commits its card warns
+	// how the add/add conflict comes and how to resolve it.
+	if _, err := SetRequest(s, "demo-app", RequestMove{Key: "GCD-40", Status: RequestReady, By: "Lan", Now: requestAt}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := startRequest(s, p, "GCD-40")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(st.Notes, func(n string) bool {
+		return strings.HasPrefix(n, "warning: branch chore/GCD-40-backlog commits handbook/product/requests/GCD-40.md, as request sync does, and main does not hold it yet") &&
+			strings.Contains(n, "git checkout main -- handbook/product/requests/GCD-40.md")
+	}) {
+		t.Errorf("notes %q", st.Notes)
+	}
+	// Once main holds the card, nothing is said.
+	if w := unmergedCard(ctx, dir, "main", "GCD-41"); w != "" {
+		t.Errorf("card on main: %q", w)
+	}
+}
+
+// An epic's missing card points at initiative close while the initiative
+// is open, and at a commit by hand, or a copy of its request runner's
+// draft, once it is closed.
+func TestEpicCardNote(t *testing.T) {
+	s := openStore(t)
+	rec := Record{
+		Initiatives: []Initiative{{Slug: "ai-agent", Epic: "GCD-19"}},
+		Requests:    []Request{{Key: "GCD-19", Tasks: []string{"t7"}}},
+	}
+	if got := epicCardNote(s, rec, "GCD-31"); got != "" {
+		t.Errorf("not an epic: %q", got)
+	}
+	if got := epicCardNote(s, rec, "GCD-19"); got != " (it is the epic of initiative ai-agent: initiative close commits its card, from this checkout or from the draft its request runner left)" {
+		t.Errorf("open: %q", got)
+	}
+	rec.Initiatives[0].Closed = initiativeAt
+	want := " (it is the epic of initiative ai-agent, closed already, so no kit command commits its card: commit " + RequestCardPath("GCD-19") +
+		" by hand, or copy it from the request runner's out folder: " + filepath.Join(s.TaskDir("t7"), "out", "GCD-19.md") + ")"
+	if got := epicCardNote(s, rec, "GCD-19"); got != want {
+		t.Errorf("closed: %q", got)
+	}
 }

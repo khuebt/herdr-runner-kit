@@ -26,7 +26,10 @@ func newProjectRequestSyncCommand() *cobra.Command {
 			"details, and sync refuses while such a request has neither a card nor a draft. The " +
 			"backlog and changelog are files only the kit writes, so runners on parallel branches never " +
 			"conflict over them. It refuses on the base branch, on a detached HEAD and while the checkout " +
-			"is busy. It is a live project's records commit point.",
+			"is busy. It skips a request being started and one whose card the base branch holds already, " +
+			"which merging the base brings. Merge the branch into the base before starting a synced " +
+			"request, since its runner commits the card again from the base. It is a live project's " +
+			"records commit point.",
 		Example: `  git switch -c chore/GCD-30-backlog && hrk project request sync`,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -42,8 +45,14 @@ func newProjectRequestSyncCommand() *cobra.Command {
 			for _, key := range synced.Copied {
 				fmt.Fprintf(out, "%s: copied the draft card of its request runner to %s\n", key, project.RequestCardPath(key))
 			}
+			for _, line := range synced.Skipped {
+				fmt.Fprintf(out, "skipped %s\n", line)
+			}
 			if err != nil {
 				return err
+			}
+			if len(synced.Copied) > 0 {
+				defer fmt.Fprintln(out, "note: merge this branch into the base before you start one of these requests: its runner, cut from the base, commits the card too, and the two would meet in an add/add conflict")
 			}
 			cards := "no request card"
 			if len(synced.Cards) > 0 {

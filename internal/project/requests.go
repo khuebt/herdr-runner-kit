@@ -846,9 +846,14 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 			return err
 		}
 		wasScope := q.Class == ClassScope
-		if o.Status == RequestReady {
+		switch {
+		case o.Status == RequestReady:
 			q.Class = firstOf(o.Class, report.Class, q.Class)
 			q.Route = firstOf(o.Route, report.Route, q.Route)
+		case q.Class == "" && report.Class != "" && checkRequestClass(report.Class) == nil:
+			// The backlog's Class column keeps what the request runner
+			// found.
+			q.Class = report.Class
 		}
 		switch {
 		case o.Title != "":

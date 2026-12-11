@@ -181,6 +181,7 @@ func adoptRegistered(ctx context.Context, s *state.Store, p state.Project, dir s
 }
 
 func newProjectAdoptDecideCommand() *cobra.Command {
+	var flagName string
 	var stdin, accept bool
 	var gapsFile string
 	cmd := &cobra.Command{
@@ -212,9 +213,9 @@ func newProjectAdoptDecideCommand() *cobra.Command {
 			if gapsFile == "" && !stdin && !accept {
 				return errors.New("give --import-gaps FILE, --stdin or --accept-recommended")
 			}
-			name := ""
-			if len(args) == 1 {
-				name = args[0]
+			name, err := nameOrFlag(args, flagName)
+			if err != nil {
+				return err
 			}
 			store, p, err := openProject(name)
 			if err != nil {
@@ -243,6 +244,7 @@ func newProjectAdoptDecideCommand() *cobra.Command {
 	cmd.Flags().StringVar(&gapsFile, "import-gaps", "", "gaps.yaml written by the adopt-audit runner")
 	cmd.Flags().BoolVar(&stdin, "stdin", false, "read decisions from stdin, one per line: A1 keep|move|skip \"<value>\"")
 	cmd.Flags().BoolVar(&accept, "accept-recommended", false, "record the recommended option of every undecided gap that is not for the user")
+	cmd.Flags().StringVar(&flagName, "project", "", "project, the same as the name argument")
 	return cmd
 }
 
@@ -302,7 +304,7 @@ func importGaps(cmd *cobra.Command, s *state.Store, name, file string) error {
 
 // gapLine is one gap as adopt decide lists it.
 func gapLine(g project.Gap) string {
-	line := fmt.Sprintf("%s %s: %s, recommended %s", g.ID, g.Area, strings.Join(g.Options, "|"), g.Recommended)
+	line := fmt.Sprintf("%s %s: %s, recommended %s%s", g.ID, g.Area, strings.Join(g.Options, "|"), g.Recommended, gapValue(g.Proposed))
 	if g.Human {
 		line += ", for the user"
 	}
@@ -312,15 +314,24 @@ func gapLine(g project.Gap) string {
 	return line
 }
 
+// gapValue is a gap's value as the output shows it after its option:
+// quoted on one short line, "" when there is none.
+func gapValue(v string) string {
+	if v = oneLineText(v); v == "" {
+		return ""
+	}
+	return fmt.Sprintf(" %q", truncate(v, 80))
+}
+
 func printDecidedGaps(out io.Writer, name string, d project.DecidedGaps) error {
 	if len(d.Decided)+len(d.Accepted) == 0 {
 		fmt.Fprintln(out, "nothing to decide: every gap is decided already")
 	}
 	for _, g := range d.Decided {
-		fmt.Fprintf(out, "decided %s %s\n", g.ID, g.Choice)
+		fmt.Fprintf(out, "decided %s %s%s\n", g.ID, g.Choice, gapValue(g.Value))
 	}
 	for _, g := range d.Accepted {
-		fmt.Fprintf(out, "accepted %s %s (recommended)\n", g.ID, g.Choice)
+		fmt.Fprintf(out, "accepted %s %s%s (recommended)\n", g.ID, g.Choice, gapValue(g.Value))
 	}
 	if len(d.Undecided) > 0 {
 		ids := make([]string, 0, len(d.Undecided))
@@ -364,7 +375,15 @@ func newProjectAdoptFactsCommand() *cobra.Command {
 				return err
 			}
 			f.Project, f.Warnings = name, append(warnings, f.Warnings...)
-			return printFacts(cmd.OutOrStdout(), f, asJSON)
+			if err := printFacts(cmd.OutOrStdout(), f, asJSON); err != nil || asJSON {
+				return err
+			}
+			next := "hrk project status " + name
+			if name == "" {
+				next = fmt.Sprintf("register and audit it: hrk project adopt %s --team <%s>", project.ShellCommand([]string{dir}), strings.Join(project.Teams, "|"))
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "next: %s\n", next)
+			return err
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the facts as JSON")
@@ -424,6 +443,7 @@ func printFacts(out io.Writer, f project.Facts, asJSON bool) error {
 }
 
 func newProjectAdoptApplyCommand() *cobra.Command {
+	var flagName string
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "apply [name] [--dry-run]",
@@ -447,9 +467,9 @@ func newProjectAdoptApplyCommand() *cobra.Command {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
 				return err
 			}
-			name := ""
-			if len(args) == 1 {
-				name = args[0]
+			name, err := nameOrFlag(args, flagName)
+			if err != nil {
+				return err
 			}
 			store, p, err := openProject(name)
 			if err != nil {
@@ -461,6 +481,7 @@ func newProjectAdoptApplyCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print what would change and change nothing")
+	cmd.Flags().StringVar(&flagName, "project", "", "project, the same as the name argument")
 	return cmd
 }
 
@@ -520,7 +541,8 @@ func printAdoptApplied(out io.Writer, name string, a project.AdoptApplied, dryRu
 }
 
 func newProjectAdoptStaleCommand() *cobra.Command {
-	return &cobra.Command{
+	var flagName string
+	cmd := &cobra.Command{
 		Use:   "stale [name]",
 		Short: "Name the sections of the as-built description whose evidence changed since it was checked",
 		Long: "stale reads " + project.AsBuiltPath + " committed at HEAD: in each \"## \" section the " +
@@ -536,9 +558,9 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 			"and commit it last.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name := ""
-			if len(args) == 1 {
-				name = args[0]
+			name, err := nameOrFlag(args, flagName)
+			if err != nil {
+				return err
 			}
 			_, p, err := openProject(name)
 			if err != nil {
@@ -577,10 +599,13 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 			return fmt.Errorf("%d section(s) of %s are stale", len(st.Stale), project.AsBuiltPath)
 		},
 	}
+	cmd.Flags().StringVar(&flagName, "project", "", "project, the same as the name argument")
+	return cmd
 }
 
 func newProjectAdoptFinishCommand() *cobra.Command {
-	return &cobra.Command{
+	var flagName string
+	cmd := &cobra.Command{
 		Use:   "finish [name]",
 		Short: "Turn a registered project into a live project",
 		Long: "finish records that the project is live, with the commit at HEAD of its main checkout " +
@@ -603,9 +628,9 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
 				return err
 			}
-			name := ""
-			if len(args) == 1 {
-				name = args[0]
+			name, err := nameOrFlag(args, flagName)
+			if err != nil {
+				return err
 			}
 			store, p, err := openProject(name)
 			if err != nil {
@@ -630,8 +655,28 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 			if d.Snapshot != "" {
 				fmt.Fprintf(out, "records: committed in %s\n", shortCommit(d.Snapshot))
 			}
+			if rec, lerr := project.Load(store, p.Name); lerr == nil {
+				if step := project.AdoptionUnmerged(cmd.Context(), p.Path, rec); step != "" {
+					_, err = fmt.Fprintf(out, "next: %s; then hrk project status %s\n", step, p.Name)
+					return err
+				}
+			}
 			_, err = fmt.Fprintf(out, "next: hrk project status %s\n", p.Name)
 			return err
 		},
 	}
+	cmd.Flags().StringVar(&flagName, "project", "", "project, the same as the name argument")
+	return cmd
+}
+
+// nameOrFlag is the project named by the optional name argument or by
+// --project, which may both be given only when they agree.
+func nameOrFlag(args []string, flag string) (string, error) {
+	if len(args) == 0 {
+		return flag, nil
+	}
+	if flag != "" && flag != args[0] {
+		return "", fmt.Errorf("the name %s and --project %s differ; give one of them", args[0], flag)
+	}
+	return args[0], nil
 }

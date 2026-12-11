@@ -90,7 +90,7 @@ func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, me
 	if err != nil {
 		return "", err
 	}
-	if err := checkLiveBase(ctx, p.Path, rec); err != nil {
+	if err := checkLiveBase(ctx, p.Path, rec, branchHint{slug: "records", records: true}); err != nil {
 		return "", err
 	}
 	pending := rec.Pending
@@ -325,6 +325,9 @@ func firstLine(out string, err error) string {
 }
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./:=@+-]+$`)
+
+// ShellCommand quotes args for a POSIX shell.
+func ShellCommand(args []string) string { return shellCommand(args) }
 
 // shellCommand quotes args for a POSIX shell.
 func shellCommand(args []string) string {

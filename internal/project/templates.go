@@ -398,6 +398,9 @@ type preambleData struct {
 	// the project's commit.format that places it; TicketKey is empty when
 	// none is recorded for this runner.
 	TicketKey, CommitFormat string
+	// TicketExample is a sample message with TicketKey placed as
+	// CommitFormat places it.
+	TicketExample string
 	// KeepAsBuilt is set on a live project whose HEAD holds the as-built
 	// description, which a runner keeps true as it changes behaviour;
 	// AsBuiltBase is the base branch its built-on is the merge base with,
@@ -641,7 +644,7 @@ func Preamble(h task.Harness, rec Record, root, stage, ticket string, code bool)
 		d.Code, d.NoCommit = s.Code, s.NoCommit
 	}
 	d.Context = projectContext(rec)
-	d.setTicket(root, name, d.Milestone, ticket)
+	d.setTicket(root, name, d.Milestone, ticket, rec.Live() || rec.Adoption != nil)
 	return execute("preamble", string(body), h, d)
 }
 
@@ -651,8 +654,10 @@ func Preamble(h task.Harness, rec Record, root, stage, ticket string, code bool)
 // milestone's epic for its plan and close runners. A task without a stage
 // gets none, since it is not discovery work, and so do the scaffold,
 // feature and integrate runners, whose commits follow the team's own rules
-// for their story.
-func (d *preambleData) setTicket(root, name, milestone, ticket string) {
+// for their story. On a live project, or one being adopted, a stage
+// runner without a ticket of its own takes the ticket of the main
+// checkout's branch, as kit commits there do, never the discovery ticket.
+func (d *preambleData) setTicket(root, name, milestone, ticket string, live bool) {
 	// A task file edited by hand never puts free text into the rules.
 	if !IsTicketKey(ticket) {
 		ticket = ""
@@ -665,10 +670,14 @@ func (d *preambleData) setTicket(root, name, milestone, ticket string) {
 	values, err := CommittedProcess(context.Background(), root)
 	if err == nil {
 		d.TicketKey, d.CommitFormat = TicketKey(values, milestone), CommitFormat(values)
+		if live {
+			d.TicketKey = liveTicket(context.Background(), root, values)
+		}
 	}
 	if ticket != "" {
 		d.TicketKey = ticket
 	}
+	d.TicketExample = WithTicket(d.CommitFormat, d.TicketKey, "docs(project): approve spec v2")
 }
 
 // projectContext lists rec's open change requests and its dependencies not

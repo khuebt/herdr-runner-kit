@@ -610,15 +610,27 @@ func TestStageRerunReleasesTheEarlierKeep(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// A kept runner of the same stage for another ticket, as the request
+	// runner of another request, is not replaced and keeps its tab.
+	other := &task.Task{
+		Kind: "report", Agent: "claude", Title: "other", Owner: first.Owner, Project: "demo-app", Stage: "spec",
+		Ticket: "ABC-9", Gate: task.GateAuto, Status: task.Done, Keep: true,
+	}
+	if err := r.Store.Create(other); err != nil {
+		t.Fatal(err)
+	}
 	second, err := runStage(t.Context(), r, o)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got, _ := r.Store.Get(other.ID); !got.Keep {
+		t.Error("the runner of another ticket lost its kept tab")
 	}
 	got, _ := r.Store.Get(first.ID)
 	if got.Keep || !got.Herdr.Closed {
 		t.Errorf("earlier spec: keep %v, closed %v", got.Keep, got.Herdr.Closed)
 	}
-	if !slices.Contains(notes, "note: "+first.ID+" (earlier spec) will close") {
+	if !slices.Contains(notes, "note: "+first.ID+", the earlier spec run, lets its kept tab close: "+second.ID+" replaces it") {
 		t.Errorf("notes = %q", notes)
 	}
 	if got, _ := r.Store.Get(second.ID); !got.Keep {

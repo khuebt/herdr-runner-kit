@@ -94,7 +94,7 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 		t.Fatal("a dry run committed")
 	}
 	if out, err := runCLI("project", "adopt", "apply", "demo-app"); err == nil || !strings.Contains(err.Error(), "on the base branch main") ||
-		!strings.Contains(err.Error(), "switch -c <branch>") || strings.Contains(out, "recorded") || strings.Contains(out, "note:") {
+		!strings.Contains(err.Error(), "switch -c ") || strings.Contains(out, "recorded") || strings.Contains(out, "note:") {
 		t.Fatalf("apply on the base branch: %q %v", out, err)
 	}
 	if out, err := runCLI("project", "status", "demo-app"); err != nil || !strings.Contains(out, "next: apply the decided values of branch.base, release.process and the handbook layout") {

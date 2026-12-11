@@ -396,6 +396,10 @@ func TestSetRequest(t *testing.T) {
 	if _, err := set("GCD-1", RequestReady); err == nil || !strings.Contains(err.Error(), "already ready") {
 		t.Errorf("ready twice: %v", err)
 	}
+	// Put in the backlog, a request keeps the class its runner found.
+	if q, err := set("GCD-2", RequestBacklog); err != nil || q.Class != "large" {
+		t.Errorf("backlog keeps the class: %+v %v", q, err)
+	}
 	if _, err := set("GCD-2", RequestReady); err == nil || !strings.Contains(err.Error(), "large, so its route is an initiative") {
 		t.Errorf("large on route code+review: %v", err)
 	}

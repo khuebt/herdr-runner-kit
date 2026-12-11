@@ -205,11 +205,34 @@ func TestProcessFilesCountOnceTheScaffoldIsDone(t *testing.T) {
 	if c := check(); c.Err() != nil || len(c.Missing) != 0 || len(c.Pending) != 13 {
 		t.Fatalf("before M0: missing %v pending %v", gapKeys(c.Missing), gapKeys(c.Pending))
 	}
+	// A project being adopted has no M0 to write its files: they are
+	// missing, and the refusal says to create and commit each, the
+	// recorded path when the standard records one.
+	rec.Adoption = &Adoption{}
+	adopting := processValues(TeamLarge, nil)
+	adopting["files.pr-template"] = ".bitbucket/pull_request_template.md"
+	data, err := RenderProcess(adopting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, ProcessPath, string(data))
+	run(t, dir, "commit", "-q", "-am", "docs: pr template path")
+	c := check()
+	if len(c.Pending) != 0 || !slices.Contains(gapKeys(c.Required()), "files.pr-template") || strings.Contains(c.Summary(), "M0") {
+		t.Fatalf("adopting: missing %v pending %v summary %q", gapKeys(c.Missing), gapKeys(c.Pending), c.Summary())
+	}
+	if err := c.Err(); err == nil || !strings.Contains(err.Error(), "create and commit .bitbucket/pull_request_template.md, the path files.pr-template records") ||
+		!strings.Contains(err.Error(), "create and commit AGENTS.md, or record where the repository keeps it: hrk project process set --project demo-app files.agents=<path>") ||
+		strings.Contains(err.Error(), "ask the user for every missing value") {
+		t.Errorf("adopting: %v", err)
+	}
+	run(t, dir, "reset", "-q", "--hard", "HEAD~1")
+	rec.Adoption = nil
 	rec.Milestones = []Milestone{{ID: ScaffoldMilestone, Title: scaffoldTitle, Status: MilestoneDone}}
 	// Before the project adopts the handbook layout, a missing handbook
 	// file only warns; the other files keep their level.
 	hint := "the handbook layout is not adopted, so missing handbook files only warn; see what adopting it adds with: hrk project handbook apply demo-app --dry-run"
-	c := check()
+	c = check()
 	if got := gapKeys(c.Required()); !slices.Equal(got, []string{"files.agents", "files.pr-template", "files.codeowners"}) || len(c.Recommended()) != 10 {
 		t.Fatalf("after M0, not adopted: required %v recommended %v", got, gapKeys(c.Recommended()))
 	}
@@ -233,7 +256,7 @@ func TestProcessFilesCountOnceTheScaffoldIsDone(t *testing.T) {
 	values := processValues(TeamLarge, nil)
 	values["files.conventions"] = "docs/code-standards.md"
 	values["files.codeowners"] = "OWNERS"
-	data, err := RenderProcess(values)
+	data, err = RenderProcess(values)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +460,7 @@ func TestStatusListsTheProcessAndAsksForItFirst(t *testing.T) {
 		"process: small team: 1 required and 1 recommended item(s) missing\n",
 		"  required    jira.key: Jira project key, such as \"ABC\"\n",
 		"  recommended hooks: local git hooks and what they check",
-		"next: spec done; before it can be approved, the process standard misses 1 required item(s) (jira.key): ask the user for every missing value, recommended ones too, in one message, then record them: hrk project process set --project demo-app key=value ...",
+		"next: spec done; before it can be approved, the process standard misses 1 required item(s) (jira.key): ask the user for every missing value (jira.key), recommended ones too, in one message, record them with: hrk project process set --project demo-app key=value ...",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("status lacks %q:\n%s", want, text)

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -130,8 +131,10 @@ func packInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o stag
 		fmt.Fprintf(out, "initiative %s recorded for request %s of %s\n", slug, opened.Request.Key, p.Name)
 	}
 	fmt.Fprintln(out, spawnLine(t))
-	fmt.Fprintf(out, "it writes %s/ and commits it on the current branch; then ask the user to read it and decide: hrk project initiative approve|changes|reject %s --by <name>\n",
-		project.InitiativePackDir(slug, opened.Version), slug)
+	fmt.Fprintf(out, "it writes %s/ and commits it on %s, the main checkout's branch; then ask the user to read it and decide: hrk project initiative approve|changes|reject %s --by <name>\n",
+		project.InitiativePackDir(slug, opened.Version), cmp.Or(project.HeadBranch(ctx, p.Path), "the current branch"), slug)
+	fmt.Fprintf(out, "note: merge that branch into the base before initiative run, which cuts every phase from the base, so a branch holding the pack alone merges fastest; for the next pack, switch the main checkout to one before you run pack, such as: %s\n",
+		project.BranchCommand(ctx, p.Path, opened.Request.Key, slug+"-pack"))
 	parallelNote(r.Store, p.Name, o.Warn)
 	if err := project.SetInitiativeTask(r.Store, p.Name, slug, t.ID); err != nil {
 		return fmt.Errorf("%s started for initiative %s, but the record does not name it: %w", t.ID, slug, err)
@@ -483,6 +486,9 @@ func runInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o stage
 	if dryRun {
 		return printWaves(out, p, run)
 	}
+	if err := run.PackRefusal(); err != nil {
+		return err
+	}
 	if by == "" {
 		by = project.Approver(ctx, p.Path)
 	}
@@ -681,6 +687,12 @@ func printWaves(out io.Writer, p state.Project, run project.InitiativeRun) error
 			}
 		}
 	}
+	if run.PackOffBase != "" && run.Starts() {
+		fmt.Fprintf(out, "warning: run would refuse now: each phase is cut from %s, and %s\n", run.Base, run.PackOffBase)
+	}
+	if note := project.DependentNote(run.Pack.Phases, run.Base); note != "" {
+		fmt.Fprintln(out, note)
+	}
 	_, err := fmt.Fprintln(out, "dry run: nothing was started or recorded")
 	return err
 }
@@ -770,7 +782,11 @@ func closeInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o sta
 	}
 	fmt.Fprintln(out)
 	if c.Commit != "" {
-		fmt.Fprintf(out, "records committed in %s on the current branch\n", c.Commit)
+		fmt.Fprintf(out, "records committed in %s on the current branch", c.Commit)
+		if c.EpicCard != "" {
+			fmt.Fprintf(out, ", with the card of epic %s (%s)", c.Epic, c.EpicCard)
+		}
+		fmt.Fprintln(out)
 	}
 	_, err = fmt.Fprintln(out, "no release branch and no changelog entry: release notes publish the merged requests")
 	return err
