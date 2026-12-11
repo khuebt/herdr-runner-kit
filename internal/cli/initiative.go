@@ -133,8 +133,8 @@ func packInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o stag
 	fmt.Fprintln(out, spawnLine(t))
 	fmt.Fprintf(out, "it writes %s/ and commits it on %s, the main checkout's branch; then ask the user to read it and decide: hrk project initiative approve|changes|reject %s --by <name>\n",
 		project.InitiativePackDir(slug, opened.Version), cmp.Or(project.HeadBranch(ctx, p.Path), "the current branch"), slug)
-	fmt.Fprintf(out, "note: merge that branch into the base before initiative run, which cuts every phase from the base, so a branch holding the pack alone merges fastest; for the next pack, switch the main checkout to one before you run pack, such as: git -C %s switch -c %s\n",
-		project.ShellCommand([]string{p.Path}), project.ShellCommand([]string{opened.Request.Key + "-" + slug + "-pack"}))
+	fmt.Fprintf(out, "note: merge that branch into the base before initiative run, which cuts every phase from the base, so a branch holding the pack alone merges fastest; for the next pack, switch the main checkout to one before you run pack, such as: %s\n",
+		project.BranchCommand(ctx, p.Path, opened.Request.Key, slug+"-pack"))
 	parallelNote(r.Store, p.Name, o.Warn)
 	if err := project.SetInitiativeTask(r.Store, p.Name, slug, t.ID); err != nil {
 		return fmt.Errorf("%s started for initiative %s, but the record does not name it: %w", t.ID, slug, err)

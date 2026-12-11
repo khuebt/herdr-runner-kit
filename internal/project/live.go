@@ -243,6 +243,13 @@ func (h branchHint) command(root string, values map[string]string) string {
 	return cmd
 }
 
+// BranchCommand is the command that creates a branch for the work of
+// ticket, named after slug as the branch.pattern committed in root says.
+func BranchCommand(ctx context.Context, root, ticket, slug string) string {
+	values, _ := CommittedProcess(ctx, root)
+	return branchHint{ticket: ticket, slug: slug}.command(root, values)
+}
+
 // HeadBranch is the branch the checkout at root is on, "" on a detached
 // HEAD or when git cannot tell.
 func HeadBranch(ctx context.Context, root string) string {
