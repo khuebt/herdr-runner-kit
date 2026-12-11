@@ -737,6 +737,12 @@ type ProcessSet struct {
 // SetProcess records values in the process standard of project name and
 // commits that file alone. It refuses while the main checkout is busy.
 func SetProcess(ctx context.Context, s *state.Store, name string, values map[string]string) (ProcessSet, error) {
+	return setProcess(ctx, s, name, values, false)
+}
+
+// setProcess is SetProcess; goingLive guards the commit as on a live
+// project, for an adoption that applies its decisions before it goes live.
+func setProcess(ctx context.Context, s *state.Store, name string, values map[string]string, goingLive bool) (ProcessSet, error) {
 	p, err := s.ProjectByName(name)
 	if err != nil {
 		return ProcessSet{}, err
@@ -761,10 +767,14 @@ func SetProcess(ctx context.Context, s *state.Store, name string, values map[str
 	if err != nil {
 		return ProcessSet{}, fmt.Errorf("%w; fix the file or remove it, then retry", err)
 	}
+	guard := rec
+	if goingLive {
+		guard.Mode = ModeLive
+	}
 	// Neither the base the committed values give nor the one being
 	// recorded may take the commit; a broken committed base is skipped
 	// so it can be put right.
-	if err := checkLiveOldBase(ctx, p.Path, rec, current); err != nil {
+	if err := checkLiveOldBase(ctx, p.Path, guard, current); err != nil {
 		return ProcessSet{}, err
 	}
 	for k, v := range values {
@@ -774,7 +784,7 @@ func SetProcess(ctx context.Context, s *state.Store, name string, values map[str
 			current[k] = v
 		}
 	}
-	if err := checkLiveBaseWith(ctx, p.Path, rec, current); err != nil {
+	if err := checkLiveBaseWith(ctx, p.Path, guard, current); err != nil {
 		return ProcessSet{}, err
 	}
 	data, err := RenderProcess(current)

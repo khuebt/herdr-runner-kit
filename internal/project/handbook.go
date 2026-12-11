@@ -391,6 +391,12 @@ func headings(data []byte) []string {
 // records that the project adopted the layout. It never overwrites, moves
 // or renames a file. A dry run only works out the steps.
 func ApplyHandbook(ctx context.Context, s *state.Store, name string, dryRun bool) (HandbookApply, error) {
+	return applyHandbook(ctx, s, name, dryRun, false)
+}
+
+// applyHandbook is ApplyHandbook; goingLive guards the commit as on a live
+// project, for an adoption that applies its decisions before it goes live.
+func applyHandbook(ctx context.Context, s *state.Store, name string, dryRun, goingLive bool) (HandbookApply, error) {
 	p, err := s.ProjectByName(name)
 	if err != nil {
 		return HandbookApply{}, err
@@ -415,7 +421,11 @@ func ApplyHandbook(ctx context.Context, s *state.Store, name string, dryRun bool
 		if err := checkCheckout(ctx, s, p); err != nil {
 			return HandbookApply{}, err
 		}
-		if err := checkLiveBase(ctx, p.Path, rec); err != nil {
+		guard := rec
+		if goingLive {
+			guard.Mode = ModeLive
+		}
+		if err := checkLiveBase(ctx, p.Path, guard); err != nil {
 			return HandbookApply{}, err
 		}
 	}

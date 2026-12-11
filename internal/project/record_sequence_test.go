@@ -446,7 +446,7 @@ func (w *recWorld) register() string {
 // must both be live at the commit of the first adoption.
 func (w *recWorld) adopt() string {
 	if _, err := os.Stat(filepath.Join(w.p.Path, "AGENTS.md")); err != nil {
-		files := map[string]string{}
+		files := map[string]string{project.AdoptionPath: "# Adoption baseline\n"}
 		for _, it := range project.Checklist {
 			if it.Kind == project.KindFile && it.Level(project.TeamSolo) != "" {
 				rel := it.Paths[0]

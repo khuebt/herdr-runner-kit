@@ -17,6 +17,9 @@ import (
 
 func TestHandbookLayoutMatchesTemplatesAndChecklist(t *testing.T) {
 	paths := map[string]bool{}
+	for _, rel := range AdoptionDocs {
+		paths[strings.TrimPrefix(rel, "handbook/")] = true
+	}
 	for _, d := range HandbookLayout {
 		paths[strings.TrimPrefix(d.Path, "handbook/")] = true
 		secs, err := d.Sections()
@@ -38,7 +41,7 @@ func TestHandbookLayoutMatchesTemplatesAndChecklist(t *testing.T) {
 	}
 	if err := fs.WalkDir(skill.Files, handbookTemplates, func(p string, e fs.DirEntry, err error) error {
 		if err == nil && !e.IsDir() && !paths[strings.TrimPrefix(p, handbookTemplates+"/")] {
-			t.Errorf("template %s belongs to no doc of the layout", p)
+			t.Errorf("template %s belongs to no doc of the layout and is no adoption doc", p)
 		}
 		return err
 	}); err != nil {

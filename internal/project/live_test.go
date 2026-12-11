@@ -35,9 +35,12 @@ func adoptRepo(t *testing.T) (*state.Store, string) {
 }
 
 // commitChecklistFiles commits a file at the first usual path of every
-// file item of team's checklist.
+// file item of team's checklist, and the adoption baseline adopt finish
+// waits for.
 func commitChecklistFiles(t *testing.T, dir, team string) {
 	t.Helper()
+	writeFile(t, dir, AdoptionPath, "# Adoption baseline\n")
+	run(t, dir, "add", AdoptionPath)
 	for _, it := range Checklist {
 		if it.Kind != KindFile || it.Level(team) == "" {
 			continue

@@ -75,6 +75,15 @@ type Report struct {
 	// Audit is the project's latest adoption audit when it is done and its
 	// gaps were not imported since, as PendingAudit finds it.
 	Audit *task.Task
+	// Apply lists the process keys whose decided gap values the committed
+	// standard does not hold yet, and ApplyErr why adopt apply cannot work
+	// them out; Baseline is set once HEAD holds the adoption baseline. See
+	// ReadAdoption.
+	Apply    []string
+	ApplyErr string
+	Baseline bool
+	// AsBuiltWarning is AsBuiltWarning for a live project.
+	AsBuiltWarning string
 	// Drafted is the first request of a live project whose request runner
 	// DraftTask is done, so its card waits for the user, and DraftReport
 	// what that runner reported; Ready is the first request the user made
@@ -225,6 +234,9 @@ func (r Report) Text() string {
 		if r.BaseWarning != "" {
 			b.WriteString("warning: " + r.BaseWarning + "\n")
 		}
+		if r.AsBuiltWarning != "" {
+			b.WriteString("warning: " + r.AsBuiltWarning + "\n")
+		}
 		b.WriteString("requests: " + requestsLine(rec.Requests, r.Started) + "\n")
 		if len(rec.Initiatives) > 0 {
 			b.WriteString("initiatives: " + initiativesLine(*rec, r.Initiatives) + "\n")
@@ -307,16 +319,46 @@ func (r Report) writeAdoption(b *strings.Builder) {
 	}
 	if len(parts) == 0 {
 		fmt.Fprintf(b, "adoption gaps: %d, all decided\n", len(a.Gaps))
+		baseline := "not committed"
+		if r.Baseline {
+			baseline = "committed"
+		}
+		fmt.Fprintf(b, "adoption baseline: %s %s\n", AdoptionPath, baseline)
 		return
 	}
 	fmt.Fprintf(b, "adoption gaps: %d, %d undecided: %s\n", len(a.Gaps), len(open), capped(parts))
 }
 
 // adoptNext is the next step of a project whose adoption is under way,
-// with every imported gap decided: the process standard, then finish.
+// with every imported gap decided: apply the decisions and the handbook
+// layout, the process standard, the reverse docs and the baseline, then
+// finish.
 func (r Report) adoptNext() string {
+	switch {
+	case r.ApplyErr != "":
+		return oneLine(r.ApplyErr)
+	case len(r.Apply) > 0 || r.Record.Handbook < HandbookVersion:
+		what := "the handbook layout"
+		if len(r.Apply) > 0 {
+			what = fmt.Sprintf("the decided values of %s and the handbook layout", strings.Join(r.Apply, ", "))
+		}
+		return fmt.Sprintf("apply %s on a branch other than the base, after a dry run: hrk project adopt apply %s --dry-run, then hrk project adopt apply %s",
+			what, r.Name, r.Name)
+	}
 	if next := r.processNext(); next != "" {
 		return next
+	}
+	if !r.Baseline {
+		baseline := fmt.Sprintf("hrk project run %s --project %s", AdoptBaselineStage, r.Name)
+		if t := r.Latest[AdoptBaselineStage]; t != nil {
+			return fmt.Sprintf("HEAD holds no %s, and the baseline runner %s is %s: read its report (hrk show %s), then run it again on this branch: %s",
+				AdoptionPath, t.ID, t.Status, t.ID, baseline)
+		}
+		if r.Latest[AdoptDocsStage] == nil {
+			return fmt.Sprintf("write the reverse docs, then the adoption baseline, on a branch other than the base: hrk project run %s --project %s, then %s (it waits for the docs runner)",
+				AdoptDocsStage, r.Name, baseline)
+		}
+		return fmt.Sprintf("record the adoption baseline on this branch: %s", baseline)
 	}
 	return fmt.Sprintf("once hrk project check %s lists no missing required item and no required file that M0 writes, make it live on a branch other than the base: hrk project adopt finish %s",
 		r.Name, r.Name)

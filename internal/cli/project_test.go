@@ -78,6 +78,8 @@ func TestProjectGuard(t *testing.T) {
 		{"project", "team", "small"},
 		{"project", "team", "large", "--project", "demo-app"},
 		{"project", "adopt", "finish"},
+		{"project", "adopt", "apply", "--dry-run"},
+		{"project", "adopt", "apply", "demo-app"},
 		{"project", "adopt", t.TempDir(), "--team", "small"},
 		{"project", "adopt", "decide", "--import-gaps", "gaps.yaml"},
 		{"project", "adopt", "decide", "demo-app", "--stdin"},
