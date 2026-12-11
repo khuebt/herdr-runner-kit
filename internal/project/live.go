@@ -220,7 +220,8 @@ type branchHint struct {
 
 // command is the command that creates the branch h suggests: the
 // recorded branch.pattern filled with h's ticket and slug, else the ticket
-// and the slug alone, with a note on the ticket key to fill in.
+// and the slug alone, with a note on the ticket key to fill in, whose
+// placeholder git refuses.
 func (h branchHint) command(root string, values map[string]string) string {
 	slug := firstOf(h.slug, "<what-it-does>")
 	name := slug
@@ -230,6 +231,16 @@ func (h branchHint) command(root string, values map[string]string) string {
 	needsTicket := false
 	if pattern := BranchPattern(values); pattern != "" {
 		name, needsTicket = SuggestBranch(pattern, h.ticket, slug)
+	}
+	if loc := ticketToken.FindStringIndex(name); needsTicket && loc != nil {
+		// A placeholder with a space, which git refuses, so the command
+		// cannot be run as printed.
+		tok := name[loc[0]:loc[1]]
+		fill := "<ticket key>"
+		if prefix, _, ok := strings.Cut(tok, "-<"); ok && tok[0] != '<' {
+			fill = prefix + "-<ticket number>"
+		}
+		name = name[:loc[0]] + fill + name[loc[1]:]
 	}
 	cmd := fmt.Sprintf("git -C %s switch -c %s", shellCommand([]string{root}), shellCommand([]string{name}))
 	switch {

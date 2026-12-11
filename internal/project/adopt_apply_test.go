@@ -102,7 +102,7 @@ func TestApplyAdoption(t *testing.T) {
 		t.Fatalf("dry run: %+v", a)
 	}
 	if !strings.Contains(a.Refusal, "demo-app is going live and its main checkout "+dir+" is on the base branch main") ||
-		!strings.Contains(a.Refusal, "git -C "+dir+" switch -c 'feat/ABC-<n>-adopt-hrk' (as branch.pattern names branches, with the ticket of this work)") {
+		!strings.Contains(a.Refusal, "git -C "+dir+" switch -c 'feat/ABC-<ticket number>-adopt-hrk' (as branch.pattern names branches, with the ticket of this work)") {
 		t.Errorf("dry run refusal: %q", a.Refusal)
 	}
 	if run(t, dir, "rev-parse", "HEAD") != head || recordJSON(t, s) != before || run(t, dir, "status", "--porcelain") != "" {

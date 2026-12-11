@@ -135,7 +135,7 @@ func TestAdoptFinish(t *testing.T) {
 	before := recordJSON(t, s)
 	// The project is not live yet, and the refusals say so.
 	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "demo-app is going live and its main checkout "+dir+" is on the base branch main") ||
-		!strings.Contains(err.Error(), "git -C "+dir+" switch -c 'feat/ABC-<n>-adopt-hrk' (as branch.pattern names branches, with the ticket of this work)") {
+		!strings.Contains(err.Error(), "git -C "+dir+" switch -c 'feat/ABC-<ticket number>-adopt-hrk' (as branch.pattern names branches, with the ticket of this work)") {
 		t.Fatalf("finish on the base branch: %v", err)
 	}
 	run(t, dir, "switch", "-q", "--detach", "HEAD")
