@@ -231,7 +231,7 @@ func TestCheckNeutralSparesHomePathsOlderThanTheAdoption(t *testing.T) {
 	run(t, dir, "add", ".")
 	run(t, dir, "commit", "-q", "-m", "docs: runbook")
 	since := strings.TrimSpace(run(t, dir, "rev-parse", "HEAD"))
-	writeFile(t, dir, "handbook/runbooks/deployment.md", "# Deploy\n\nTail ~/.pm2/pm2.log on the server.\nRun by hrk ~/.htpasswd-staging\nOut folder ~/.local/state/x.\n")
+	writeFile(t, dir, "handbook/runbooks/deployment.md", "# Deploy\n\nTail ~/.pm2/pm2.log on the server.\nRun by hrk ~/.htpasswd-staging\nOut folder ~/.local/state/x.\nTail ~/.pm2/pm2.log on the server.\n")
 	writeFile(t, dir, "handbook/product/adoption.md", "# Adoption\n\nTail ~/.pm2/pm2.log on the server.\n")
 	run(t, dir, "add", ".")
 	run(t, dir, "commit", "-q", "-m", "docs: adoption")
@@ -243,9 +243,45 @@ func TestCheckNeutralSparesHomePathsOlderThanTheAdoption(t *testing.T) {
 	for _, f := range found {
 		got = append(got, f.String())
 	}
-	want := "handbook/product/adoption.md:3 holds a home path|handbook/runbooks/deployment.md:4 names the tool|handbook/runbooks/deployment.md:5 holds a home path"
+	// A later line that repeats an old one is the kit's, as git blame says.
+	want := "handbook/product/adoption.md:3 holds a home path|handbook/runbooks/deployment.md:4 names the tool|handbook/runbooks/deployment.md:5 holds a home path|handbook/runbooks/deployment.md:6 holds a home path"
 	if strings.Join(got, "|") != want {
 		t.Errorf("findings = %q, want %q", strings.Join(got, "|"), want)
+	}
+}
+
+// A record of an earlier release holds HEAD of the adoption branch at
+// finish as its adoption commit: the check counts from the point that
+// branch left the base, after a merge commit, a squash or none.
+func TestAdoptionBaseOfAnEarlierRecord(t *testing.T) {
+	dir := newRepo(t)
+	ctx := context.Background()
+	fork := run(t, dir, "rev-parse", "HEAD")
+	run(t, dir, "switch", "-q", "-c", "adopt")
+	writeFile(t, dir, "handbook/product/adoption.md", "# Adoption\n\nOut folder ~/.local/state/x.\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-q", "-m", "docs: adoption")
+	tip := run(t, dir, "rev-parse", "HEAD")
+	run(t, dir, "switch", "-q", "main")
+	run(t, dir, "commit", "-q", "--allow-empty", "-m", "other work")
+	rec := Record{Adoption: &Adoption{Commit: tip}}
+	setOrigin := func() { run(t, dir, "update-ref", "refs/remotes/origin/main", "main") }
+
+	setOrigin() // not merged yet
+	if got := AdoptionBase(ctx, dir, rec); got != fork {
+		t.Errorf("not merged: %s, want %s", got, fork)
+	}
+	run(t, dir, "merge", "-q", "--no-ff", "-m", "merge adopt", "adopt")
+	setOrigin()
+	if got := AdoptionBase(ctx, dir, rec); got != fork {
+		t.Errorf("merged by a merge commit: %s, want %s", got, fork)
+	}
+	if found, err := CheckNeutral(ctx, dir, AdoptionBase(ctx, dir, rec)); err != nil || len(found) != 1 || found[0].What != homeWhat {
+		t.Errorf("findings: %v %v", found, err)
+	}
+	// A commit of the mainline, as this release records, stays as it is.
+	if got := AdoptionBase(ctx, dir, Record{Adoption: &Adoption{Commit: fork}}); got != fork {
+		t.Errorf("a mainline adoption commit: %s, want %s", got, fork)
 	}
 }
 

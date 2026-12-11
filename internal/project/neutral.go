@@ -86,10 +86,11 @@ const NeutralScope = "handbook"
 
 // CheckNeutral lists the lines of the handbook committed at HEAD of root
 // that name the tool, a runner task id or a home path. It is a warning:
-// a project's own handbook text may have a reason to. A line the same file
-// held at since, the commit an adoption started from, is not taken for a
-// home path: it was the team's before the kit wrote anything, such as a
-// server path in a runbook. since "" checks every line.
+// a project's own handbook text may have a reason to. A line git blame
+// gives to since, the commit an adoption started from, or to a commit
+// before it, is not taken for a home path: it was the team's before the
+// kit wrote anything, such as a server path in a runbook, even when the
+// file moved since. since "" checks every line.
 func CheckNeutral(ctx context.Context, root, since string) ([]NeutralFinding, error) {
 	// git grep narrows the files; the rules above decide each line. -z
 	// keeps a path that holds a colon or a non-ASCII letter as it is.
@@ -102,7 +103,6 @@ func CheckNeutral(ctx context.Context, root, since string) ([]NeutralFinding, er
 		return nil, fmt.Errorf("search %s for tool names: %w", NeutralScope, err)
 	}
 	var found []NeutralFinding
-	older := map[string]map[string]bool{} // the lines of each file at since
 	for line := range strings.SplitSeq(string(out), "\n") {
 		// HEAD:<path> NUL <line> NUL <text>
 		f := strings.SplitN(line, "\x00", 3)
@@ -111,17 +111,8 @@ func CheckNeutral(ctx context.Context, root, since string) ([]NeutralFinding, er
 		}
 		path := strings.TrimPrefix(f[0], "HEAD:")
 		what := neutralWhat(f[2])
-		if since != "" && strings.HasSuffix(what, homeWhat) {
-			if older[path] == nil {
-				older[path] = map[string]bool{}
-				text, _ := git(ctx, root, "show", since+":"+path) // a file the adoption added has none
-				for l := range strings.SplitSeq(text, "\n") {
-					older[path][l] = true
-				}
-			}
-			if older[path][f[2]] {
-				what = strings.TrimSuffix(strings.TrimSuffix(what, homeWhat), ", ")
-			}
+		if since != "" && strings.HasSuffix(what, homeWhat) && lineBefore(ctx, root, path, f[1], since) {
+			what = strings.TrimSuffix(strings.TrimSuffix(what, homeWhat), ", ")
 		}
 		if what != "" {
 			n, _ := strconv.Atoi(f[1])
@@ -222,16 +213,51 @@ func neutralRecord(rec Record) Record {
 	return rec
 }
 
-// AdoptionBase is the commit rec's adoption started from: the adoption
-// commit once it went live, else the merge base of HEAD with the base's
-// remote ref while it is under way; "" for a project with no adoption.
+// lineBefore reports whether git blame gives line n of path at HEAD of
+// root to since or to a commit before it.
+func lineBefore(ctx context.Context, root, path, n, since string) bool {
+	out, err := git(ctx, root, "blame", "--porcelain", "-L", n+","+n, "HEAD", "--", path)
+	if err != nil {
+		return false
+	}
+	sha, _, _ := strings.Cut(out, " ")
+	_, err = git(ctx, root, "merge-base", "--is-ancestor", sha, since)
+	return err == nil
+}
+
+// AdoptionBase is the commit rec's adoption started from, "" for a
+// project with no adoption: while it is under way, the merge base of HEAD
+// with the base's remote ref. Once live, the adoption commit is that merge
+// base, but earlier releases recorded HEAD of the adoption branch at
+// finish, after the kit and its runners wrote the handbook: such a commit
+// gives way to the point the branch left the base, its merge base with
+// the base when it was squashed or is not merged, else the mainline commit
+// before the merge that brought it in.
 func AdoptionBase(ctx context.Context, root string, rec Record) string {
-	switch {
-	case rec.Adoption == nil:
+	if rec.Adoption == nil {
 		return ""
-	case rec.Adoption.Commit != "":
-		return rec.Adoption.Commit
 	}
 	values, _ := CommittedProcess(ctx, root)
-	return ReadBase(ctx, root, values).MergeBase(ctx, root)
+	base := ReadBase(ctx, root, values)
+	c := rec.Adoption.Commit
+	switch {
+	case c == "":
+		return base.MergeBase(ctx, root)
+	case base.Commit == "":
+		return c
+	}
+	if mb, err := git(ctx, root, "merge-base", c, base.Commit); err == nil && mb != c {
+		return mb
+	}
+	// c is in the base's history: the first mainline commit past it is
+	// the merge that brought it in, unless c is on the mainline itself.
+	out, err := git(ctx, root, "rev-list", "--first-parent", "--ancestry-path", "--reverse", c+".."+base.Commit)
+	if err != nil || out == "" {
+		return c
+	}
+	merge, _, _ := strings.Cut(out, "\n")
+	if fork, err := git(ctx, root, "merge-base", merge+"^1", c); err == nil {
+		return fork
+	}
+	return c
 }
