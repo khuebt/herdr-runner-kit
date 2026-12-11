@@ -67,7 +67,7 @@ Rules the runner follows:
 `report` never refuses a report for its length or its output paths, so every version 2 runner keeps working. It prints a note on stderr, which the runner sees in its tool output, when:
 
 - the summary is longer than 400 characters: `note: summaries over 400 characters are cut in wait and Telegram; keep one or two sentences and put detail in an --output file under <out dir>`;
-- an `--output` lies outside the task's out folder: `note: <path> is outside <out dir>; files for the main session belong there`.
+- an `--output` lies outside the task's out folder: `note: <path> is outside <out dir>; files for the main session belong there`. A project task's output inside its repository or worktree, such as a committed handbook file its stage names, gets no note.
 
 The notes are neither events nor stored.
 

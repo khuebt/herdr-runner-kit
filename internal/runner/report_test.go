@@ -540,6 +540,16 @@ func TestReportNotesWarnWithoutRefusing(t *testing.T) {
 	if notes := r.ReportNotes(tk.ID, ReportOptions{Status: task.Done, Summary: "ok", Outputs: []string{inside}}); len(notes) != 0 {
 		t.Errorf("a short summary with an output in out/ got notes: %q", notes)
 	}
+	// A project task reports the repository files its stage committed
+	// without a note; a file elsewhere still gets one.
+	repo := plainDir(t)
+	if _, err := r.Store.Update(tk.ID, func(x *task.Task) error { x.Project, x.RepoRoot = "demo-app", repo; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	inRepo := filepath.Join(repo, "handbook", "product", "as-built.md")
+	if notes := r.ReportNotes(tk.ID, ReportOptions{Status: task.Done, Summary: "ok", Outputs: []string{inRepo, outside}}); !slices.Equal(notes, want[1:]) {
+		t.Errorf("project task notes = %q", notes)
+	}
 }
 
 func TestReportInALockedTabIsNoTabAnswer(t *testing.T) {

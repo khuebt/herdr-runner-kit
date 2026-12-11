@@ -230,8 +230,18 @@ func (r *Runner) ReportNotes(id string, o ReportOptions) []string {
 	if utf8.RuneCountInString(strings.TrimSpace(o.Summary)) > MaxSummaryRunes {
 		notes = append(notes, fmt.Sprintf("note: summaries over %d characters are cut in wait and Telegram; keep one or two sentences and put detail in an --output file under %s", MaxSummaryRunes, out))
 	}
+	// A project task's stage tells it to report the repository files it
+	// committed, which are where they belong.
+	var repo []string
+	if t, err := r.Store.Get(id); err == nil && t.Project != "" {
+		repo = append(repo, t.RepoRoot, t.Cwd)
+		if t.Worktree != nil {
+			repo = append(repo, t.Worktree.Path)
+		}
+	}
 	for _, p := range o.Outputs {
-		if !within(out, p) {
+		inRepo := slices.ContainsFunc(repo, func(dir string) bool { return dir != "" && within(dir, p) })
+		if !within(out, p) && !inRepo {
 			notes = append(notes, fmt.Sprintf("note: %s is outside %s; files for the main session belong there", p, out))
 		}
 	}
