@@ -227,17 +227,18 @@ func TestAdoptStagesRender(t *testing.T) {
 	}
 	rec = load(t, s)
 
+	mb := run(t, dir, "merge-base", "HEAD", "origin/main")
 	wants := map[string][]string{
 		AdoptDocsStage: {
 			"Reverse documentation for project demo-app in " + dir, "Never reconstruct the original requirement",
 			`"Cần bổ sung"`, `"không rõ" in ` + AsBuiltPath, `"Accepted, ghi lại lúc adopt"`, "Number each after the highest existing ADR",
-			"Evidence section", "Link to AGENTS.md", "never copy them", "set built-on to the merge base with the base branch (git merge-base HEAD main)",
+			"Evidence section", "Link to AGENTS.md", "never copy them", "set built-on to " + mb + ", the merge base of HEAD with origin/main", "this branch builds on " + mb,
 			"it is not the base branch main", "The template of " + AsBuiltPath + ":\n```markdown\n---\nbuilt-on:", "### groups of short bullets",
 			"| Limit or issue | Impact | Evidence |", "  Evidence: `src/orders/service.ts:42`", "language the repository's docs are written in",
 			"docs(handbook): reverse documentation at adoption",
 		},
 		AdoptBaselineStage: {
-			"Adoption baseline for project demo-app in " + dir, "the adoption does not finish without it", "git merge-base HEAD main",
+			"Adoption baseline for project demo-app in " + dir, "the adoption does not finish without it", "Adopt commit: " + mb + ", the merge base of HEAD with origin/main", `"Cần bổ sung" places in handbook/ at `, "set adopted-at in its front matter to " + mb,
 			"the repository's own command, such as pnpm lint, never with a wrapper", "never fix them", "Cần bổ sung", "git grep -n", "set adopted-at", "docs(handbook): adoption baseline",
 			"The template of " + AdoptionPath + ":\n```markdown\n---\nadopted-at:", "## Skipped gaps", "## Decided gaps",
 		},
