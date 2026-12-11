@@ -218,3 +218,31 @@ func TestProjectRunAdoptStagesRefusedOnALiveProject(t *testing.T) {
 		}
 	}
 }
+
+// apply says a layout file is kept in place of the standard one only when
+// handbook apply really kept it, and names the backlog items it superseded.
+func TestPrintAdoptAppliedEquivalents(t *testing.T) {
+	risks := project.HandbookDoc{Path: "handbook/product/risks.md"}
+	a := project.AdoptApplied{
+		Other: []project.Gap{
+			{ID: "A5", Area: "handbook/product/risks.md", Choice: project.GapKeep, Value: "docs/risks.md"},
+			{ID: "A6", Area: project.CharterPath, Choice: project.GapKeep, Value: "the charter lives in Notion"},
+		},
+		Handbook: project.HandbookApply{Steps: []project.HandbookStep{
+			{Doc: risks, Path: "docs/risks.md", Action: project.HandbookKeep},
+			{Doc: project.HandbookDoc{Path: project.CharterPath}, Path: project.CharterPath, Action: project.HandbookAdd},
+		}},
+		Superseded: []string{"B2"},
+	}
+	var out strings.Builder
+	printAdoptApplied(&out, "demo-app", a, true, true)
+	for _, want := range []string{
+		"note: A5 keeps docs/risks.md in place of handbook/product/risks.md; the handbook gets no duplicate of it\n",
+		"note: A6 names the charter lives in Notion in place of " + project.CharterPath + ", but that is no file of the repository, so the handbook keeps or adds " + project.CharterPath + "\n",
+		"backlog B2: would be superseded, as its gap is no longer decided so\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+}

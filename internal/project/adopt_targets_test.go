@@ -8,7 +8,8 @@ import (
 
 // targetGapsYAML holds a move, a keep the repository does not follow, a
 // move that is no process key, a file the repository keeps in place of a
-// layout file, and a review glob that matches nothing.
+// layout file, a review glob that matches nothing, and a file put off
+// for later, which no check asks for yet.
 const targetGapsYAML = `gaps:
   - {id: A1, area: branch.base, documented: nothing, actual: PRs target main, evidence: facts, options: [keep], recommended: keep, value: main}
   - {id: A2, area: hooks, documented: a commit-msg hook, actual: no hook, evidence: .husky missing, options: [move, skip], recommended: move, value: commit-msg checks the ticket key}
@@ -16,6 +17,7 @@ const targetGapsYAML = `gaps:
   - {id: A4, area: backup, documented: backup before deploy, actual: no backup, evidence: deploy.sh, options: [move, skip], recommended: move, value: back up the database before deploy}
   - {id: A5, area: handbook/product/risks.md, documented: risks, actual: kept in docs/risks.md, evidence: docs/risks.md, options: [keep], recommended: keep, value: docs/risks.md}
   - {id: A6, area: review.paths, documented: nothing, actual: income code, evidence: src, options: [keep], recommended: keep, value: "src/income/**, src/auth/**"}
+  - {id: A7, area: files.pr-template, documented: a template, actual: none, evidence: .github, options: [move, skip], recommended: move, value: .github/pull_request_template.md}
 `
 
 func TestApplyAdoptionRecordsTargetsAndTheirBacklog(t *testing.T) {
@@ -35,7 +37,7 @@ func TestApplyAdoptionRecordsTargetsAndTheirBacklog(t *testing.T) {
 	run(t, dir, "switch", "-q", "-c", "chore/adopt")
 
 	dry, err := applyAdoption(s, true)
-	if err != nil || len(dry.Backlog) != 3 || dry.Backlog[0].ID != "" {
+	if err != nil || len(dry.Backlog) != 4 || dry.Backlog[0].ID != "" {
 		t.Fatalf("dry run: %+v %v", dry.Backlog, err)
 	}
 	a, err := applyAdoption(s, false)
@@ -63,8 +65,9 @@ func TestApplyAdoptionRecordsTargetsAndTheirBacklog(t *testing.T) {
 		"B1 adoption gap A2 (hooks): commit-msg checks the ticket key; not in place yet",
 		"B2 adoption gap A3 (release.process): each deploy tags main; not in place yet",
 		"B3 adoption gap A4 (backup): back up the database before deploy; not in place yet",
+		"B4 adoption gap A7 (files.pr-template): .github/pull_request_template.md; not in place yet",
 	}
-	if strings.Join(texts, "\n") != strings.Join(want, "\n") || len(a.Backlog) != 3 {
+	if strings.Join(texts, "\n") != strings.Join(want, "\n") || len(a.Backlog) != 4 {
 		t.Errorf("backlog:\n%s", strings.Join(texts, "\n"))
 	}
 
@@ -82,8 +85,32 @@ func TestApplyAdoptionRecordsTargetsAndTheirBacklog(t *testing.T) {
 	}
 
 	// Running it again adds no backlog item twice.
-	if a, err := applyAdoption(s, false); err != nil || len(a.Backlog) != 0 || len(load(t, s).Backlog) != 3 {
+	if a, err := applyAdoption(s, false); err != nil || len(a.Backlog) != 0 || len(load(t, s).Backlog) != 4 {
 		t.Errorf("apply again: %+v %v", a.Backlog, err)
+	}
+
+	// A second audit numbers its gaps anew: the items of the first one's
+	// targets are superseded, and its own target gets an item.
+	second := "gaps:\n  - {id: A1, area: hooks, documented: a commit-msg hook, actual: no hook, evidence: .husky missing, options: [move, skip], recommended: move, value: commit-msg checks the ticket key}\n"
+	if _, err := ImportGaps(s, "demo-app", []byte(second), AuditSource{}, adoptedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decideGaps(s, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if dry, err := applyAdoption(s, true); err != nil || strings.Join(dry.Superseded, ",") != "B1,B2,B3,B4" || len(load(t, s).Backlog) != 4 {
+		t.Fatalf("dry run after a second audit: %+v %v", dry, err)
+	}
+	a, err = applyAdoption(s, false)
+	if err != nil || strings.Join(a.Superseded, ",") != "B1,B2,B3,B4" || len(a.Backlog) != 1 {
+		t.Fatalf("apply after a second audit: %+v %v", a, err)
+	}
+	texts = nil
+	for _, b := range load(t, s).Backlog {
+		texts = append(texts, b.ID+" "+b.Status)
+	}
+	if strings.Join(texts, ",") != "B1 superseded,B2 superseded,B3 superseded,B4 superseded,B5 open" {
+		t.Errorf("backlog after a second audit: %v", texts)
 	}
 }
 
@@ -188,7 +215,7 @@ func TestBracketPathsAreNames(t *testing.T) {
 	if lines := strings.Join(st.Lines(), "\n"); !strings.Contains(lines, "src/routes/[slug]/** changed in") || !strings.Contains(lines, "src/app/[locale]/page.tsx changed in") {
 		t.Errorf("lines: %s", lines)
 	}
-	wrong, err := PathMismatches(ctx, dir, map[string]string{"review.paths": "src/app/[locale]/**, src/routes/[slug]/+page.svelte"})
+	wrong, err := PathMismatches(ctx, dir, map[string]string{"review.paths": "src/app/[locale]/**, src/routes/[slug]/+page.svelte"}, Record{})
 	if err != nil || len(wrong) != 0 {
 		t.Errorf("review paths under route folders: %v %v", wrong, err)
 	}

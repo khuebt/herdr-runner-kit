@@ -251,8 +251,18 @@ func checksError(runs []CheckRun, base, ref string) error {
 // PathMismatches lists the paths and globs the process values give that
 // match no file at HEAD of root: each glob of review.paths, and the path
 // of each files.* key, so a mistyped or invented path is caught before it
-// steers a review or a runner. A target value is left out.
-func PathMismatches(ctx context.Context, root string, values map[string]string) ([]string, error) {
+// steers a review or a runner. A target value is left out, and so is the
+// key of a gap of rec decided move: the adoption put the file off, with a
+// backlog item, so it is not in place yet.
+func PathMismatches(ctx context.Context, root string, values map[string]string, rec Record) ([]string, error) {
+	later := map[string]bool{}
+	if rec.Adoption != nil {
+		for _, g := range rec.Adoption.Gaps {
+			if GapTarget(g) {
+				later[g.Area] = true
+			}
+		}
+	}
 	names, err := gitNames(ctx, root, []string{"ls-tree", "-r", "-z", "--name-only", "HEAD"})
 	if err != nil {
 		return nil, fmt.Errorf("list the files at HEAD: %w", err)
@@ -262,7 +272,7 @@ func PathMismatches(ctx context.Context, root string, values map[string]string) 
 		return slices.ContainsFunc(names, func(n string) bool { return matchGlob(glob, n) })
 	}
 	var out []string
-	if v := strings.TrimSpace(values["review.paths"]); v != "" && !hasTarget(v) {
+	if v := strings.TrimSpace(values["review.paths"]); v != "" && !hasTarget(v) && !later["review.paths"] {
 		for g := range strings.SplitSeq(v, ",") {
 			if g = strings.Trim(strings.TrimSpace(g), "/"); g != "" && !matches(g) {
 				out = append(out, fmt.Sprintf("review.paths glob %s matches no file at HEAD", g))
@@ -271,7 +281,7 @@ func PathMismatches(ctx context.Context, root string, values map[string]string) 
 	}
 	for _, it := range Checklist {
 		v := strings.TrimSpace(values[it.Key])
-		if it.Kind != KindFile || v == "" || hasTarget(v) {
+		if it.Kind != KindFile || v == "" || hasTarget(v) || later[it.Key] {
 			continue
 		}
 		if p, ok := evidencePath(v); ok && !held[p] {

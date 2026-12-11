@@ -591,10 +591,23 @@ func printAdoptApplied(out io.Writer, name string, a project.AdoptApplied, dryRu
 	if ok {
 		for _, g := range a.Other {
 			if project.IsLayoutDoc(g.Area) && g.Choice == project.GapKeep && g.Value != "" {
-				fmt.Fprintf(out, "note: %s keeps %s in place of %s; the handbook gets no duplicate of it\n", g.ID, g.Value, g.Area)
+				if slices.ContainsFunc(a.Handbook.Steps, func(st project.HandbookStep) bool {
+					return st.Doc.Path == g.Area && st.Action == project.HandbookKeep && st.Path != g.Area
+				}) {
+					fmt.Fprintf(out, "note: %s keeps %s in place of %s; the handbook gets no duplicate of it\n", g.ID, g.Value, g.Area)
+				} else {
+					fmt.Fprintf(out, "note: %s names %s in place of %s, but that is no file of the repository, so the handbook keeps or adds %s\n", g.ID, g.Value, g.Area, g.Area)
+				}
 				continue
 			}
 			fmt.Fprintf(out, "note: %s %s is not a process key; the baseline lists it\n", g.ID, g.Area)
+		}
+		for _, id := range a.Superseded {
+			state := "superseded"
+			if dryRun {
+				state = "would be superseded"
+			}
+			fmt.Fprintf(out, "backlog %s: %s, as its gap is no longer decided so\n", id, state)
 		}
 		for _, b := range a.Backlog {
 			if b.ID == "" {

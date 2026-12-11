@@ -563,7 +563,7 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	if err := builtOnError(ctx, p.Path, name, mergeBase, fresh.Ref); err != nil {
 		return AdoptFinished{}, err
 	}
-	if wrong, err := PathMismatches(ctx, p.Path, values); err != nil {
+	if wrong, err := PathMismatches(ctx, p.Path, values, rec); err != nil {
 		return AdoptFinished{}, err
 	} else if len(wrong) > 0 {
 		return AdoptFinished{}, fmt.Errorf("the process standard names paths HEAD does not hold: %s; correct them on this branch: hrk project process set --project %s <key>=<value>, then retry",

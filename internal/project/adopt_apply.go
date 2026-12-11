@@ -140,8 +140,19 @@ func recordedValue(g Gap) string {
 
 // targetBacklog lists the backlog entries the target gaps of rec still
 // need: one per gap decided move, or keep with a target, that no backlog
-// item names yet, so the work the adoption decided is not lost.
+// item holds yet, so the work the adoption decided is not lost.
 func targetBacklog(rec Record) []string {
+	var out []string
+	for _, text := range targetTexts(rec) {
+		if !slices.ContainsFunc(rec.Backlog, func(b BacklogItem) bool { return b.Text == text }) {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+// targetTexts are the backlog texts of rec's target gaps as decided now.
+func targetTexts(rec Record) []string {
 	if rec.Adoption == nil {
 		return nil
 	}
@@ -150,15 +161,29 @@ func targetBacklog(rec Record) []string {
 		if !GapTarget(g) {
 			continue
 		}
-		head := fmt.Sprintf("adoption gap %s (%s)", g.ID, g.Area)
-		if slices.ContainsFunc(rec.Backlog, func(b BacklogItem) bool { return strings.HasPrefix(b.Text, head) }) {
-			continue
-		}
 		v := targetText(g.Value)
 		if v == "" {
 			v = "move to the way the process standard sets"
 		}
-		out = append(out, clip(fmt.Sprintf("%s: %s%s", head, v, notInPlace), maxProcessValue))
+		out = append(out, clip(fmt.Sprintf("adoption gap %s (%s): %s%s", g.ID, g.Area, v, notInPlace), maxProcessValue))
+	}
+	return out
+}
+
+// BacklogSuperseded is the status of a backlog item an adoption added for
+// a gap that a later audit or decision replaced.
+const BacklogSuperseded = "superseded"
+
+// supersededTargets are the open backlog items of rec that an adoption
+// added for a target gap no longer decided so, such as after a second
+// audit numbered its gaps anew.
+func supersededTargets(rec Record) []string {
+	want := targetTexts(rec)
+	var out []string
+	for _, b := range rec.Backlog {
+		if b.Status == BacklogOpen && strings.HasPrefix(b.Text, "adoption gap ") && strings.HasSuffix(b.Text, notInPlace) && !slices.Contains(want, b.Text) {
+			out = append(out, b.ID)
+		}
 	}
 	return out
 }
@@ -190,6 +215,9 @@ type AdoptApplied struct {
 	// Backlog are the backlog entries added for the gaps whose decided
 	// value is not in place yet, without an id on a dry run.
 	Backlog []BacklogItem
+	// Superseded are the open backlog items of an earlier decision of a
+	// target gap that apply marks superseded.
+	Superseded []string
 	// Mismatches are the paths and globs of the process values that
 	// match no file at HEAD, as PathMismatches finds them.
 	Mismatches []string
@@ -258,11 +286,12 @@ func ApplyAdoption(ctx context.Context, s *state.Store, name string, dryRun, all
 		for _, text := range targetBacklog(rec) {
 			a.Backlog = append(a.Backlog, BacklogItem{Text: text, Status: BacklogOpen})
 		}
+		a.Superseded = supersededTargets(rec)
 		a.Handbook = HandbookApply{Project: name, Adopt: rec.Handbook < HandbookVersion}
 		if a.Handbook.Steps, err = PlanHandbook(ctx, p.Path, rec, merged); err != nil {
 			return a, err
 		}
-		a.Mismatches, err = PathMismatches(ctx, p.Path, merged)
+		a.Mismatches, err = PathMismatches(ctx, p.Path, merged, rec)
 		return a, err
 	}
 	// Refuse before the first commit, so a refusal leaves nothing half
@@ -295,9 +324,14 @@ func ApplyAdoption(ctx context.Context, s *state.Store, name string, dryRun, all
 	}); err != nil {
 		return a, err
 	}
-	if texts := targetBacklog(rec); len(texts) > 0 {
+	if len(targetBacklog(rec)) > 0 || len(supersededTargets(rec)) > 0 {
 		if _, err := Update(s, name, func(r *Record) error {
-			a.Backlog = nil
+			a.Backlog, a.Superseded = nil, supersededTargets(*r)
+			for i, b := range r.Backlog {
+				if slices.Contains(a.Superseded, b.ID) {
+					r.Backlog[i].Status = BacklogSuperseded
+				}
+			}
 			for _, text := range targetBacklog(*r) {
 				ids := make([]string, 0, len(r.Backlog))
 				for _, b := range r.Backlog {
@@ -318,7 +352,7 @@ func ApplyAdoption(ctx context.Context, s *state.Store, name string, dryRun, all
 			err, shortSHA(a.ProcessCommit), name)
 	}
 	if err == nil {
-		a.Mismatches, err = PathMismatches(ctx, p.Path, merged)
+		a.Mismatches, err = PathMismatches(ctx, p.Path, merged, rec)
 	}
 	return a, err
 }
