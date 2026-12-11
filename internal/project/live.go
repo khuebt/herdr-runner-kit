@@ -129,10 +129,12 @@ func BaseWarning(ctx context.Context, root string, rec Record) string {
 }
 
 // AdoptionUnmerged says, as the step to take, that the base branch of
-// live project rec in root lacks the adoption baseline, so the adoption's
-// branch is not merged yet and every request, cut from the base, would
-// miss the process standard and the handbook; "" when the base holds it,
-// the project is not live or the base is unknown.
+// live project rec in root lacks the adoption baseline while HEAD or a
+// local branch holds it, so the adoption's branch is not merged yet and
+// every request, cut from the base, would miss the process standard and
+// the handbook; "" when the base holds it, no local ref does (a project
+// live since before the baseline existed), the project is not live or the
+// base is unknown.
 func AdoptionUnmerged(ctx context.Context, root string, rec Record) string {
 	if !rec.Live() {
 		return ""
@@ -141,9 +143,24 @@ func AdoptionUnmerged(ctx context.Context, root string, rec Record) string {
 	if err != nil || refHolding(ctx, root, AdoptionPath, base, "origin/"+base) != "" {
 		return ""
 	}
-	from := "the branch adopt finish committed on"
-	if b := HeadBranch(ctx, root); b != "" && b != base && refHolding(ctx, root, AdoptionPath, "HEAD") != "" {
-		from = b
+	from := ""
+	if refHolding(ctx, root, AdoptionPath, "HEAD") != "" {
+		from = "the branch adopt finish committed on"
+		if b := HeadBranch(ctx, root); b != "" && b != base {
+			from = b
+		}
+	}
+	if from == "" {
+		branches, _ := git(ctx, root, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+		for _, b := range strings.Fields(branches) {
+			if b != base && refHolding(ctx, root, AdoptionPath, b) != "" {
+				from = b
+				break
+			}
+		}
+	}
+	if from == "" {
+		return ""
 	}
 	return fmt.Sprintf("merge %s into %s through its pull request: %s lacks %s, and every request's branch is cut from %s", from, base, base, AdoptionPath, base)
 }

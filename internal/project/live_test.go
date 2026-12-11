@@ -584,8 +584,41 @@ func TestAdoptionUnmergedAsksForTheMerge(t *testing.T) {
 		t.Errorf("next = %q", next)
 	}
 	run(t, dir, "switch", "-q", "main")
+	if got := AdoptionUnmerged(ctx, dir, rec); !strings.HasPrefix(got, "merge chore/adopt into main") {
+		t.Errorf("on main with chore/adopt unmerged = %q", got)
+	}
 	run(t, dir, "merge", "-q", "--ff-only", "chore/adopt")
 	if got := AdoptionUnmerged(ctx, dir, rec); got != "" {
 		t.Errorf("after the merge = %q", got)
+	}
+}
+
+// A project live since before adopt finish wrote the baseline has no
+// adoption.md on any ref: status gives its normal next steps, not a merge
+// of a branch that does not exist.
+func TestAdoptionUnmergedIgnoresAProjectLiveWithoutBaseline(t *testing.T) {
+	s, dir := adoptRepo(t)
+	commitChecklistFiles(t, dir, TeamSolo)
+	run(t, dir, "rm", "-q", AdoptionPath)
+	run(t, dir, "commit", "-q", "-m", "no baseline on main")
+	run(t, dir, "switch", "-q", "-c", "chore/adopt")
+	run(t, dir, "revert", "--no-edit", "HEAD")
+	if _, err := adoptFinish(s); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "switch", "-q", "main")
+	run(t, dir, "branch", "-q", "-D", "chore/adopt")
+	rec := load(t, s)
+	ctx := context.Background()
+	if got := AdoptionUnmerged(ctx, dir, rec); got != "" {
+		t.Errorf("on main = %q", got)
+	}
+	run(t, dir, "switch", "-q", "-c", "feature/x")
+	if got := AdoptionUnmerged(ctx, dir, rec); got != "" {
+		t.Errorf("on a side branch = %q", got)
+	}
+	r := Report{Name: "demo-app", Record: &rec}
+	if next := r.liveNext(); strings.HasPrefix(next, "merge ") {
+		t.Errorf("next = %q", next)
 	}
 }
