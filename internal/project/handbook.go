@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -474,10 +475,16 @@ func applyHandbook(ctx context.Context, s *state.Store, name string, dryRun, goi
 		}
 		paths = append(paths, st.Path)
 	}
-	if linked, err := linkIndex(p.Path, added); err != nil {
-		return a, errors.Join(err, partial(paths))
-	} else if linked && !slices.Contains(paths, HandbookIndex) {
-		paths = append(paths, HandbookIndex)
+	// Only an adoption links them: its repository's index is its own, while
+	// the layout's index template names its folders already.
+	if (goingLive || rec.Adoption != nil) && !slices.Contains(added, HandbookIndex) {
+		linked, err := linkIndex(p.Path, added)
+		if err != nil {
+			return a, errors.Join(err, partial(paths))
+		}
+		if linked && !slices.Contains(paths, HandbookIndex) {
+			paths = append(paths, HandbookIndex)
+		}
 	}
 	if len(paths) > 0 {
 		if out, err := gitLocked(ctx, p.Path, append([]string{"add", "--"}, paths...)...); err != nil {
@@ -585,10 +592,14 @@ func appendSections(root string, st HandbookStep) error {
 // HandbookIndex is the handbook's index, which links its files.
 const HandbookIndex = "handbook/README.md"
 
+// indexSection is the section of the handbook index linkIndex keeps.
+const indexSection = "## Standard layout files"
+
 // linkIndex links each file of added the handbook index of root does not
-// name yet, in a section appended to it, so that a repository whose layout
-// check wants every handbook file linked from the index keeps passing. It
-// reports whether it changed the index; an index root lacks is left out.
+// link yet, in a section of its own, so that a repository whose layout
+// check wants every handbook file linked from the index keeps passing. A
+// later run adds to that section. It reports whether it changed the
+// index; an index root lacks is left out.
 func linkIndex(root string, added []string) (bool, error) {
 	full := filepath.Join(root, filepath.FromSlash(HandbookIndex))
 	data, err := os.ReadFile(full)
@@ -606,17 +617,27 @@ func linkIndex(root string, added []string) (bool, error) {
 		if !ok {
 			rel = "../" + p
 		}
-		if !bytes.Contains(data, []byte(rel)) {
+		linked := regexp.MustCompile(`\]\((?:\./)?` + regexp.QuoteMeta(rel) + `(?:#[^)]*)?\)`)
+		if !linked.Match(data) {
 			links = append(links, fmt.Sprintf("- [%s](%s)", path.Base(p), rel))
 		}
 	}
 	if len(links) == 0 {
 		return false, nil
 	}
-	var b bytes.Buffer
-	b.Write(bytes.TrimRight(data, "\n"))
-	b.WriteString("\n\n## Standard layout files\n\n" + strings.Join(links, "\n") + "\n")
-	return true, os.WriteFile(full, b.Bytes(), 0o644)
+	text := strings.TrimRight(string(data), "\n")
+	list := strings.Join(links, "\n")
+	if i := strings.Index(text, "\n"+indexSection+"\n"); i >= 0 {
+		// Add to the end of the section, before the next one.
+		end := len(text)
+		if j := strings.Index(text[i+1:], "\n## "); j >= 0 {
+			end = i + 1 + j
+		}
+		text = strings.TrimRight(text[:end], "\n") + "\n" + list + "\n" + text[end:]
+	} else {
+		text += "\n\n" + indexSection + "\n\n" + list
+	}
+	return true, os.WriteFile(full, []byte(strings.TrimRight(text, "\n")+"\n"), 0o644)
 }
 
 // HandbookEquivalents maps a file of the standard handbook layout to the
