@@ -95,13 +95,14 @@ func RecentBranches(ctx context.Context, root, prefix, skip string, n int) []str
 	return names
 }
 
-// Slug turns text into a short lowercase branch-safe word list. Accents are
+// Slug turns text into a short lowercase branch-safe word list of at most
+// maxLen characters, cut after a whole word when one fits. Accents are
 // dropped first, so "Sửa lỗi đăng nhập" becomes "sua-loi-dang-nhap".
 func Slug(text string, maxLen int) string {
 	var b strings.Builder
 	dash := false
 	for _, r := range foldAccents(strings.ToLower(text)) {
-		if b.Len() >= maxLen {
+		if b.Len() > maxLen {
 			break
 		}
 		if r >= unicode.MaxASCII || (!unicode.IsLetter(r) && !unicode.IsDigit(r)) {
@@ -114,7 +115,17 @@ func Slug(text string, maxLen int) string {
 		b.WriteRune(r)
 		dash = false
 	}
-	return strings.Trim(b.String()[:min(b.Len(), maxLen)], "-")
+	s := b.String()
+	if len(s) <= maxLen {
+		return s
+	}
+	cut := s[:maxLen]
+	if s[maxLen] != '-' {
+		if i := strings.LastIndexByte(cut, '-'); i > 0 {
+			cut = cut[:i]
+		}
+	}
+	return strings.Trim(cut, "-")
 }
 
 // BranchName returns prefix + "<id>-<slug>", such as "hrk/t3-fix-login".
