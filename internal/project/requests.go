@@ -24,9 +24,10 @@ import (
 // a live project. Only project request starts it.
 const RequestStage = "request"
 
-// Request statuses. The kit moves a request to in-progress, in-review,
-// merged and released as its work goes; the user moves it to ready,
-// backlog or rejected with project request set.
+// Request statuses. project request start moves a request to in-progress,
+// its runner's done report to in-review and cleanup, once it finds the
+// branch merged, to merged; the user moves it to ready, backlog, rejected,
+// merged or released with project request set.
 const (
 	RequestIntake     = "intake"
 	RequestReady      = "ready"
@@ -46,7 +47,23 @@ var RequestStatuses = []string{
 }
 
 // RequestMoves are the statuses project request set moves a request to.
-var RequestMoves = []string{RequestReady, RequestBacklog, RequestRejected}
+var RequestMoves = []string{RequestReady, RequestBacklog, RequestRejected, RequestMerged, RequestReleased}
+
+// requestMovesFrom maps each status project request set moves a request
+// to onto the statuses it moves it from. Until its work is merged the user
+// decides freely, a rejection included: an in-progress request whose
+// runner failed, or an in-review one whose pull request was closed or
+// whose review rejected the work, goes back to ready, to start again on a
+// new branch, or to backlog or rejected, once no runner of its work is at
+// work (see checkMove). merged records work merged out of the kit's
+// sight, and released follows merged.
+var requestMovesFrom = map[string][]string{
+	RequestReady:    {RequestIntake, RequestBacklog, RequestRejected, RequestInProgress, RequestInReview},
+	RequestBacklog:  {RequestIntake, RequestReady, RequestRejected, RequestInProgress, RequestInReview},
+	RequestRejected: {RequestIntake, RequestReady, RequestBacklog, RequestInProgress, RequestInReview},
+	RequestMerged:   {RequestReady, RequestInProgress, RequestInReview},
+	RequestReleased: {RequestMerged},
+}
 
 // RequestClasses are the sizes of a request, then ClassScope, a change to
 // the approved scope of an initiative.
@@ -118,6 +135,12 @@ type Request struct {
 	CheckoutHead    string `json:"checkoutHead,omitempty" yaml:"-"`
 	CheckoutState   string `json:"checkoutState,omitempty" yaml:"-"`
 	CheckoutWarning string `json:"checkoutWarning,omitempty" yaml:"-"`
+	// Starting is the claim of the project request start that is spawning
+	// the request's work runner: set under the record's lock when it claims
+	// the request, and cleared when it records the runner or takes the
+	// claim back, or when the user moves the request. Another start is
+	// refused while it is held. It lives only in kit state.
+	Starting string `json:"starting,omitempty" yaml:"-"`
 }
 
 // LastTask is the latest runner started for the request, or "".
@@ -725,17 +748,15 @@ type RequestSet struct {
 	Notes   []string
 }
 
-// settable are the statuses a request leaves through project request set:
-// any status before its work starts.
-var settable = []string{RequestIntake, RequestReady, RequestBacklog, RequestRejected}
-
-// SetRequest moves request o.Key to ready, backlog or rejected, as the
-// user decided; a rejected request may come back. Ready needs a class and
-// a route: given, else the ones the request runner reported, else the
-// ones recorded; a large request takes the initiative route; and the
-// request runner must have finished. Rejected needs a note. A request
-// whose work started stays with the kit. Nothing is committed: the record
-// reaches the repository at the next commit point.
+// SetRequest moves request o.Key as the user decided, along
+// requestMovesFrom: to ready, backlog or rejected before its work starts
+// or after its work runner ended without done, so a rejected request may
+// come back; to merged once it is ready or its work started and no runner
+// of its work is at work; to released once it is merged. Ready needs a class and a route: given, else the ones the
+// request runner reported, else the ones recorded; a large request takes
+// the initiative route; and the request runner must have finished.
+// Rejected needs a note. Nothing is committed: the record reaches the
+// repository at the next commit point.
 func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) {
 	if !slices.Contains(RequestMoves, o.Status) {
 		return RequestSet{}, fmt.Errorf("unknown status %q: project request set moves a request to %s", o.Status, strings.Join(RequestMoves, ", "))
@@ -781,14 +802,16 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 	if err != nil {
 		return RequestSet{}, err
 	}
-	report := RequestReport{}
+	report, active := RequestReport{}, ""
 	if id := q.LastTask(); id != "" {
 		tk, err := s.Get(id)
 		switch {
 		case err != nil:
+		case !tk.Status.Terminal() && tk.Stage != RequestStage:
+			active = id
 		case !tk.Status.Terminal() && o.Status == RequestReady:
 			return RequestSet{}, fmt.Errorf("the request runner %s of %s is %s and has not drafted the card yet; wait for its report (hrk wait), then set it ready", id, q.Key, tk.Status)
-		default:
+		case tk.Stage == RequestStage:
 			report = ReadRequestReport(tk.Decisions)
 		}
 	}
@@ -798,11 +821,11 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 		if err != nil {
 			return err
 		}
-		if !slices.Contains(settable, q.Status) {
-			return fmt.Errorf("%s is %s: its work has started, so the kit moves it from here on", q.Key, q.Status)
-		}
 		if q.Status == o.Status {
 			return fmt.Errorf("%s is already %s", q.Key, q.Status)
+		}
+		if err := checkMove(*q, o.Status, active); err != nil {
+			return err
 		}
 		wasScope := q.Class == ClassScope
 		if o.Status == RequestReady {
@@ -831,7 +854,7 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 			}
 		}
 		from := q.Status
-		q.Status = o.Status
+		q.Status, q.Starting = o.Status, ""
 		text := fmt.Sprintf("request %s set %s", q.Key, q.Status)
 		if o.Status == RequestReady {
 			text += fmt.Sprintf(" (%s, %s)", q.Class, q.Route)
@@ -851,6 +874,23 @@ func SetRequest(s *state.Store, name string, o RequestMove) (RequestSet, error) 
 		return nil
 	})
 	return out, err
+}
+
+// checkMove refuses to move request q to status when set does not move it
+// there from its status, and while active, the runner of its work, is
+// still at work.
+func checkMove(q Request, status, active string) error {
+	switch {
+	case active != "":
+		return fmt.Errorf("%s is %s and its runner %s is still at work; wait for its report (hrk wait) before you record it %s", q.Key, q.Status, active, status)
+	case slices.Contains(requestMovesFrom[status], q.Status):
+		return nil
+	case status == RequestReleased:
+		return fmt.Errorf("%s is %s: only a merged request is released", q.Key, q.Status)
+	case status == RequestMerged:
+		return fmt.Errorf("%s is %s: only a request that is ready, in-progress or in-review is merged; make it ready first", q.Key, q.Status)
+	}
+	return fmt.Errorf("%s is %s: its work was merged, so it moves on to released only", q.Key, q.Status)
 }
 
 // checkReady refuses to make q ready without a class and a route, or with

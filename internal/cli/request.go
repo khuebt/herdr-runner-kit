@@ -38,7 +38,7 @@ func newProjectRequestCommand() *cobra.Command {
 		Example: `  hrk project request GCD-25 --brief ~/Downloads/gcd-25.md --source "Jira GCD-25"
   pbpaste | hrk project request GCD-26 --stdin --title "Filter chats by agent" --class small
   hrk project request GCD-30 --stdin --from B3 < idea.md
-  hrk project request set GCD-25 ready
+  hrk project request start GCD-25
   hrk project request list`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -89,7 +89,7 @@ func newProjectRequestCommand() *cobra.Command {
 	f.StringVar(&run.Agent, "agent", "", "agent spec harness[:model[:effort]], overriding the report kind's default")
 	f.StringVar(&run.ClaudeConfig, "claude-config", "", "Claude config folder of a Claude runner, as a path or a name such as claude2")
 	f.StringVar(&run.Language, "language", "", "language of the runner's report summaries and questions")
-	cmd.AddCommand(newProjectRequestSetCommand(), newProjectRequestListCommand())
+	cmd.AddCommand(newProjectRequestStartCommand(), newProjectRequestSetCommand(), newProjectRequestListCommand())
 	return cmd
 }
 
@@ -168,21 +168,180 @@ func spawnRequest(ctx context.Context, r *runner.Runner, o stageRun, p state.Pro
 	return spawnStage(ctx, r, o, p, stage, h, data, p.Name+" "+q.Key+": "+title)
 }
 
+func newProjectRequestStartCommand() *cobra.Command {
+	var o project.RequestStartOptions
+	var run stageRun
+	var stdin, review bool
+	cmd := &cobra.Command{
+		Use:   "start <KEY> [--kind fix|code] [--review]",
+		Short: "Start the work of a request on its own branch",
+		Long: "start spawns the runner of a small or medium request's work, once its request runner " +
+			"drafted the card: a fix or code runner carrying the ticket, in a worktree on a branch named " +
+			"from branch.pattern, cut from the base branch (branch.base, else origin's HEAD). Its first " +
+			"step copies the draft card to " + project.RequestsDir + "/<KEY>.md and commits it. The class " +
+			"and route come from the request runner's decisions, or from request set ready. The kind is " +
+			"the route's (fix, or code for code+review); an independent review runner follows when the " +
+			"request is medium, its route is code+review or its card names a path that matches " +
+			"review.paths, and --review turns it on or off. The request moves to in-progress, to in-review " +
+			"when the runner reports done, and to merged when cleanup finds its branch merged. A large " +
+			"request is refused: its work goes to an initiative. A request whose work runner ended, " +
+			"in-progress or in-review, as after a failed runner or a closed pull request, starts again on " +
+			"a new branch.",
+		Example: `  hrk project request start GCD-25
+  hrk project request start GCD-26 --kind code --review
+  echo "Q1: keep the old filter as the default" | hrk project request start GCD-27 --stdin`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+				return err
+			}
+			var notes string
+			if stdin {
+				var err error
+				if notes, err = promptText(cmd, nil, true); err != nil {
+					return err
+				}
+			}
+			if cmd.Flags().Changed("review") {
+				o.Review = &review
+			}
+			o.Key = args[0]
+			var err error
+			if run.Cwd, err = os.Getwd(); err != nil {
+				return fmt.Errorf("find the current folder: %w", err)
+			}
+			r, err := openRunner()
+			if err != nil {
+				return err
+			}
+			run.Warn = func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), line) }
+			return startRequestWork(cmd.Context(), cmd.OutOrStdout(), r, run, o, notes)
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&run.Project, "project", "", "project of the request (default: the project holding the current folder, else the only one)")
+	f.StringVar(&o.Kind, "kind", "", "runner kind: fix or code (default: the route's, code when reviewed)")
+	f.BoolVar(&review, "review", false, "chain an independent review runner after the work, or --review=false to skip it (default: on for a medium request, a code+review route or a card naming a path in review.paths)")
+	f.StringVar(&o.Branch, "branch", "", "name of the work's branch (default: branch.pattern filled with the key and the title)")
+	f.StringVar(&o.By, "by", "", "who started it, kept with the decision (default: git's author name in the project)")
+	f.BoolVar(&stdin, "stdin", false, "read notes for the runner from stdin, such as the answers to the card's open questions; they reach it as untrusted data")
+	f.StringSliceVar(&run.After, "after", nil, "start only when these tasks are done")
+	f.StringVar(&run.Agent, "agent", "", "agent spec harness[:model[:effort]], overriding the kind's default")
+	f.StringVar(&run.ClaudeConfig, "claude-config", "", "Claude config folder of a Claude runner, as a path or a name such as claude2")
+	f.StringVar(&run.Language, "language", "", "language of the runner's report summaries and questions")
+	return cmd
+}
+
+// startRequestWork claims a request for its work, spawns the runner of the
+// work and, when the review is on, the review runner after it, and records
+// them. A runner that fails to start takes the claim back.
+func startRequestWork(ctx context.Context, out io.Writer, r *runner.Runner, o stageRun, so project.RequestStartOptions, notes string) error {
+	p, err := resolveProject(r.Store, o.Project, o.Cwd)
+	if err != nil {
+		return err
+	}
+	if p.Reserved {
+		return fmt.Errorf("project %s is still being set up", p.Name)
+	}
+	if so.By == "" {
+		so.By = project.Approver(ctx, p.Path)
+	}
+	so.Slug = func(title string) string { return runner.Slug(title, 32) }
+	st, err := project.StartRequest(ctx, r.Store, p, so)
+	if err != nil {
+		return err
+	}
+	t, err := spawnRequestWork(ctx, r, o, p, st, notes)
+	if err != nil {
+		if uerr := project.UndoRequestStart(r.Store, p.Name, st); uerr != nil {
+			return fmt.Errorf("%w; request %s stays in-progress without a runner: %v", err, st.Request.Key, uerr)
+		}
+		return err
+	}
+	fmt.Fprintln(out, spawnLine(t))
+	reviewID := ""
+	if st.Review {
+		rt, rerr := r.SpawnReview(ctx, runner.ReviewSpawn{Writer: t, Warn: o.Warn})
+		if rerr != nil {
+			o.Warn(fmt.Sprintf("warning: %s started, but its review could not be queued: %v; queue one with hrk spawn --kind code --review after it", t.ID, rerr))
+		} else {
+			reviewID = rt.ID
+			fmt.Fprintln(out, spawnLine(rt))
+		}
+	}
+	if err := project.SetRequestWork(r.Store, p.Name, st, t.ID, reviewID); err != nil {
+		return fmt.Errorf("%s started for %s, but the record does not name it: %w", t.ID, st.Request.Key, err)
+	}
+	q := st.Request
+	review := "no review"
+	if st.Review {
+		review = "reviewed"
+	}
+	if st.ReviewWhy != "" {
+		review += " (" + st.ReviewWhy + ")"
+	}
+	fmt.Fprintf(out, "request %s of %s is in-progress (%s, %s): %s runner %s on branch %s from %s, %s; it commits the card as %s first\n",
+		q.Key, p.Name, q.Class, q.Route, st.Kind, t.ID, st.Branch, st.Base, review, project.RequestCardPath(q.Key))
+	for _, note := range st.Notes {
+		fmt.Fprintln(out, note)
+	}
+	parallelNote(r.Store, p.Name, o.Warn)
+	return nil
+}
+
+// spawnRequestWork spawns the runner of the work st started, in a
+// worktree on st's branch from its base, carrying the request's ticket.
+func spawnRequestWork(ctx context.Context, r *runner.Runner, o stageRun, p state.Project, st project.RequestStart, notes string) (*task.Task, error) {
+	agent := o.Agent
+	if agent == "" {
+		kind, found := r.Config.Kinds[st.Kind]
+		if !found {
+			return nil, fmt.Errorf("the config defines no kind %q for the work of %s", st.Kind, st.Request.Key)
+		}
+		agent = kind.Agent
+	}
+	spec, err := task.ParseAgentSpec(agent)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := r.WantsReview(st.Kind, &st.Review); err != nil {
+		return nil, err
+	}
+	prompt, err := project.RequestWorkPrompt(spec.Harness, p.Name, st, notes)
+	if err != nil {
+		return nil, err
+	}
+	title := st.Request.Title
+	if title == "" {
+		title = "work of the request"
+	}
+	return r.Spawn(ctx, runner.SpawnOptions{
+		Kind: st.Kind, Agent: o.Agent, Worktree: new(true), Branch: st.Branch, Base: st.Base,
+		After: o.After, Title: p.Name + " " + st.Request.Key + ": " + title, Prompt: prompt,
+		ClaudeConfig: o.ClaudeConfig, Language: o.Language, Project: p.Name, Ticket: st.Request.Key, Warn: o.Warn,
+	})
+}
+
 func newProjectRequestSetCommand() *cobra.Command {
 	var o project.RequestMove
 	var name string
 	cmd := &cobra.Command{
-		Use:   "set <KEY> <ready|backlog|rejected>",
-		Short: "Record your decision on a request: ready, backlog or rejected",
-		Long: "set moves a request in intake, ready, backlog or rejected as you decided, so a rejected " +
-			"request can come back. ready needs a class and a route: given with --class and --route, else " +
-			"the ones its request runner reported (--decision \"class -> ...\" and \"route -> ...\"); a " +
-			"large request takes an initiative route, and the request runner must have reported. " +
-			"rejected needs --note. A request whose work started is moved by the kit. Nothing is " +
+		Use:   "set <KEY> <ready|backlog|rejected|merged|released>",
+		Short: "Record your decision on a request: ready, backlog, rejected, merged or released",
+		Long: "set moves a request as you decided. Before its work starts, a request in intake, ready, " +
+			"backlog or rejected moves to ready, backlog or rejected, so a rejected request can come back; " +
+			"an in-progress or in-review request goes back too once no runner of its work is at work, " +
+			"as after a failed runner or a closed pull request. " +
+			"ready needs a class and a route: given with --class and --route, else the ones its request " +
+			"runner reported (--decision \"class -> ...\" and \"route -> ...\"); a large request takes an " +
+			"initiative route, and the request runner must have reported. rejected needs --note. merged " +
+			"records a ready, in-progress or in-review request whose branch was merged where cleanup did " +
+			"not see it, once no runner of its work is at work; released follows merged. Nothing is " +
 			"committed: the record reaches the repository when hrk project adopt finish runs again.",
 		Example: `  hrk project request set GCD-25 ready
   hrk project request set GCD-26 ready --class medium --route code+review
-  hrk project request set GCD-27 rejected --note "duplicate of GCD-25"`,
+  hrk project request set GCD-27 rejected --note "duplicate of GCD-25"
+  hrk project request set GCD-25 merged`,
 		Args:      cobra.ExactArgs(2),
 		ValidArgs: project.RequestMoves,
 		RunE: func(cmd *cobra.Command, args []string) error {
