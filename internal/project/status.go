@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,7 +75,15 @@ type Report struct {
 	// Audit is the project's latest adoption audit when it is done and its
 	// gaps were not imported since, as PendingAudit finds it.
 	Audit *task.Task
-	Now   time.Time
+	// Drafted is the first request of a live project whose request runner
+	// DraftTask is done, so its card waits for the user; Ready is the first
+	// request the user made ready that no task carrying its ticket works
+	// on yet; Started maps a request key to the latest such task.
+	Drafted   *Request
+	DraftTask string
+	Ready     *Request
+	Started   map[string]string
+	Now       time.Time
 }
 
 // Status builds the report of a registered project from its record (nil
@@ -104,6 +113,11 @@ func Status(rec *Record, reg state.Project, tasks []*task.Task, now time.Time) R
 	}
 	if rec != nil && rec.Live() {
 		r.Stage = ModeLive // a live project runs no discovery stage
+		r.Drafted, r.DraftTask = draftedRequest(*rec, tasks)
+		r.Started = startedRequests(reg.Name, tasks)
+		if i := slices.IndexFunc(rec.Requests, func(q Request) bool { return q.Status == RequestReady && r.Started[q.Key] == "" }); i >= 0 {
+			r.Ready = &rec.Requests[i]
+		}
 	}
 	if rec != nil {
 		done := map[string]bool{}
@@ -188,6 +202,12 @@ func (r Report) Text() string {
 		fmt.Fprintf(&b, "mode: live, adopted at %s on %s\n", shortSHA(rec.Adoption.Commit), day(rec.Adoption.At))
 		if r.BaseWarning != "" {
 			b.WriteString("warning: " + r.BaseWarning + "\n")
+		}
+		b.WriteString("requests: " + requestsLine(rec.Requests, r.Started) + "\n")
+		for _, q := range rec.Requests {
+			if requestOpen(q.Status) && q.CheckoutWarning != "" {
+				b.WriteString(oneLine(q.CheckoutWarning) + "\n")
+			}
 		}
 	} else {
 		r.writeLifecycle(&b)
@@ -481,7 +501,15 @@ func (r Report) liveNext() string {
 	if next := r.processNext(); next != "" {
 		return next
 	}
-	return fmt.Sprintf("no request is open; take the next one as its own runner, naming its ticket and branch: hrk spawn --project %s --stdin (hrk project request arrives in a later release)", r.Name)
+	switch q := r.Drafted; {
+	case q != nil:
+		return fmt.Sprintf("the draft card of request %s is in the out folder of %s (hrk show %s): ask the user its open questions in one round, then record the decision: hrk project request set %s ready|backlog|rejected --project %s",
+			q.Key, r.DraftTask, r.DraftTask, q.Key, r.Name)
+	case r.Ready != nil:
+		return fmt.Sprintf("request %s is ready (%s, %s): spawn its work on its own branch, naming its ticket: hrk spawn --project %s --ticket %s --stdin (hrk project request start arrives in a later release)",
+			r.Ready.Key, orDash(r.Ready.Class), orDash(r.Ready.Route), r.Name, r.Ready.Key)
+	}
+	return fmt.Sprintf("no request waits; take the next one by its ticket key: %s", requestHint(r.Name))
 }
 
 // milestoneNext is the next step once the pack is approved or waived, or

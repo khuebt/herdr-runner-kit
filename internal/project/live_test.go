@@ -471,8 +471,8 @@ func TestLiveProjectRefusesProjectRunStages(t *testing.T) {
 	ctx := context.Background()
 	for _, name := range StageNames() {
 		err := CheckRequires(ctx, t.TempDir(), rec, mustStage(t, name))
-		if err == nil || !strings.Contains(err.Error(), "demo-app is a live project") || !strings.Contains(err.Error(), "later release") ||
-			!strings.Contains(err.Error(), "hrk spawn --project demo-app --stdin") {
+		if err == nil || !strings.Contains(err.Error(), "demo-app is a live project") ||
+			!strings.Contains(err.Error(), "hrk project request <KEY> --project demo-app --stdin") {
 			t.Errorf("stage %s on a live project: %v", name, err)
 		}
 		if !LiveRefusedStage(name) {
@@ -504,7 +504,7 @@ func TestLiveProjectRefusesGatesMilestonesAndGraduation(t *testing.T) {
 	refused := func(what string, err error) {
 		t.Helper()
 		if err == nil || !strings.Contains(err.Error(), "demo-app is a live project: "+what+" does not apply to it") ||
-			!strings.Contains(err.Error(), "hrk spawn --project demo-app --stdin") {
+			!strings.Contains(err.Error(), "hrk project request <KEY> --project demo-app --stdin") {
 			t.Errorf("%s on a live project: %v", what, err)
 		}
 	}

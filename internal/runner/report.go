@@ -174,6 +174,15 @@ func (r *Runner) report(id string, o ReportOptions, finish int, judged *task.Pen
 	if o.Manual {
 		summary = "[manual] " + summary
 	}
+	if o.Status == task.Done {
+		// A request runner commits nothing: a checkout that changed while
+		// it worked is news for the main session.
+		ctx, cancel := context.WithTimeout(context.Background(), gitStateTimeout)
+		if w := project.RequestCheckoutWarning(ctx, r.Store, t); w != "" {
+			summary = w + ". " + summary
+		}
+		cancel()
+	}
 	ev := state.Event{
 		Task: t.ID, Owner: t.Owner, Type: string(o.Status), Status: t.Status,
 		Summary: summary, Question: question, Outputs: o.Outputs, Decisions: o.Decisions,

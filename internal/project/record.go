@@ -26,8 +26,9 @@ import (
 // that reader is told to upgrade instead. Version 3 added the team size,
 // version 4 the handbook layout the project adopted, version 5 the live
 // mode and the adoption of an already-live repository, version 6 the gaps
-// the adoption audit found and the user's decision on each.
-const ManifestVersion = 6
+// the adoption audit found and the user's decision on each, version 7 the
+// requests of a live project.
+const ManifestVersion = 7
 
 // Record defaults.
 const (
@@ -79,6 +80,8 @@ type Record struct {
 	Dependencies    []Dependency  `json:"dependencies,omitempty" yaml:"dependencies,omitempty"`
 	Decisions       []Decision    `json:"decisions,omitempty" yaml:"decisions,omitempty"`
 	Graduated       *Graduated    `json:"graduated,omitempty" yaml:"graduated,omitempty"`
+	// Requests is the request ledger of a live project, by ticket key.
+	Requests []Request `json:"requests,omitempty" yaml:"requests,omitempty"`
 	// Pending counts the changes made since the snapshot was last
 	// committed. It lives only in kit state.
 	Pending int `json:"pending,omitempty" yaml:"-"`
@@ -281,6 +284,9 @@ func (r *Record) Validate() error {
 		return fmt.Errorf("parallelWarning %d is negative", r.ParallelWarning)
 	}
 	if err := r.checkAdoption(); err != nil {
+		return err
+	}
+	if err := checkRequests(r.Requests); err != nil {
 		return err
 	}
 	for name, g := range map[string]Gate{GateSpec: r.Gates.Spec, GatePack: r.Gates.Pack} {

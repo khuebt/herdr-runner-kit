@@ -354,9 +354,9 @@ func TestRecordValidatesGaps(t *testing.T) {
 	}
 }
 
-// A version 5 record is read as it is and written back as version 6, and
-// a record holding an adoption under way round-trips through both the
-// kit's record and the committed snapshot.
+// A version 5 record is read as it is and written back as the current
+// version, and a record holding an adoption under way round-trips through
+// both the kit's record and the committed snapshot.
 func TestRecordVersion6RoundTripsAnAdoptionUnderWay(t *testing.T) {
 	s := gapStore(t)
 	file := filepath.Join(s.ProjectDir("demo-app"), "record.json")
@@ -374,7 +374,7 @@ func TestRecordVersion6RoundTripsAnAdoptionUnderWay(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := load(t, s)
-	if rec.ManifestVersion != 6 || len(rec.Adoption.Gaps) != 3 {
+	if rec.ManifestVersion != ManifestVersion || len(rec.Adoption.Gaps) != 3 {
 		t.Fatalf("record after the import: %+v", rec)
 	}
 	data, err := Render(rec, SnapshotPath)

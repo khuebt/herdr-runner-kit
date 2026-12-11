@@ -82,6 +82,9 @@ func TestProjectGuard(t *testing.T) {
 		{"project", "adopt", "decide", "--import-gaps", "gaps.yaml"},
 		{"project", "adopt", "decide", "demo-app", "--stdin"},
 		{"project", "adopt", "decide", "--accept-recommended"},
+		{"project", "request", "GCD-1", "--stdin"},
+		{"project", "request", "GCD-2", "--brief", "brief.md", "--project", "demo-app"},
+		{"project", "request", "set", "GCD-1", "ready"},
 		{"project", "adopt", "finish", "demo-app"},
 		{"project", "graduate", "--project", "demo-app", "--export", t.TempDir(), "--include-original", "--yes"},
 	} {

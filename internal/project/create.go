@@ -1,6 +1,7 @@
 package project
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -529,7 +530,7 @@ func writeFiles(ctx context.Context, p plan, o CreateOptions, rec Record) error 
 	if err := writeNew(p.path, briefRel, brief, 0o600); err != nil {
 		return err
 	}
-	if err := checkIgnored(ctx, p.path, briefRel); err != nil {
+	if err := checkIgnored(ctx, p.path, briefRel, ", then commit the record"); err != nil {
 		return err
 	}
 	for _, rel := range []string{SnapshotPath, DecisionsPath} {
@@ -560,37 +561,46 @@ func writeIgnore(p plan) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("read %s: %w", exclude, err)
 	}
-	add := ignoreLine + "\n"
+	return appendLine(exclude, data, ignoreLine)
+}
+
+// appendLine appends line to the ignore file at path, whose content is
+// data, on a line of its own, never through a symbolic link.
+func appendLine(path string, data []byte, line string) error {
+	add := line + "\n"
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		add = "\n" + add
 	}
-	f, err := os.OpenFile(exclude, os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0o644)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
-		return fmt.Errorf("open %s: %w", exclude, err)
+		return fmt.Errorf("open %s: %w", path, err)
 	}
 	_, err = f.WriteString(add)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return fmt.Errorf("append to %s: %w", exclude, err)
+		return fmt.Errorf("append to %s: %w", path, err)
 	}
 	return nil
 }
 
 // checkIgnored fails unless git ignores rel in root, so the original brief
-// can never reach a commit.
-func checkIgnored(ctx context.Context, root, rel string) error {
-	err := exec.CommandContext(ctx, "git", "-C", root, "check-ignore", "-q", "--", rel).Run()
+// can never reach a commit. then ends the error's advice.
+func checkIgnored(ctx context.Context, root, rel, then string) error {
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "check-ignore", "-q", "--", rel)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
 		return nil
 	case errors.As(err, &exit) && exit.ExitCode() == 1:
-		return fmt.Errorf("git does not ignore the original brief %s: a rule in the folder's ignore files lets it in; fix the rule so git check-ignore %s succeeds, then commit the record",
-			rel, shellCommand([]string{rel}))
+		return fmt.Errorf("git does not ignore the original brief %s: a rule in the folder's ignore files lets it in; fix the rule so git check-ignore %s succeeds%s",
+			rel, shellCommand([]string{rel}), then)
 	}
-	return fmt.Errorf("git check-ignore: %w", err)
+	return fmt.Errorf("git check-ignore %s: %s", rel, firstLine(stderr.String(), err))
 }
 
 func readBrief(path string) ([]byte, error) {

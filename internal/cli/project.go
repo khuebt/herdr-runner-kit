@@ -39,7 +39,7 @@ func newProjectCommand() *cobra.Command {
 		newProjectDecideCommand(), newProjectCRCommand(), newProjectBacklogCommand(), newProjectDepCommand(),
 		newProjectMilestoneCommand(), newProjectGraduateCommand(),
 		newProjectCheckCommand(), newProjectProcessCommand(), newProjectTeamCommand(), newProjectHandbookCommand(),
-		newProjectAdoptCommand())
+		newProjectAdoptCommand(), newProjectRequestCommand())
 	return cmd
 }
 
@@ -499,6 +499,9 @@ type stageRun struct {
 	// Branch and Base name the worktree branch and its base; empty means
 	// the spawn defaults.
 	Branch, Base string
+	// Ticket is the ticket key the runner's commits carry, "" for the
+	// key the process standard records for the stage.
+	Ticket string
 	// Cwd picks the project when Project is empty.
 	Cwd   string
 	Tools project.Tools
@@ -514,6 +517,9 @@ func runStage(ctx context.Context, r *runner.Runner, o stageRun) (*task.Task, er
 	}
 	if stage.Milestone {
 		return nil, fmt.Errorf("stage %s belongs to a milestone: start it with hrk project milestone start|chain <M>", stage.Name)
+	}
+	if stage.Name == project.RequestStage {
+		return nil, errors.New("stage request drafts the card of a request on a live project: start it with hrk project request <KEY> --stdin")
 	}
 	p, err := resolveProject(r.Store, o.Project, o.Cwd)
 	if err != nil {
@@ -657,7 +663,7 @@ func spawnStage(ctx context.Context, r *runner.Runner, o stageRun, p state.Proje
 		Kind: stage.Kind, Agent: o.Agent, After: after, Title: title,
 		Prompt: prompt, ClaudeConfig: o.ClaudeConfig, Language: o.Language,
 		Project: p.Name, Stage: taskStage, Keep: stage.Keep, Warn: o.Warn,
-		Branch: o.Branch, Base: o.Base, Gate: gate, Reason: reason,
+		Branch: o.Branch, Base: o.Base, Gate: gate, Reason: reason, Ticket: o.Ticket,
 	})
 	if err != nil {
 		return nil, err

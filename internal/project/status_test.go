@@ -306,13 +306,13 @@ func TestStatusOfALiveProject(t *testing.T) {
 	}
 	r := Status(&rec, reg, nil, time.Now())
 	r.Drift = []string{"spec v1 changed since its approval"}
-	check("idle", r, "no request is open; take the next one as its own runner, naming its ticket and branch: hrk spawn --project demo-app --stdin (hrk project request arrives in a later release)")
+	check("idle", r, "no request waits; take the next one by its ticket key: hrk project request <KEY> --project demo-app --stdin")
 	r.Process = &ProcessCheck{Project: "demo-app", Team: TeamSmall, Missing: []ProcessGap{{Item: mustItem(t, "files.agents"), Level: LevelRequired, Paths: []string{"AGENTS.md"}}}}
 	check("process missing", r, "the process standard misses 1 required item(s) (files.agents)")
 	// A finished discovery task from before the adoption does not bring
 	// discovery back.
 	done := []*task.Task{{ID: "t1", Project: "demo-app", Stage: "spec", Status: task.Done}}
-	check("old spec runner", Status(&rec, reg, done, time.Now()), "hrk spawn --project demo-app --stdin")
+	check("old spec runner", Status(&rec, reg, done, time.Now()), "hrk project request <KEY> --project demo-app --stdin")
 	check("runner at work", Status(&rec, reg, []*task.Task{{ID: "t2", Project: "demo-app", Title: "fix the filter", Status: task.Running}}, time.Now()),
 		"wait for the 1 runner(s) at work")
 	check("waiting", Status(&rec, reg, []*task.Task{{ID: "t3", Project: "demo-app", Status: task.NeedsHuman, Question: "Ship it?"}}, time.Now()),

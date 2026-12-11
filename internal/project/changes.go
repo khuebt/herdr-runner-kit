@@ -204,6 +204,10 @@ func DecideChange(s *state.Store, name string, o ChangeDecision) (ChangeDecided,
 	if err != nil {
 		return ChangeDecided{}, err
 	}
+	if rec.Live() {
+		return ChangeDecided{}, fmt.Errorf("%s is a live project: requests replace change requests on it, so cr decide does not apply; take the work as a request by its ticket key: %s",
+			name, requestHint(name))
+	}
 	c, err := findChange(&rec, o.ID)
 	if err != nil {
 		return ChangeDecided{}, err

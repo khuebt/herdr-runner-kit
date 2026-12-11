@@ -76,7 +76,7 @@ func TestProjectAdoptFinish(t *testing.T) {
 	}
 
 	out, err = runCLI("project", "status", "demo-app")
-	if err != nil || !strings.Contains(out, "mode: live, adopted at "+head[:12]) || !strings.Contains(out, "next: no request is open") ||
+	if err != nil || !strings.Contains(out, "mode: live, adopted at "+head[:12]) || !strings.Contains(out, "next: no request waits") ||
 		strings.Contains(out, "run intake") || strings.Contains(out, "milestone") {
 		t.Fatalf("status of the live project: %q %v", out, err)
 	}
