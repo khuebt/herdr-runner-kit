@@ -839,7 +839,7 @@ func TestSpawnProjectTaskPrintsItsWriteRule(t *testing.T) {
 	}
 	for kind, want := range map[string]string{
 		"fix":    "may change code (kind fix)",
-		"report": "may write only the docs its task names (kind report): files under handbook/, under docs/ or plans/ when this live repository tracks them, and the paths its process standard records",
+		"report": "may write only the docs its task names (kind report): files under handbook/, under docs/ or plans/ when this live repository tracks them and git does not ignore them, and the paths its process standard records",
 	} {
 		var out, errOut bytes.Buffer
 		o := runner.SpawnOptions{Kind: kind, Project: "demo-app", Prompt: "do " + kind, Warn: func(string) {}}

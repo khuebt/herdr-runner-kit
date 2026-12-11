@@ -153,7 +153,7 @@ func writeRuleNote(t *task.Task, code, live bool) string {
 		return "note: " + t.ID + " may change code (kind " + t.Kind + "), besides the project docs."
 	}
 	if live {
-		return "note: " + t.ID + " may write only the docs its task names (kind " + t.Kind + "): files under handbook/, under docs/ or plans/ when this live repository tracks them, and the paths its process standard records; use a code, flow or fix task to change code."
+		return "note: " + t.ID + " may write only the docs its task names (kind " + t.Kind + "): files under handbook/, under docs/ or plans/ when this live repository tracks them and git does not ignore them, and the paths its process standard records; use a code, flow or fix task to change code."
 	}
 	return "note: " + t.ID + " may write only the handbook files its task names (kind " + t.Kind + "); use a code, flow or fix task to change code."
 }

@@ -388,9 +388,9 @@ var kitWrittenFiles = []string{"files.backlog", "files.changelog"}
 // docs/ when the repository tracks them and git does not ignore them, and
 // the paths recorded for file items outside those folders, except those
 // git ignores, those in a folder they never commit and the backlog and
-// changelog, which only the kit writes. A git error leaves plans/ and
-// docs/ out and no recorded path in, so the rule never allows more than
-// the repository shows.
+// changelog, which only the kit writes. A git error leaves the folder or
+// path it concerns out, so the rule never allows more than the repository
+// shows.
 func liveWriteRules(ctx context.Context, root string, values map[string]string) writeRules {
 	w := writeRules{Dirs: []string{"handbook/"}}
 	var recorded []string
@@ -415,20 +415,21 @@ func liveWriteRules(ctx context.Context, root string, values map[string]string) 
 	// A folder's rule counts even while files in it are still tracked, as
 	// after the repository moved its docs out; a tracked file is never
 	// ignored.
-	ignoredDirs, err := ignoredPaths(ctx, root, true, ignoredFolders)
+	ignoredDirs := ignoredPaths(ctx, root, true, ignoredFolders)
 	for _, dir := range ignoredFolders {
-		if err == nil && tracked[dir] && !ignoredDirs[dir] {
+		if tracked[dir] && !ignoredDirs[dir] {
 			w.Dirs = append(w.Dirs, dir)
 		} else {
 			w.Never = append(w.Never, dir)
 		}
 	}
-	ignored, err := ignoredPaths(ctx, root, false, recorded)
+	ignored := ignoredPaths(ctx, root, false, recorded)
 	for _, p := range recorded {
-		// A path in a folder the runner writes is allowed already, and one
-		// in a folder it never commits is not.
+		// A path in a folder the runner writes is allowed already, one in
+		// a folder it never commits is not, and neither is a file only the
+		// kit writes.
 		inDir := slices.ContainsFunc(append(slices.Clone(w.Dirs), w.Never...), func(dir string) bool { return underDir(p, dir) })
-		if err == nil && !ignored[p] && !inDir {
+		if !ignored[p] && !inDir && !slices.Contains(w.KitFiles, p) {
 			w.Recorded = append(w.Recorded, p)
 		}
 	}
@@ -436,12 +437,23 @@ func liveWriteRules(ctx context.Context, root string, values map[string]string) 
 	return w
 }
 
-// safeRecordedPath reports whether v, the value of file item it, is a path
-// the process standard accepts and plain enough to be put into the rules:
-// a hand-edited standard never adds free text to them.
+// guardedFolders are folders a recorded path never opens to a runner: git's
+// own, the agent folders and the original briefs of the project and of
+// its requests, which stay on this machine.
+var guardedFolders = []string{".git/", ".claude/", ".codex/", ".agents/", BriefDir + "/", "handbook/product/requests/original/"}
+
+// safeRecordedPath reports whether v, the value of file item it, is a plain
+// path the process standard accepts, fit to be put into the rules: a
+// hand-edited standard never adds free text, a glob or pathspec that
+// widens the runner's scope, or a guarded folder to them. Only printable
+// characters other than spaces pass, so no format character such as a
+// right-to-left override hides what the path says.
 func safeRecordedPath(it ProcessItem, v string) bool {
-	return v != "" && checkProcessValue(it, v) == nil &&
-		!strings.ContainsFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || r == '`' })
+	plain := !strings.HasPrefix(v, "!") && !strings.ContainsFunc(v, func(r rune) bool {
+		return !unicode.IsPrint(r) || unicode.IsSpace(r) || strings.ContainsRune("`*?[]{}:", r)
+	})
+	return v != "" && plain && checkProcessValue(it, v) == nil &&
+		!slices.ContainsFunc(guardedFolders, func(dir string) bool { return underDir(v, dir) })
 }
 
 // underDir reports whether p is dir, a folder with a trailing slash, or
@@ -449,28 +461,45 @@ func safeRecordedPath(it ProcessItem, v string) bool {
 func underDir(p, dir string) bool { return strings.HasPrefix(p+"/", dir) }
 
 // trackedFolders returns which of ignoredFolders hold files at HEAD of
-// root; none when it cannot tell.
+// root; none when it cannot tell. Named with its trailing slash, a folder
+// lists its entries only when it is a tree, so a file, symlink or
+// submodule of that name holds none.
 func trackedFolders(ctx context.Context, root string) map[string]bool {
-	args := []string{"ls-tree", "--name-only", "HEAD", "--"}
-	for _, dir := range ignoredFolders {
-		args = append(args, strings.TrimSuffix(dir, "/"))
-	}
-	out, err := git(ctx, root, args...)
+	out, err := git(ctx, root, append([]string{"ls-tree", "--name-only", "HEAD", "--"}, ignoredFolders...)...)
 	tracked := map[string]bool{}
 	if err != nil {
 		return tracked
 	}
 	for line := range strings.Lines(out) {
-		tracked[strings.TrimSpace(line)+"/"] = true
+		if dir, _, ok := strings.Cut(strings.TrimSpace(line), "/"); ok {
+			tracked[dir+"/"] = true
+		}
 	}
 	return tracked
 }
 
-// ignoredPaths returns which of paths git ignores in root. A tracked file,
+// ignoredPaths returns which of paths git ignores in root, or cannot
+// check, such as a path through a symlink: those count as ignored, so the
+// rule never allows them. When git refuses the batch, each path is checked
+// alone, so one such path never takes the others with it. A tracked file,
 // and a folder holding one, is never ignored unless noIndex asks for the
 // ignore rules alone. Name a folder with its trailing slash: only then does
 // git match a folder rule to a folder that is not on disk.
-func ignoredPaths(ctx context.Context, root string, noIndex bool, paths []string) (map[string]bool, error) {
+func ignoredPaths(ctx context.Context, root string, noIndex bool, paths []string) map[string]bool {
+	ignored, err := checkIgnore(ctx, root, noIndex, paths)
+	if err == nil {
+		return ignored
+	}
+	ignored = map[string]bool{}
+	for _, p := range paths {
+		one, err := checkIgnore(ctx, root, noIndex, []string{p})
+		ignored[p] = err != nil || one[p]
+	}
+	return ignored
+}
+
+// checkIgnore asks git check-ignore which of paths it ignores in root.
+func checkIgnore(ctx context.Context, root string, noIndex bool, paths []string) (map[string]bool, error) {
 	ignored := map[string]bool{}
 	if len(paths) == 0 {
 		return ignored, nil
