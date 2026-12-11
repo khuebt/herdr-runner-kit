@@ -756,3 +756,32 @@ func TestSharedBranchSparesWorkBranches(t *testing.T) {
 		}
 	}
 }
+
+// A live project whose adoption commit HEAD no longer holds, as after a
+// squash merge of a branch an older kit recorded it on, is warned about,
+// naming the baseline's adopted-at that stays.
+func TestAdoptionOrphan(t *testing.T) {
+	dir := newRepo(t)
+	ctx := context.Background()
+	base := run(t, dir, "rev-parse", "HEAD")
+	run(t, dir, "switch", "-q", "-c", "adopt")
+	run(t, dir, "commit", "-q", "--allow-empty", "-m", "adopt")
+	tip := run(t, dir, "rev-parse", "HEAD")
+	run(t, dir, "switch", "-q", "main")
+	rec := Record{Mode: ModeLive, Adoption: &Adoption{Commit: base, At: adoptedAt}}
+	if got := AdoptionOrphan(ctx, dir, rec); got != "" {
+		t.Errorf("a commit of HEAD's history: %q", got)
+	}
+	if got := AdoptionOrphan(ctx, dir, Record{Adoption: &Adoption{Commit: tip}}); got != "" {
+		t.Errorf("a project that is not live: %q", got)
+	}
+	rec.Adoption.Commit = tip
+	writeFile(t, dir, AdoptionPath, "---\nadopted-at: "+base+"\n---\n# Adoption baseline\n")
+	run(t, dir, "add", AdoptionPath)
+	run(t, dir, "commit", "-q", "-m", "squashed adoption")
+	got := AdoptionOrphan(ctx, dir, rec)
+	if !strings.Contains(got, "the adoption commit "+shortSHA(tip)+" is not in the history of HEAD") ||
+		!strings.Contains(got, AdoptionPath+" names adopted-at "+base+", a commit of the base, which stays") {
+		t.Errorf("orphan: %q", got)
+	}
+}

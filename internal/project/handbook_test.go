@@ -354,3 +354,35 @@ func TestHandbookApplyUsesAnExistingADRFolder(t *testing.T) {
 		t.Errorf("adr step %q, want %q", got, want)
 	}
 }
+
+// Only an adoption links new handbook files from the repository's own
+// index: once, under one section, and by real links.
+func TestHandbookIndexLinksDuringAnAdoptionOnly(t *testing.T) {
+	s, dir := runningProject(t)
+	writeFile(t, dir, HandbookIndex, "# Handbook\n\nSee foundation/architecture.md for the design.\n")
+	run(t, dir, "add", HandbookIndex)
+	run(t, dir, "commit", "-q", "-m", "docs: index")
+	if _, err := ApplyHandbook(context.Background(), s, "demo-app", false); err != nil {
+		t.Fatal(err)
+	}
+	if index := readFile(t, dir, HandbookIndex); strings.Contains(index, indexSection) {
+		t.Errorf("a project that is not adopting got index links:\n%s", index)
+	}
+
+	dir = t.TempDir()
+	writeFile(t, dir, HandbookIndex, "# Handbook\n\nSee foundation/architecture.md for the design.\n\n## Other\n\n- x\n")
+	if ok, err := linkIndex(dir, []string{"handbook/foundation/architecture.md"}); !ok || err != nil {
+		t.Fatalf("first link: %v %v", ok, err)
+	}
+	if ok, err := linkIndex(dir, []string{"handbook/foundation/architecture.md", "handbook/product/risks.md"}); !ok || err != nil {
+		t.Fatalf("second link: %v %v", ok, err)
+	}
+	if ok, err := linkIndex(dir, []string{"handbook/product/risks.md"}); ok || err != nil {
+		t.Fatalf("a linked file again: %v %v", ok, err)
+	}
+	want := "# Handbook\n\nSee foundation/architecture.md for the design.\n\n## Other\n\n- x\n\n" + indexSection +
+		"\n\n- [architecture.md](foundation/architecture.md)\n- [risks.md](product/risks.md)\n"
+	if index := readFile(t, dir, HandbookIndex); index != want {
+		t.Errorf("index:\n%s\nwant:\n%s", index, want)
+	}
+}
