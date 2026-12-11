@@ -46,7 +46,7 @@ func TestProjectAdoptFinish(t *testing.T) {
 	if _, err := runCLI("project", "adopt", "finish", "demo-app"); err == nil || !strings.Contains(err.Error(), "files.agents") {
 		t.Fatalf("finish with checklist files missing: %v", err)
 	}
-	files := map[string]string{project.AdoptionPath: "# Adoption baseline\n"}
+	files := map[string]string{project.AdoptionPath: "---\nadopted-at: " + gitIn(t, dir, "rev-parse", "HEAD") + "\n---\n# Adoption baseline\n"}
 	for _, it := range project.Checklist {
 		if it.Kind == project.KindFile && it.Level(project.TeamSolo) != "" {
 			rel := it.Paths[0]

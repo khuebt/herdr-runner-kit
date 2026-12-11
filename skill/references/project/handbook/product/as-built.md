@@ -1,9 +1,9 @@
 ---
-built-on: <commit at HEAD this description was checked against>
+built-on: <merge base of this branch with the base branch (git merge-base HEAD <base>)>
 ---
 # As built
 
-How the product behaves today, as the code shows it, not as it was once asked for. One statement per line, each ending with its evidence: `Evidence:` followed by the paths that show it in backticks, such as Evidence: `src/orders/service.ts:42`, `prisma/schema.prisma`. Write "không rõ" for what the repository does not show. Update this file in the same pull request as a change that alters what it says, and set built-on to the commit at HEAD before you commit it; `hrk project adopt stale` names the sections whose evidence files changed since.
+How the product behaves today, as the code shows it, not as it was once asked for. One statement per line, each ending with its evidence: `Evidence:` followed by the paths that show it in backticks, such as Evidence: `src/orders/service.ts:42`, `prisma/schema.prisma`. Write "không rõ" for what the repository does not show. Update this file in the same pull request as a change that alters what it says, set built-on to the merge base of your branch with the base branch, and commit this file last; `hrk project adopt stale` names the sections whose evidence files changed since the commit that last changed this file.
 
 ## Users and access
 

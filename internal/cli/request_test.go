@@ -34,7 +34,7 @@ func liveRunner(t *testing.T) (*runner.Runner, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := map[string]string{project.ProcessPath: string(data), project.AdoptionPath: "# Adoption baseline\n"}
+	files := map[string]string{project.ProcessPath: string(data), project.AdoptionPath: "---\nadopted-at: " + gitIn(t, dir, "rev-parse", "HEAD") + "\n---\n# Adoption baseline\n"}
 	for _, it := range project.Checklist {
 		if it.Kind == project.KindFile && it.Level(project.TeamSolo) != "" {
 			rel := it.Paths[0]

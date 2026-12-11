@@ -399,8 +399,11 @@ type preambleData struct {
 	// none is recorded for this runner.
 	TicketKey, CommitFormat string
 	// KeepAsBuilt is set on a live project whose HEAD holds the as-built
-	// description, which a runner keeps true as it changes behaviour.
+	// description, which a runner keeps true as it changes behaviour;
+	// AsBuiltBase is the base branch its built-on is the merge base with,
+	// "" when it is unknown.
 	KeepAsBuilt bool
+	AsBuiltBase string
 	writeRules
 }
 
@@ -598,9 +601,10 @@ func Preamble(h task.Harness, rec Record, root, stage, ticket string, code bool)
 	if m, tmpl, ok := milestoneStage(stage); ok {
 		name, d.Milestone, d.MilestoneDir, d.PlanPath = tmpl, m, MilestoneDir(m), MilestonePlanPath(m)
 	}
+	var values map[string]string
 	if rec.Live() || adoptWritesHandbook(name) {
 		// A standard that cannot be read records no path.
-		values, _ := CommittedProcess(context.Background(), root)
+		values, _ = CommittedProcess(context.Background(), root)
 		d.writeRules = liveWriteRules(context.Background(), root, values)
 	}
 	if rec.Live() {
@@ -608,6 +612,7 @@ func Preamble(h task.Harness, rec Record, root, stage, ticket string, code bool)
 		// it true in the same branch.
 		if _, ok, err := committedFile(context.Background(), root, AsBuiltPath); err == nil && ok {
 			d.KeepAsBuilt = true
+			d.AsBuiltBase, _ = liveBase(context.Background(), root, rec.Name, values)
 		}
 	}
 	if name == GatePack {

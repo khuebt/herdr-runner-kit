@@ -438,8 +438,10 @@ func newProjectAdoptApplyCommand() *cobra.Command {
 			"not imported, a gap is undecided, two gaps record different values for one key or an audit " +
 			"runs; without a team size; and while the main checkout is busy, on a detached HEAD or on the " +
 			"base branch, which takes merged work only, printing the command that creates a branch named " +
-			"as branch.pattern says. Running it again records nothing new. --dry-run prints the values and " +
-			"the handbook steps, says why apply would refuse in the checkout as it is, and changes nothing.",
+			"as branch.pattern says. A decided value replaces a different committed one, such as one set " +
+			"with process set after the decision; the output prints it as key: old -> new. Running it again " +
+			"records nothing new. --dry-run prints the values and the handbook steps, says why apply would " +
+			"refuse in the checkout as it is, busy included, and changes nothing.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
@@ -472,6 +474,10 @@ func printAdoptApplied(out io.Writer, name string, a project.AdoptApplied, dryRu
 	}
 	if ok || a.ProcessCommit != "" {
 		for _, k := range a.Keys() {
+			if was, ok := a.Replaced[k]; ok {
+				fmt.Fprintf(out, "%s %s: %s -> %s\n", verb, k, was, a.Values[k])
+				continue
+			}
 			fmt.Fprintf(out, "%s %s=%s\n", verb, k, a.Values[k])
 		}
 	}
@@ -517,14 +523,17 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "stale [name]",
 		Short: "Name the sections of the as-built description whose evidence changed since it was checked",
-		Long: "stale reads " + project.AsBuiltPath + " committed at HEAD: its front matter built-on, the commit " +
-			"it was checked against, and in each \"## \" section the paths in backticks after \"Evidence:\". A " +
-			"section is stale when one of its evidence files differs between built-on and HEAD, or neither " +
-			"holds it; stale names the commits since built-on that touched each changed file. File content " +
-			"counts, so a description merged together with its change, even squashed, stays current. It " +
-			"changes nothing, prints nothing to update when HEAD holds no description, and exits non-zero " +
-			"while a section is stale or built-on is not a commit of the repository. Update the description " +
-			"in the same pull request as a change that alters it.",
+		Long: "stale reads " + project.AsBuiltPath + " committed at HEAD: in each \"## \" section the " +
+			"paths in backticks after \"Evidence:\", and its front matter built-on, the merge base with the " +
+			"base branch it was written on. The description describes the tree of the commit that last " +
+			"changed it, so a section is stale when one of its evidence files differs between that commit " +
+			"and HEAD; stale names the commits since that touched each changed file. A description merged " +
+			"together with its change therefore stays current, squash merges included. A cited file the " +
+			"repository holds neither there nor at HEAD is listed as missing evidence, which makes no " +
+			"section stale. built-on that is no commit of HEAD's history only adds a warning. It changes " +
+			"nothing, prints nothing to update when HEAD holds no description, and exits non-zero while a " +
+			"section is stale. Update the description in the same pull request as a change that alters it, " +
+			"and commit it last.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := ""
@@ -544,18 +553,27 @@ func newProjectAdoptStaleCommand() *cobra.Command {
 				_, err := fmt.Fprintf(out, "%s holds no %s at HEAD; nothing to check\n", p.Name, project.AsBuiltPath)
 				return err
 			}
-			fmt.Fprintf(out, "%s of %s: built on %s, %d evidence file(s); %d stale, %d current, %d without evidence\n",
-				project.AsBuiltPath, p.Name, shortCommit(st.BuiltOn), st.Files, len(st.Stale), len(st.Current), len(st.Unchecked))
+			fmt.Fprintf(out, "%s of %s: built on %s, last changed in %s, %d evidence file(s); %d stale, %d current, %d without evidence\n",
+				project.AsBuiltPath, p.Name, shortCommit(st.BuiltOn), shortCommit(st.Since), st.Files, len(st.Stale), len(st.Current), len(st.Unchecked))
+			if st.Warning != "" {
+				fmt.Fprintf(out, "warning: %s\n", st.Warning)
+			}
 			for _, line := range st.Lines() {
 				fmt.Fprintf(out, "stale %s\n", line)
+			}
+			for _, line := range st.MissingLines() {
+				fmt.Fprintf(out, "missing evidence %s\n", line)
 			}
 			if len(st.Unchecked) > 0 {
 				fmt.Fprintf(out, "without evidence: %s\n", strings.Join(st.Unchecked, ", "))
 			}
+			if len(st.Cut) > 0 {
+				fmt.Fprintf(out, "unchecked: more than %d evidence files cited; sections not fully checked: %s\n", project.MaxEvidenceFiles, strings.Join(st.Cut, ", "))
+			}
 			if len(st.Stale) == 0 {
 				return nil
 			}
-			fmt.Fprintf(out, "next: update the stale sections and their evidence in the pull request that changed them, and set built-on to the commit at HEAD\n")
+			fmt.Fprintf(out, "next: update the stale sections and their evidence in the pull request that changed them, set built-on to the merge base with the base branch and commit the description last\n")
 			return fmt.Errorf("%d section(s) of %s are stale", len(st.Stale), project.AsBuiltPath)
 		},
 	}

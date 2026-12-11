@@ -2,7 +2,9 @@ package project
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -216,7 +218,7 @@ func TestAdoptStagesRender(t *testing.T) {
 		AdoptDocsStage: {
 			"Reverse documentation for project demo-app in " + dir, "Never reconstruct the original requirement",
 			`"Cần bổ sung"`, `"không rõ" in ` + AsBuiltPath, `"Accepted, ghi lại lúc adopt"`, "Number each after the highest existing ADR",
-			"Evidence section", "Link to AGENTS.md", "never copy them", "set built-on to the commit at HEAD before your first commit",
+			"Evidence section", "Link to AGENTS.md", "never copy them", "set built-on to the merge base with the base branch (git merge-base HEAD main)",
 			"it is not the base branch main", "The template of " + AsBuiltPath + ":\n```markdown\n---\nbuilt-on:", "hrk project adopt stale",
 			"docs(handbook): reverse documentation at adoption",
 		},
@@ -320,7 +322,7 @@ func TestAdoptFinishNeedsTheBaseline(t *testing.T) {
 		!strings.Contains(err.Error(), "hrk project run adopt-baseline --project demo-app") {
 		t.Fatalf("finish without a baseline: %v", err)
 	}
-	writeFile(t, dir, AdoptionPath, "# Adoption baseline\n")
+	writeFile(t, dir, AdoptionPath, baselineDoc(t, dir))
 	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "the adoption baseline "+AdoptionPath+" of demo-app is not committed") {
 		t.Fatalf("finish with the baseline uncommitted: %v", err)
 	}
@@ -328,9 +330,62 @@ func TestAdoptFinishNeedsTheBaseline(t *testing.T) {
 		t.Fatal("a refused finish changed the record")
 	}
 	run(t, dir, "add", AdoptionPath)
-	run(t, dir, "commit", "-q", "-m", "docs: baseline")
+	commitAt(t, dir, "docs: baseline", adoptedAt.Add(time.Minute))
 	if _, err := adoptFinish(s); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// adopt finish refuses a committed baseline that is not this adoption's:
+// the template as it is, no adopted-at, an adopted-at that is no commit of
+// HEAD's history, or one committed before a gap was last decided.
+func TestAdoptFinishRefusesABaselineNotOfThisAdoption(t *testing.T) {
+	tmpl, err := adoptionTemplate(AdoptionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, want string
+		doc        func(t *testing.T, dir string) string
+		at         time.Time
+	}{
+		{"template", "still holds a <commit …> placeholder of its template", func(*testing.T, string) string { return tmpl + "\n" }, adoptedAt.Add(time.Minute)},
+		{"no adopted-at", "has no adopted-at commit in its front matter", func(*testing.T, string) string { return "# Adoption baseline\n" }, adoptedAt.Add(time.Minute)},
+		{
+			"not a commit", "adopted-at " + strings.Repeat("0", 40) + " of the adoption baseline " + AdoptionPath + " of demo-app is no commit of",
+			func(*testing.T, string) string {
+				return "---\nadopted-at: " + strings.Repeat("0", 40) + "\n---\n# Adoption baseline\n"
+			}, adoptedAt.Add(time.Minute),
+		},
+		{"not an ancestor", "of demo-app is not in the history of HEAD", func(t *testing.T, dir string) string {
+			run(t, dir, "switch", "-q", "-c", "side")
+			run(t, dir, "commit", "-q", "--allow-empty", "-m", "side")
+			doc := baselineDoc(t, dir)
+			run(t, dir, "switch", "-q", "chore/adopt")
+			return doc
+		}, adoptedAt.Add(time.Minute)},
+		{
+			"before the decisions", "was committed on " + adoptedAt.Add(-time.Hour).Local().Format(time.DateTime) + ", before a gap was last decided on " + adoptedAt.Local().Format(time.DateTime),
+			baselineDoc, adoptedAt.Add(-time.Hour),
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s, dir := decidedAdoption(t)
+			commitChecklistFiles(t, dir, TeamSolo)
+			run(t, dir, "switch", "-q", "-c", "chore/adopt")
+			writeFile(t, dir, AdoptionPath, c.doc(t, dir))
+			run(t, dir, "add", AdoptionPath)
+			commitAt(t, dir, "docs: baseline", c.at)
+			before := recordJSON(t, s)
+			if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), c.want) ||
+				!strings.Contains(err.Error(), "write it again on this branch: hrk project run adopt-baseline --project demo-app") {
+				t.Fatalf("finish: %v", err)
+			}
+			if recordJSON(t, s) != before {
+				t.Fatal("a refused finish changed the record")
+			}
+		})
 	}
 }
 
@@ -352,6 +407,11 @@ func TestParseAsBuilt(t *testing.T) {
 	if got := strings.Join(doc.Sections[1].Evidence, ","); got != "src/auth,src/auth/login.ts" {
 		t.Errorf("users evidence = %s", got)
 	}
+	// The repository root and the .git folder name no tracked file.
+	doc, err = ParseAsBuilt([]byte("---\nbuilt-on: 1a2b3c4d\n---\n## Repo\n- Evidence: `.`, `./`, `.git`, `.git/config`, `.GIT/hooks/pre-commit`, `.github/workflows/ci.yml`, `.gitignore`\n"))
+	if err != nil || strings.Join(doc.Sections[0].Evidence, ",") != ".github/workflows/ci.yml,.gitignore" {
+		t.Errorf("repo evidence = %+v %v", doc, err)
+	}
 	for _, bad := range []string{"# As built\n", "---\nbuilt-on: HEAD\n---\n", "---\nbuilt-on: [x\n---\n"} {
 		if _, err := ParseAsBuilt([]byte(bad)); err == nil {
 			t.Errorf("parsed %q", bad)
@@ -369,29 +429,40 @@ func TestCheckAsBuilt(t *testing.T) {
 	writeFile(t, dir, "src/auth/login.ts", "login()\n")
 	run(t, dir, "add", ".")
 	run(t, dir, "commit", "-q", "-m", "feat: orders")
-	built := run(t, dir, "rev-parse", "HEAD")
-	writeFile(t, dir, AsBuiltPath, "---\nbuilt-on: "+built+"\n---\n# As built\n\n"+
-		"## Orders\n- Orders are paid by card. Evidence: `src/orders.ts:1`\n"+
-		"## Auth\n- Sign-in uses email. Evidence: `src/auth/`\n"+
-		"## Billing\n- Invoices: không rõ\n"+
-		"## Exports\n- CSV export. Evidence: `src/export.ts`\n")
+	base := run(t, dir, "rev-parse", "HEAD")
+	describe := func(builtOn string) string {
+		return "---\nbuilt-on: " + builtOn + "\n---\n# As built\n\n" +
+			"## Orders\n- Orders are paid by card. Evidence: `src/orders.ts:1`\n" +
+			"## Auth\n- Sign-in uses email. Evidence: `src/auth/`\n" +
+			"## Billing\n- Invoices: không rõ\n" +
+			"## Exports\n- CSV export. Evidence: `src/export.ts`\n" +
+			"## Keys\n- Secrets come from the environment. Evidence: `ENCRYPTION_KEY`, `src/orders.ts`\n"
+	}
+	writeFile(t, dir, AsBuiltPath, describe(base))
 	run(t, dir, "add", ".")
 	run(t, dir, "commit", "-q", "-m", "docs: as built")
+	described := run(t, dir, "rev-parse", "HEAD")
 
+	// A cited file the repository does not hold is missing evidence, not
+	// a stale section, and no warning.
 	st, err := CheckAsBuilt(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.Found || st.BuiltOn != built || st.Files != 3 || strings.Join(st.Current, ",") != "Orders,Auth" ||
-		strings.Join(st.Unchecked, ",") != "Billing" || strings.Join(st.StaleTitles(), ",") != "Exports" {
+	if !st.Found || st.BuiltOn != base || st.Since != described || st.Warning != "" || st.Files != 4 ||
+		strings.Join(st.Current, ",") != "Orders,Auth,Keys" || strings.Join(st.Unchecked, ",") != "Billing" || len(st.Stale) != 0 {
 		t.Fatalf("fresh description: %+v", st)
 	}
-	if lines := st.Lines(); len(lines) != 1 || lines[0] != "## Exports: src/export.ts is in neither built-on nor HEAD" {
-		t.Errorf("lines = %q", lines)
+	if lines := st.MissingLines(); strings.Join(lines, "|") != "## Exports: src/export.ts|## Keys: ENCRYPTION_KEY" {
+		t.Errorf("missing lines = %q", lines)
+	}
+	if w := AsBuiltWarning(ctx, dir, "demo-app"); w != "" {
+		t.Errorf("warning on missing evidence = %q", w)
 	}
 
 	// A change to an evidence file makes its section stale, naming the
-	// commit; a file in a cited folder counts.
+	// commit; a file in a cited folder counts, and so does a cited file
+	// that appears.
 	writeFile(t, dir, "src/orders.ts", "pay(card)\n")
 	writeFile(t, dir, "src/auth/reset.ts", "reset()\n")
 	writeFile(t, dir, "src/export.ts", "csv()\n")
@@ -401,40 +472,104 @@ func TestCheckAsBuilt(t *testing.T) {
 	if st, err = CheckAsBuilt(ctx, dir); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(st.StaleTitles(), ",") != "Orders,Auth,Exports" || len(st.Current) != 0 {
+	if strings.Join(st.StaleTitles(), ",") != "Orders,Auth,Exports,Keys" || len(st.Current) != 0 {
 		t.Fatalf("after a change: %+v", st)
 	}
 	if lines := st.Lines(); lines[0] != "## Orders: src/orders.ts changed in "+change {
 		t.Errorf("lines = %q", lines)
 	}
-	if w := AsBuiltWarning(ctx, dir, "demo-app"); w != AsBuiltPath+" has 3 stale section(s) (Orders · Auth · Exports); see hrk project adopt stale demo-app" {
+	if w := AsBuiltWarning(ctx, dir, "demo-app"); w != AsBuiltPath+" has 4 stale section(s) (Orders · Auth · Exports · Keys); see hrk project adopt stale demo-app" {
 		t.Errorf("warning = %q", w)
 	}
 
-	// Content counts: a description checked on a branch whose content the
-	// base holds, such as after a squash merge, is current.
-	run(t, dir, "switch", "-q", "-c", "side", built)
-	writeFile(t, dir, "src/orders.ts", "pay(card)\n")
-	writeFile(t, dir, "src/auth/reset.ts", "reset()\n")
-	writeFile(t, dir, "src/export.ts", "csv()\n")
-	run(t, dir, "add", ".")
-	run(t, dir, "commit", "-q", "-m", "feat: card on a branch")
-	side := run(t, dir, "rev-parse", "HEAD")
+	// A branch changes the behaviour and its description, with built-on
+	// the merge base and the description committed last; it is squash
+	// merged and the branch is gone. Its own change is not stale.
+	run(t, dir, "switch", "-q", "-c", "feat")
+	writeFile(t, dir, "src/orders.ts", "pay(card, wallet)\n")
+	run(t, dir, "commit", "-q", "-am", "feat: wallet")
+	branchHead := run(t, dir, "rev-parse", "HEAD")
+	mergeBase := run(t, dir, "merge-base", "HEAD", "main")
+	writeFile(t, dir, AsBuiltPath, describe(mergeBase))
+	run(t, dir, "commit", "-q", "-am", "docs: as built for the wallet")
 	run(t, dir, "switch", "-q", "main")
-	body := run(t, dir, "show", "HEAD:"+AsBuiltPath)
-	writeFile(t, dir, AsBuiltPath, strings.Replace(body, built, side, 1)+"\n")
-	run(t, dir, "commit", "-q", "-am", "docs: as built again")
-	if st, err = CheckAsBuilt(ctx, dir); err != nil || len(st.Stale) != 0 || AsBuiltWarning(ctx, dir, "demo-app") != "" {
-		t.Fatalf("after a squash: %+v %v", st, err)
+	run(t, dir, "merge", "-q", "--squash", "feat")
+	run(t, dir, "commit", "-q", "-m", "feat: wallet (#12)")
+	run(t, dir, "branch", "-q", "-D", "feat")
+	run(t, dir, "reflog", "expire", "--expire=now", "--all")
+	run(t, dir, "gc", "-q", "--prune=now")
+	if _, err := exec.Command("git", "-C", dir, "cat-file", "-e", branchHead).CombinedOutput(); err == nil {
+		t.Fatal("the branch commit survived the gc")
+	}
+	if st, err = CheckAsBuilt(ctx, dir); err != nil || len(st.Stale) != 0 || st.Warning != "" || st.BuiltOn != mergeBase ||
+		AsBuiltWarning(ctx, dir, "demo-app") != "" {
+		t.Fatalf("after a squash merge: %+v %v", st, err)
+	}
+	writeFile(t, dir, "src/auth/login.ts", "login(sso)\n")
+	run(t, dir, "commit", "-q", "-am", "feat: sso")
+	sso := run(t, dir, "rev-parse", "--short", "HEAD")
+	if st, err = CheckAsBuilt(ctx, dir); err != nil || strings.Join(st.Lines(), "|") != "## Auth: src/auth changed in "+sso {
+		t.Fatalf("a change after the squash: %+v %v", st.Lines(), err)
 	}
 
-	// A built-on the repository does not hold is an error.
-	writeFile(t, dir, AsBuiltPath, strings.Replace(body, built, strings.Repeat("0", 40), 1)+"\n")
-	run(t, dir, "commit", "-q", "-am", "docs: unknown commit")
-	if _, err := CheckAsBuilt(ctx, dir); err == nil || !strings.Contains(err.Error(), "is no commit of") {
-		t.Fatalf("unknown built-on: %v", err)
+	// A built-on that is no commit, such as the commit of a branch squash
+	// merged and gone, or one outside HEAD's history, only warns.
+	side := ""
+	for _, c := range []struct{ builtOn, want string }{
+		{strings.Repeat("0", 40), "built-on " + strings.Repeat("0", 40) + " of " + AsBuiltPath + " is no commit of this repository"},
+		{"side", "is not in the history of HEAD"},
+	} {
+		if c.builtOn == "side" {
+			run(t, dir, "switch", "-q", "-c", "side")
+			run(t, dir, "commit", "-q", "--allow-empty", "-m", "side")
+			side = run(t, dir, "rev-parse", "HEAD")
+			run(t, dir, "switch", "-q", "main")
+			c.builtOn = side
+		}
+		writeFile(t, dir, AsBuiltPath, describe(c.builtOn))
+		run(t, dir, "commit", "-q", "-am", "docs: as built against "+c.builtOn)
+		since := run(t, dir, "rev-parse", "HEAD")
+		st, err := CheckAsBuilt(ctx, dir)
+		if err != nil || !strings.Contains(st.Warning, c.want) || !strings.Contains(st.Warning, "its evidence is compared from "+since[:12]) ||
+			len(st.Stale) != 0 || st.Since != since {
+			t.Fatalf("built-on %s: %+v %v", c.builtOn, st, err)
+		}
+		if w := AsBuiltWarning(ctx, dir, "demo-app"); w != st.Warning {
+			t.Errorf("warning = %q", w)
+		}
 	}
-	if w := AsBuiltWarning(ctx, dir, "demo-app"); !strings.HasPrefix(w, AsBuiltPath+" cannot be checked: built-on 0000") {
+}
+
+// A description that cites more evidence files than one check compares,
+// on a line longer than a scanner's default buffer, is checked up to the
+// cap and names the sections cut.
+func TestCheckAsBuiltCapsTheEvidence(t *testing.T) {
+	dir := newRepo(t)
+	ctx := context.Background()
+	writeFile(t, dir, "src/a.go", "package a\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-q", "-m", "feat: a")
+	var line strings.Builder
+	line.WriteString("- Generated. Evidence:")
+	for i := range MaxEvidenceFiles + 5 {
+		fmt.Fprintf(&line, " `src/generated/module/file-%04d.go`,", i)
+	}
+	if line.Len() <= 64*1024 {
+		t.Fatalf("the line is %d bytes", line.Len())
+	}
+	writeFile(t, dir, AsBuiltPath, "---\nbuilt-on: "+run(t, dir, "rev-parse", "HEAD")+"\n---\n"+
+		"## Small\n- A. Evidence: `src/a.go`\n## Big\n"+line.String()+"\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-q", "-m", "docs: as built")
+	st, err := CheckAsBuilt(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Files != MaxEvidenceFiles || strings.Join(st.Cut, ",") != "Big" || strings.Join(st.Current, ",") != "Small" ||
+		len(st.Missing) != 1 || len(st.Missing[0].Files) != MaxEvidenceFiles-1 {
+		t.Fatalf("capped check: files %d, cut %v, current %v, missing %d", st.Files, st.Cut, st.Current, len(st.Missing))
+	}
+	if w := AsBuiltWarning(ctx, dir, "demo-app"); w != fmt.Sprintf("%s cites more than %d evidence files; unchecked past them: Big", AsBuiltPath, MaxEvidenceFiles) {
 		t.Errorf("warning = %q", w)
 	}
 }
@@ -453,10 +588,170 @@ func TestPreambleKeepsTheAsBuiltDescription(t *testing.T) {
 	run(t, dir, "add", AsBuiltPath)
 	run(t, dir, "commit", "-q", "-m", "docs: as built")
 	got, err = Preamble(task.Claude, rec, dir, "", "GCD-25", true)
-	if err != nil || !strings.Contains(got, rule) || !strings.Contains(got, "set its front matter built-on to the commit at HEAD (git rev-parse HEAD) and commit it last") {
+	if err != nil || !strings.Contains(got, rule) || !strings.Contains(got, "set its front matter built-on to the merge base of your branch with the base branch main (git merge-base HEAD main)") ||
+		!strings.Contains(got, "and commit it last") {
 		t.Fatalf("preamble with the description: %v\n%s", err, got)
 	}
 	if got, err := Preamble(task.Claude, rec, dir, RequestStage, "GCD-25", false); err != nil || strings.Contains(got, rule) {
 		t.Errorf("a runner that commits nothing gets the rule: %v\n%s", err, got)
+	}
+}
+
+// A value set with process set after the gap was decided is replaced by
+// the decided one, and apply says which value it replaced.
+func TestApplyAdoptionReplacesALaterValue(t *testing.T) {
+	s, dir := decidedAdoption(t)
+	ctx := context.Background()
+	run(t, dir, "switch", "-q", "-c", "chore/adopt")
+	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{"release.process": "human set value"}); err != nil {
+		t.Fatal(err)
+	}
+	decided := "PR into main, deploy with deploy.sh; each deploy is a release"
+	for _, dryRun := range []bool{true, false} {
+		a, err := applyAdoption(s, dryRun)
+		if err != nil || a.Values["release.process"] != decided || a.Replaced["release.process"] != "human set value" {
+			t.Fatalf("dry run %v: %+v %v", dryRun, a, err)
+		}
+		if _, ok := a.Replaced["branch.base"]; ok {
+			t.Errorf("dry run %v: branch.base held no value: %+v", dryRun, a.Replaced)
+		}
+	}
+	values, err := CommittedProcess(ctx, dir)
+	if err != nil || values["release.process"] != decided {
+		t.Fatalf("committed: %v %v", values, err)
+	}
+	if !strings.Contains(decisionTexts(load(t, s)), "replacing the committed value of release.process") {
+		t.Errorf("decisions: %s", decisionTexts(load(t, s)))
+	}
+}
+
+// A dry run says apply would refuse while a runner works in the main
+// checkout, as the real run does.
+func TestApplyAdoptionDryRunReportsABusyCheckout(t *testing.T) {
+	s, dir := decidedAdoption(t)
+	run(t, dir, "switch", "-q", "-c", "chore/adopt")
+	busy := &task.Task{
+		Kind: "report", Agent: "claude", Title: "reverse docs", Owner: task.ProjectOwner("demo-app"),
+		Project: "demo-app", Stage: AdoptDocsStage, Gate: task.GateAuto, Status: task.Running,
+	}
+	if err := s.Create(busy); err != nil {
+		t.Fatal(err)
+	}
+	want := busy.ID + " (reverse docs) is running in the main checkout of demo-app"
+	a, err := applyAdoption(s, true)
+	if err != nil || !strings.Contains(a.Refusal, want) {
+		t.Fatalf("dry run: %q %v", a.Refusal, err)
+	}
+	head := run(t, dir, "rev-parse", "HEAD")
+	if _, err := applyAdoption(s, false); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("apply: %v", err)
+	}
+	if run(t, dir, "rev-parse", "HEAD") != head {
+		t.Fatal("a refused apply committed")
+	}
+}
+
+// Apply and the two adoption stages refuse before any commit: on a
+// detached HEAD, without a team size, on a graduated project, while an
+// audit runs, while the base branch about to be recorded is unknown and
+// while a gap is undecided.
+func TestApplyAdoptionRefusals(t *testing.T) {
+	ctx := context.Background()
+	stageData := func(s *state.Store, dir, stage string) error {
+		d := NewStageData(load(t, s), dir, Tools{}, "", time.Now())
+		return AdoptStageData(ctx, s, &d, stage)
+	}
+	cases := []struct {
+		name, want string
+		// dryRun is set when a dry run reports the refusal instead of
+		// returning it.
+		dryRun bool
+		setup  func(t *testing.T, s *state.Store, dir string)
+	}{
+		{"detached HEAD", "is on a detached HEAD, where a commit lands on no branch", true, func(t *testing.T, _ *state.Store, dir string) {
+			run(t, dir, "switch", "-q", "--detach")
+		}},
+		{"no team size", "project demo-app has no team size", false, func(t *testing.T, s *state.Store, _ string) {
+			updateRecord(t, s, func(r *Record) { r.Team = "" })
+		}},
+		{"graduated", "demo-app graduated on", false, func(t *testing.T, s *state.Store, _ string) {
+			updateRecord(t, s, func(r *Record) { r.Graduated = &Graduated{At: adoptedAt} })
+		}},
+		{"audit running", " of demo-app is running; wait for it", false, func(t *testing.T, s *state.Store, _ string) {
+			auditTask(t, s, task.Running)
+		}},
+		{"unknown base", "branch.base names trunk, which is not a local branch of", true, func(t *testing.T, s *state.Store, _ string) {
+			updateRecord(t, s, func(r *Record) { r.Adoption.Gaps[1].Value = "trunk" })
+		}},
+		{"undecided gap", "undecided adoption gap(s) (A2)", false, func(t *testing.T, s *state.Store, _ string) {
+			updateRecord(t, s, func(r *Record) {
+				r.Adoption.Gaps[1].Choice, r.Adoption.Gaps[1].Value, r.Adoption.Gaps[1].At = "", "", time.Time{}
+			})
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s, dir := decidedAdoption(t)
+			run(t, dir, "switch", "-q", "-c", "chore/adopt")
+			c.setup(t, s, dir)
+			head, before := run(t, dir, "rev-parse", "HEAD"), recordJSON(t, s)
+			a, err := applyAdoption(s, true)
+			if c.dryRun {
+				if err != nil || !strings.Contains(a.Refusal, c.want) {
+					t.Fatalf("dry run: %q %v", a.Refusal, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("dry run: %v", err)
+			}
+			if _, err := applyAdoption(s, false); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("apply: %v", err)
+			}
+			if run(t, dir, "rev-parse", "HEAD") != head || recordJSON(t, s) != before {
+				t.Fatal("a refused apply changed something")
+			}
+			if c.name == "no team size" || c.name == "unknown base" {
+				return // the stages read neither the team size nor a base about to be recorded
+			}
+			for _, stage := range []string{AdoptDocsStage, AdoptBaselineStage} {
+				if err := stageData(s, dir, stage); err == nil || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("%s: %v", stage, err)
+				}
+			}
+		})
+	}
+}
+
+// When handbook apply fails after the process values were committed, apply
+// says so, and running it again once the cause is fixed finishes the
+// handbook and records nothing new.
+func TestApplyAdoptionFinishesTheHandbookOnARerun(t *testing.T) {
+	s, dir := decidedAdoption(t)
+	run(t, dir, "switch", "-q", "-c", "chore/adopt")
+	arch := "handbook/foundation/architecture.md"
+	writeFile(t, dir, arch, "# Architecture\n")
+	a, err := applyAdoption(s, false)
+	if err == nil || a.ProcessCommit == "" || !strings.Contains(err.Error(), "not adopted: "+arch+" not committed") ||
+		!strings.Contains(err.Error(), "the process values are committed in "+shortSHA(a.ProcessCommit)+"; once the cause is fixed, run hrk project adopt apply demo-app again to finish the handbook") {
+		t.Fatalf("apply with a file not committed: %+v %v", a, err)
+	}
+	if rec := load(t, s); rec.Handbook == HandbookVersion {
+		t.Fatal("the handbook was adopted with a file not committed")
+	}
+	run(t, dir, "add", arch)
+	run(t, dir, "commit", "-q", "-m", "docs: architecture")
+	again, err := applyAdoption(s, false)
+	if err != nil || len(again.Values) != 0 || again.ProcessCommit != "" || again.Handbook.Commit == "" {
+		t.Fatalf("apply again: %+v %v", again, err)
+	}
+	if rec := load(t, s); rec.Handbook != HandbookVersion {
+		t.Errorf("handbook %d after the rerun", rec.Handbook)
+	}
+}
+
+// updateRecord changes the record of demo-app with f.
+func updateRecord(t *testing.T, s *state.Store, f func(r *Record)) {
+	t.Helper()
+	if _, err := Update(s, "demo-app", func(r *Record) error { f(r); return nil }); err != nil {
+		t.Fatal(err)
 	}
 }

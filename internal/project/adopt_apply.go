@@ -1,14 +1,18 @@
 package project
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/khuebt/herdr-runner-kit/internal/redact"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
@@ -93,12 +97,18 @@ type AdoptApplied struct {
 	// that holds them, "" when there were none or on a dry run.
 	Values        map[string]string
 	ProcessCommit string
+	// Replaced holds the committed value each recorded key had before,
+	// for the keys that held a different, non-empty one, such as a value
+	// set with process set after the gap was decided: the decided value
+	// replaces it.
+	Replaced map[string]string
 	// Other lists the decided gaps whose area is not a process key: the
 	// baseline runner writes them into the adoption baseline.
 	Other    []Gap
 	Handbook HandbookApply
 	// Refusal is why apply would refuse to commit in the main checkout as
-	// it is, such as being on the base branch; set on a dry run only.
+	// it is, such as being busy or on the base branch; set on a dry run
+	// only.
 	Refusal string
 }
 
@@ -139,10 +149,18 @@ func ApplyAdoption(ctx context.Context, s *state.Store, name string, dryRun bool
 			a.Other = append(a.Other, g)
 		}
 	}
+	a.Replaced = map[string]string{}
+	for k := range a.Values {
+		if old := strings.TrimSpace(committed[k]); old != "" {
+			a.Replaced[k] = old
+		}
+	}
 	merged := maps.Clone(committed)
 	maps.Copy(merged, a.Values)
 	if dryRun {
-		if err := goingLiveBase(ctx, p.Path, rec, committed, merged); err != nil {
+		if err := checkCheckout(ctx, s, p); err != nil {
+			a.Refusal = err.Error()
+		} else if err := goingLiveBase(ctx, p.Path, rec, committed, merged); err != nil {
 			a.Refusal = err.Error()
 		}
 		a.Handbook = HandbookApply{Project: name, Adopt: rec.Handbook < HandbookVersion}
@@ -164,6 +182,9 @@ func ApplyAdoption(ctx context.Context, s *state.Store, name string, dryRun bool
 		}
 		a.ProcessCommit = set.Commit
 		text := fmt.Sprintf("adoption decisions applied: recorded %s in %s", strings.Join(a.Keys(), ", "), ProcessPath)
+		if len(a.Replaced) > 0 {
+			text += fmt.Sprintf(", replacing the committed value of %s", strings.Join(slices.Sorted(maps.Keys(a.Replaced)), ", "))
+		}
 		if _, err := Update(s, name, func(r *Record) error {
 			r.Decisions = append(r.Decisions, Decision{At: stamp(time.Now()), Text: clip(text, maxNote)})
 			return nil
@@ -304,21 +325,69 @@ func gapsText(gaps []Gap) string {
 	return strings.Join(lines, "\n")
 }
 
-// baselineError refuses adopt finish while HEAD of root holds no adoption
-// baseline.
-func baselineError(ctx context.Context, root, name string) error {
-	_, ok, err := committedFile(ctx, root, AdoptionPath)
+// baselineError refuses adopt finish of rec's project while HEAD of root
+// holds no adoption baseline, or one that is not the baseline of this
+// adoption: one that still holds a placeholder of its template, whose
+// front matter adopted-at is not a commit of HEAD's history, or that was
+// last committed before a gap was last decided, so it may list the gaps
+// as they were decided before.
+func baselineError(ctx context.Context, root string, rec Record) error {
+	name := rec.Name
+	rewrite := fmt.Sprintf("write it again on this branch: hrk project run %s --project %s, then retry once its runner has committed it", AdoptBaselineStage, name)
+	data, ok, err := committedFile(ctx, root, AdoptionPath)
 	switch {
 	case err != nil:
 		return fmt.Errorf("look for the adoption baseline %s: %w", AdoptionPath, err)
-	case ok:
+	case !ok:
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(AdoptionPath))); err == nil {
+			return fmt.Errorf("the adoption baseline %s of %s is not committed; commit it on this branch, then retry", AdoptionPath, name)
+		}
+		return fmt.Errorf("%s has no adoption baseline (%s) committed; write it on a branch other than the base: hrk project run %s --project %s, then retry once its runner has committed it",
+			name, AdoptionPath, AdoptBaselineStage, name)
+	case bytes.Contains(data, []byte("<commit")):
+		return fmt.Errorf("the adoption baseline %s of %s still holds a <commit …> placeholder of its template; %s", AdoptionPath, name, rewrite)
+	}
+	var meta struct {
+		AdoptedAt string `yaml:"adopted-at"`
+	}
+	front, _, err := splitFrontMatter(data)
+	if err == nil {
+		err = yaml.Unmarshal(front, &meta)
+	}
+	at := strings.TrimSpace(meta.AdoptedAt)
+	if err != nil || !commitSHA.MatchString(at) {
+		return fmt.Errorf("the adoption baseline %s of %s has no adopted-at commit in its front matter, such as adopted-at: 1a2b3c4d, the merge base of HEAD and the base branch; %s", AdoptionPath, name, rewrite)
+	}
+	if _, err := git(ctx, root, "rev-parse", "--verify", "-q", at+"^{commit}"); err != nil {
+		return fmt.Errorf("adopted-at %s of the adoption baseline %s of %s is no commit of %s; %s", at, AdoptionPath, name, root, rewrite)
+	}
+	if _, err := git(ctx, root, "merge-base", "--is-ancestor", at, "HEAD"); err != nil {
+		return fmt.Errorf("adopted-at %s of the adoption baseline %s of %s is not in the history of HEAD; %s", at, AdoptionPath, name, rewrite)
+	}
+	var decided time.Time
+	if rec.Adoption != nil {
+		for _, g := range rec.Adoption.Gaps {
+			if g.At.After(decided) {
+				decided = g.At
+			}
+		}
+	}
+	if decided.IsZero() {
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(AdoptionPath))); err == nil {
-		return fmt.Errorf("the adoption baseline %s of %s is not committed; commit it on this branch, then retry", AdoptionPath, name)
+	out, err := git(ctx, root, "log", "-1", "--format=%ct", "HEAD", "--", ":(literal)"+AdoptionPath)
+	if err != nil {
+		return fmt.Errorf("read the commit of the adoption baseline %s: %w", AdoptionPath, err)
 	}
-	return fmt.Errorf("%s has no adoption baseline (%s) committed; write it on a branch other than the base: hrk project run %s --project %s, then retry once its runner has committed it",
-		name, AdoptionPath, AdoptBaselineStage, name)
+	committed, err := strconv.ParseInt(out, 10, 64)
+	if err != nil {
+		return fmt.Errorf("read the commit time of the adoption baseline %s: %q", AdoptionPath, out)
+	}
+	if committed < decided.Unix() {
+		return fmt.Errorf("the adoption baseline %s of %s was committed on %s, before a gap was last decided on %s, so it may list the gaps as they were decided before; %s",
+			AdoptionPath, name, time.Unix(committed, 0).Local().Format(time.DateTime), decided.Local().Format(time.DateTime), rewrite)
+	}
+	return nil
 }
 
 // ReadAdoption fills what the status of a project whose adoption is under
@@ -342,16 +411,26 @@ func (r *Report) ReadAdoption(ctx context.Context, root string) {
 }
 
 // AsBuiltWarning says which sections of the as-built description of
-// project name in root are stale, or why they cannot be checked; "" when
-// HEAD holds no description or none is stale.
+// project name in root are stale, why they cannot be checked, why built-on
+// is not a commit of HEAD's history and which sections cite more evidence
+// files than one check compares; "" when HEAD holds no description or none
+// of that holds. Cited files the repository does not hold are left to
+// adopt stale: they make no section stale.
 func AsBuiltWarning(ctx context.Context, root, name string) string {
 	st, err := CheckAsBuilt(ctx, root)
-	switch {
-	case err != nil:
+	if err != nil {
 		return fmt.Sprintf("%s cannot be checked: %s", AsBuiltPath, oneLine(err.Error()))
-	case len(st.Stale) == 0:
-		return ""
 	}
-	return fmt.Sprintf("%s has %d stale section(s) (%s); see hrk project adopt stale %s",
-		AsBuiltPath, len(st.Stale), capped(st.StaleTitles()), name)
+	var parts []string
+	if len(st.Stale) > 0 {
+		parts = append(parts, fmt.Sprintf("%s has %d stale section(s) (%s); see hrk project adopt stale %s",
+			AsBuiltPath, len(st.Stale), capped(st.StaleTitles()), name))
+	}
+	if st.Warning != "" {
+		parts = append(parts, st.Warning)
+	}
+	if len(st.Cut) > 0 {
+		parts = append(parts, fmt.Sprintf("%s cites more than %d evidence files; unchecked past them: %s", AsBuiltPath, MaxEvidenceFiles, capped(st.Cut)))
+	}
+	return strings.Join(parts, "; ")
 }

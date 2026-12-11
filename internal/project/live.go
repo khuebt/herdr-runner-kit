@@ -290,7 +290,7 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 	if err := RequireProcess(ctx, p.Path, live); err != nil {
 		return AdoptFinished{}, err
 	}
-	if err := baselineError(ctx, p.Path, name); err != nil {
+	if err := baselineError(ctx, p.Path, rec); err != nil {
 		return AdoptFinished{}, err
 	}
 	// Refuse early, under no lock, so the mode is not left recorded but
