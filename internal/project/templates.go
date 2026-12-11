@@ -451,15 +451,12 @@ func liveWriteRules(ctx context.Context, root string, values map[string]string) 
 		if it.Kind != KindFile {
 			continue
 		}
-		v := strings.TrimSpace(values[it.Key])
-		safe := safeRecordedPath(it, v)
 		if slices.Contains(kitWrittenFiles, it.Key) {
-			if !safe {
-				v = it.Paths[0]
-			}
-			w.KitFiles = append(w.KitFiles, v)
+			w.KitFiles = append(w.KitFiles, kitFilePath(it, values))
 			continue
 		}
+		v := strings.TrimSpace(values[it.Key])
+		safe := safeRecordedPath(it, v)
 		if safe && !slices.Contains(recorded, v) {
 			recorded = append(recorded, v)
 		}

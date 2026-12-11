@@ -325,7 +325,7 @@ func TestStatusOfALiveProject(t *testing.T) {
 	r.BaseWarning = "the kit does not know the base branch of demo-app, so every commit point refuses: no branch.base is recorded"
 	text := r.Text()
 	for _, want := range []string{
-		"records not yet committed: 2\nwarning: a live project's record changes are committed when you run hrk project adopt finish demo-app on a branch other than the base\n",
+		"records not yet committed: 2\nwarning: a live project's record changes are committed when you run hrk project request sync --project demo-app on a branch other than the base\n",
 		"mode: live, adopted at c920f4b0d2a0 on 2026-12-11\nwarning: the kit does not know the base branch of demo-app, so every commit point refuses: no branch.base is recorded\n",
 	} {
 		if !strings.Contains(text, want) {

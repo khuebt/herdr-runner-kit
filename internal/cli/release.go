@@ -1,0 +1,145 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/khuebt/herdr-runner-kit/internal/project"
+)
+
+func newProjectRequestSyncCommand() *cobra.Command {
+	var name string
+	cmd := &cobra.Command{
+		Use:   "sync",
+		Short: "Commit the cards of requests without code, and the backlog, on the current branch",
+		Long: "sync commits, on the current branch of a live project's main checkout, the card of every " +
+			"request in backlog or rejected, which gets no code to carry its card, with the kit's rendered " +
+			"records: the backlog, whose Requests table lists every request, the snapshot and the " +
+			"decisions. A card already in the checkout at " + project.RequestsDir + "/<KEY>.md is committed " +
+			"as it is; else the draft the request's runner wrote in its out folder is copied there first, " +
+			"refused when it names another key or looks like it holds a secret or contact details. The " +
+			"backlog and changelog are files only the kit writes, so runners on parallel branches never " +
+			"conflict over them. It refuses on the base branch, on a detached HEAD and while the checkout " +
+			"is busy. It is a live project's records commit point.",
+		Example: `  git switch -c chore/GCD-30-backlog && hrk project request sync`,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+				return err
+			}
+			store, p, err := openProject(name)
+			if err != nil {
+				return err
+			}
+			synced, err := project.SyncRequests(cmd.Context(), store, p.Name)
+			out := cmd.OutOrStdout()
+			for _, key := range synced.Copied {
+				fmt.Fprintf(out, "%s: copied the draft card of its request runner to %s\n", key, project.RequestCardPath(key))
+			}
+			if err != nil {
+				return err
+			}
+			for _, key := range synced.Missing {
+				fmt.Fprintf(out, "warning: %s has no card in the checkout and its request runner left no draft; write %s and run sync again\n",
+					key, project.RequestCardPath(key))
+			}
+			cards := "no request card"
+			if len(synced.Cards) > 0 {
+				cards = fmt.Sprintf("%d request card(s)", len(synced.Cards))
+			}
+			if synced.Commit == "" {
+				_, err = fmt.Fprintf(out, "%s: the records and %s were already committed\n", p.Name, cards)
+				return err
+			}
+			_, err = fmt.Fprintf(out, "%s: committed the records and %s as %s\n", p.Name, cards, shortCommit(synced.Commit))
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&name, "project", "", projectFlagHelp)
+	return cmd
+}
+
+func newProjectReleaseCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "release",
+		Short: "Release the merged requests of a live project",
+		Args:  cobra.NoArgs,
+	}
+	cmd.AddCommand(newProjectReleaseNotesCommand())
+	return cmd
+}
+
+func newProjectReleaseNotesCommand() *cobra.Command {
+	var name, version, date string
+	cmd := &cobra.Command{
+		Use:   "notes --version VERSION [--date YYYY-MM-DD]",
+		Short: "Write the changelog block of a release from the merged requests' cards",
+		Long: "notes releases every merged request of a live project. It reads the Changelog line " +
+			"section of each one's card, " + project.RequestsDir + "/<KEY>.md in the checkout, and " +
+			"refuses, naming them, while a card is missing or has no line. It drops the lines that say " +
+			"\"internal\", takes every ticket key out of the rest, and writes them under " +
+			"\"## <version> — <date>\" at the top of the changelog (files.changelog, else CHANGELOG.md), " +
+			"above its first release heading. It records the requests released and commits the changelog " +
+			"with the rendered records, the backlog among them, on the current branch; it refuses on the " +
+			"base branch, on a detached HEAD, while the checkout is busy, while the changelog has local " +
+			"changes and for a version already released. When the process value release.notes names the " +
+			"repository's own release tool instead of kit, it prints the lines for that tool, records the " +
+			"requests released and edits no file. Edit the wording in the pull request.",
+		Example: `  hrk project release notes --version v1.3.0
+  hrk project release notes --version v1.3.1 --date 2026-12-14`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+				return err
+			}
+			if strings.TrimSpace(version) == "" {
+				return errors.New("name the release with --version, such as v1.3.0")
+			}
+			o := project.ReleaseOptions{Version: version, Now: time.Now()}
+			if date != "" {
+				d, err := time.ParseInLocation(time.DateOnly, strings.TrimSpace(date), time.Local)
+				if err != nil {
+					return fmt.Errorf("--date %q: want a day such as 2026-12-12", date)
+				}
+				o.Date = d
+			}
+			store, p, err := openProject(name)
+			if err != nil {
+				return err
+			}
+			n, err := project.ReleaseNotes(cmd.Context(), store, p.Name, o)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if n.Tool != "" {
+				fmt.Fprintf(out, "%s keeps its own release tool (release.notes: %s), so the kit edits no file; give it these lines for %s, %s:\n",
+					p.Name, n.Tool, n.Version, n.Date)
+			} else {
+				fmt.Fprintf(out, "%s: wrote %d line(s) under ## %s — %s at the top of %s and committed it with the records as %s\n",
+					p.Name, len(n.Lines), n.Version, n.Date, n.Changelog, shortCommit(n.Commit))
+			}
+			for _, l := range n.Lines {
+				fmt.Fprintf(out, "- %s\n", l)
+			}
+			fmt.Fprintf(out, "released: %s\n", strings.Join(n.Released, ", "))
+			if len(n.Internal) > 0 {
+				fmt.Fprintf(out, "internal, left out of the changelog: %s\n", strings.Join(n.Internal, ", "))
+			}
+			if n.Tool != "" {
+				fmt.Fprintf(out, "the backlog shows them released with the next hrk project request sync --project %s\n", p.Name)
+			}
+			return nil
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&name, "project", "", projectFlagHelp)
+	f.StringVar(&version, "version", "", "version of the release, such as v1.3.0")
+	f.StringVar(&date, "date", "", "day of the release, YYYY-MM-DD (default: today)")
+	return cmd
+}

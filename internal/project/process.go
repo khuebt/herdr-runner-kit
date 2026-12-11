@@ -168,6 +168,11 @@ var Checklist = []ProcessItem{
 		Example: "release/<date> branch, tag vX.Y.Z, changelog entry", Levels: [3]string{should, should, must},
 	},
 	{
+		// Optional: unset, the kit writes the changelog of a live project.
+		Key: releaseNotesKey, Kind: KindValue, Title: "who writes the changelog at a release: kit, or the command of the repository's own release tool",
+		Example: "pnpm release:prepare",
+	},
+	{
 		Key: "release.branch-pattern", Kind: KindValue, Title: "release branch name pattern, or none when releases ship from the base branch",
 		Example: "release/<date>", Levels: [3]string{"", should, should},
 	},

@@ -131,7 +131,7 @@ func TestProjectRequest(t *testing.T) {
 		t.Errorf("done event: %+v", last)
 	}
 	got, err := runCLI("project", "request", "set", "GCD-25", "ready", "--project", "demo-app", "--by", "Lan")
-	if err != nil || !strings.Contains(got, "request GCD-25 of demo-app is ready (small, fix); committed when you run hrk project adopt finish demo-app") {
+	if err != nil || !strings.Contains(got, "request GCD-25 of demo-app is ready (small, fix); committed when you run hrk project request sync --project demo-app") {
 		t.Fatalf("request set: %q %v", got, err)
 	}
 	got, err = runCLI("project", "request", "list", "--project", "demo-app")

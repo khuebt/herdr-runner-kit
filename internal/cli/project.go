@@ -39,7 +39,7 @@ func newProjectCommand() *cobra.Command {
 		newProjectDecideCommand(), newProjectCRCommand(), newProjectBacklogCommand(), newProjectDepCommand(),
 		newProjectMilestoneCommand(), newProjectGraduateCommand(),
 		newProjectCheckCommand(), newProjectProcessCommand(), newProjectTeamCommand(), newProjectHandbookCommand(),
-		newProjectAdoptCommand(), newProjectRequestCommand(), newProjectInitiativeCommand())
+		newProjectAdoptCommand(), newProjectRequestCommand(), newProjectInitiativeCommand(), newProjectReleaseCommand())
 	return cmd
 }
 
@@ -754,7 +754,7 @@ func newProjectShareCommand() *cobra.Command {
 		Long: "share records your choice in the project's record and decision log. Runners " +
 			"never share outside the machine unless you switched that share on here: " +
 			"environment variables, notes and files cannot switch it on. The record is " +
-			"committed with the next gate outcome; on a live project, when hrk project adopt finish runs again.",
+			"committed with the next gate outcome; on a live project, with the next hrk project request sync or release notes.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
@@ -1022,7 +1022,7 @@ func newProjectDecideCommand() *cobra.Command {
 		Short: "Keep a decision of yours in the project's decision log",
 		Long: "decide reads one decision from stdin and keeps it in the kit's record of the " +
 			"project. It reaches decisions.md with the next gate outcome or milestone commit; on a " +
-			"live project, when hrk project adopt finish runs again.",
+			"live project, with the next hrk project request sync or release notes.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
@@ -1108,7 +1108,7 @@ func newProjectCRDecideCommand() *cobra.Command {
 			"after the pack was approved needs a new pack approval before the next milestone " +
 			"starts; the running milestone and graduation go on. Nothing is committed: the record " +
 			"reaches the repository with the next gate outcome or milestone; on a live project, " +
-			"when hrk project adopt finish runs again.",
+			"with the next hrk project request sync or release notes.",
 		Example: `  hrk project cr decide 3 next
   hrk project cr decide CR-4 now --blocking --note "the launch needs it"`,
 		Args:      cobra.ExactArgs(2),
@@ -1177,7 +1177,7 @@ func newProjectBacklogCommand() *cobra.Command {
 		Short: "Add an idea to the project's backlog",
 		Long: "backlog add keeps the idea read from stdin as the next backlog item. No runner " +
 			"starts and nothing is committed: backlog.md is written with the next gate outcome or milestone; " +
-			"on a live project, when hrk project adopt finish runs again.",
+			"on a live project, with the next hrk project request sync or release notes.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
@@ -1230,7 +1230,7 @@ func newProjectDepAddCommand() *cobra.Command {
 		Long: "dep add records the dependency as needed. --secret-location names where a secret " +
 			"is kept, such as \"1Password: payments sandbox\"; a value that looks like a secret is " +
 			"refused. Nothing is committed until the next gate outcome or milestone; on a live " +
-			"project, until hrk project adopt finish runs again.",
+			"project, until the next hrk project request sync or release notes.",
 		Example: `  hrk project dep add "Payment sandbox keys" --owner vendor --milestone M2 --secret-location "1Password: payments sandbox"`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

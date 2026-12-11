@@ -1,0 +1,388 @@
+package project
+
+import (
+	"context"
+	"flag"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/khuebt/herdr-runner-kit/internal/state"
+)
+
+var updateGolden = flag.Bool("update-golden", false, "rewrite the golden files of the backlog and changelog tests")
+
+// golden compares got with testdata/name, or rewrites the file with
+// -update-golden.
+func golden(t *testing.T, name, got string) {
+	t.Helper()
+	path := filepath.Join("testdata", name)
+	if *updateGolden {
+		if err := os.MkdirAll("testdata", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%v (run go test -run %s -update-golden to write it)", err, t.Name())
+	}
+	if got != string(want) {
+		t.Errorf("%s differs:\n%s\nwant:\n%s", name, got, want)
+	}
+}
+
+var releaseDay = time.Date(2026, 12, 12, 0, 0, 0, 0, time.Local)
+
+func TestRenderBacklogRequests(t *testing.T) {
+	rec := NewRecord("demo-app")
+	rec.Mode = ModeLive
+	rec.Adoption = &Adoption{Commit: "abc", At: adoptedAt}
+	rec.Backlog = []BacklogItem{
+		{ID: "B1", Text: "Dark mode", At: requestAt, Status: BacklogOpen},
+		{ID: "B2", Text: "Export chats", At: requestAt, Status: BacklogPlanned, To: "GCD-30"},
+	}
+	rec.Requests = []Request{
+		{Key: "GCD-30", Title: "Export chats", Class: "medium", Status: RequestBacklog, Source: "B2", Opened: requestAt},
+		{Key: "GCD-9", Title: "Fix | pipe in title", Class: "small", Route: RouteFix, Status: RequestReleased, Source: "Jira GCD-9", Opened: requestAt},
+		{Key: "GCD-10", Title: "Filter chats by agent", Class: "small", Route: RouteFix, Status: RequestMerged, Source: "Jira GCD-10; chat", Opened: requestAt},
+		{Key: "GCD-11", Status: RequestIntake},
+		{Key: "GCD-12", Title: "Old import", Status: RequestReleased, Opened: requestAt},
+	}
+	rec.Decisions = []Decision{{At: requestAt, Text: releasedText("v1.2.0", "2026-12-01", []string{"GCD-9"})}}
+	golden(t, "backlog-live.golden", render(t, rec, BacklogPath))
+
+	// A live project without requests yet says so; a project made by new
+	// keeps its backlog as it was.
+	rec.Requests, rec.Backlog = nil, nil
+	if got := render(t, rec, BacklogPath); !strings.Contains(got, "## Requests\n\nNone yet.\n\n## Ideas\n\nEmpty.\n") {
+		t.Errorf("empty live backlog:\n%s", got)
+	}
+	if got := render(t, NewRecord("demo-app"), BacklogPath); strings.Contains(got, "## ") {
+		t.Errorf("a project that is not live got the request table:\n%s", got)
+	}
+}
+
+func TestPrependRelease(t *testing.T) {
+	old := "# Changelog\n\nAll notable changes.\n\n## [1.2.0](https://example.com/compare) (2026-12-01)\n\n- Earlier change.\n"
+	got, err := prependRelease([]byte(old), "v1.3.0", "2026-12-12", []string{"Filter chats by agent.", "Faster search."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "changelog-prepend.golden", string(got))
+
+	if got, _ := prependRelease(nil, "v1.0.0", "2026-12-12", nil); string(got) != "# Changelog\n\n## v1.0.0 — 2026-12-12\n\n- No changes for users.\n" {
+		t.Errorf("new changelog:\n%s", got)
+	}
+	if got, _ := prependRelease([]byte("# Changes\n\nNothing yet.\n"), "v1.0.0", "2026-12-12", []string{"First."}); string(got) != "# Changes\n\nNothing yet.\n\n## v1.0.0 — 2026-12-12\n\n- First.\n" {
+		t.Errorf("changelog without a release:\n%s", got)
+	}
+	for _, v := range []string{"v1.2.0", "1.2.0"} {
+		if _, err := prependRelease([]byte(old), v, "2026-12-12", nil); err == nil || !strings.Contains(err.Error(), "already has a heading") {
+			t.Errorf("%s again: %v", v, err)
+		}
+	}
+}
+
+func TestCardChangelogDropsInternalLinesAndTicketKeys(t *testing.T) {
+	keys := ticketKeys(Record{Requests: []Request{{Key: "OPS-3"}}}, map[string]string{"jira.key": "GCD"})
+	for _, c := range []struct {
+		name, section string
+		want          []string
+	}{
+		{"one sentence", "Filter chats by the agent in charge (GCD-25).", []string{"Filter chats by the agent in charge."}},
+		{"key first", "\"GCD-25: Filter chats.\"", []string{"Filter chats."}},
+		{"bullets", "- [GCD-25] Filter chats.\n- internal: refactor the query\n* Faster search for OPS-3 users,\n  on every page.", []string{"Filter chats.", "Faster search for users, on every page."}},
+		{"internal", "internal", nil},
+		{"internal with a reason", "Internal (refactor only).", nil},
+		{"keys of other trackers stay", "Checksums now use SHA-256.", []string{"Checksums now use SHA-256."}},
+		{"template left as it is", "One sentence for the product's users, or \"internal\" when users see no change.", nil},
+		{"empty", "", nil},
+	} {
+		card := "---\nkey: GCD-25\n---\n## Request\nWhy.\n\n## Changelog line\n" + c.section + "\n\n## Verification\ngo test ./...\n"
+		var got []string
+		for _, e := range cardChangelog([]byte(card)) {
+			if internalLine(e) {
+				continue
+			}
+			if line := stripTicketKeys(e, keys); line != "" {
+				got = append(got, line)
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	if got := cardChangelog([]byte("## Request\nno changelog section\n")); got != nil {
+		t.Errorf("a card without the section: %q", got)
+	}
+}
+
+// releaseProject is requestProject with requests GCD-9, GCD-10 and GCD-12
+// merged and GCD-11 in review, and the cards of the merged ones committed
+// on main, the base; the checkout is on release/v1.3.0, cut from main.
+func releaseProject(t *testing.T) (*state.Store, state.Project, string) {
+	t.Helper()
+	s, p, dir := requestProject(t)
+	addRequests(t, s,
+		Request{Key: "GCD-10", Title: "Filter chats", Status: RequestMerged, Opened: requestAt},
+		Request{Key: "GCD-9", Title: "Search", Status: RequestMerged, Opened: requestAt},
+		Request{Key: "GCD-11", Title: "Not yet", Status: RequestInReview, Opened: requestAt},
+		Request{Key: "GCD-12", Title: "Refactor", Status: RequestMerged, Opened: requestAt},
+	)
+	commitCard(t, dir, "GCD-9", "Search finds chats by customer name (GCD-9).")
+	commitCard(t, dir, "GCD-10", "- GCD-10: Filter chats by the agent in charge.\n- internal: new index")
+	commitCard(t, dir, "GCD-12", "internal")
+	writeFile(t, dir, "CHANGELOG.md", "# Changelog\n\n## v1.2.0 — 2026-12-01\n\n- Earlier change.\n")
+	run(t, dir, "add", "CHANGELOG.md")
+	run(t, dir, "commit", "-q", "-m", "docs: changelog")
+	run(t, dir, "switch", "-q", "-c", "release/v1.3.0")
+	return s, p, dir
+}
+
+func addRequests(t *testing.T, s *state.Store, reqs ...Request) {
+	t.Helper()
+	if _, err := Update(s, "demo-app", func(r *Record) error {
+		r.Requests = append(r.Requests, reqs...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func cardText(key, line string) string {
+	return "---\nkey: " + key + "\ntitle: t\n---\n## Request\nWhy.\n\n## Changelog line\n" + line + "\n\n## Verification\ngo test ./...\n"
+}
+
+func commitCard(t *testing.T, dir, key, line string) {
+	t.Helper()
+	writeFile(t, dir, RequestCardPath(key), cardText(key, line))
+	run(t, dir, "add", RequestCardPath(key))
+	run(t, dir, "commit", "-q", "-m", "docs: card of "+key)
+}
+
+func releaseNotes(s *state.Store, version string) (ReleaseNoted, error) {
+	return ReleaseNotes(context.Background(), s, "demo-app", ReleaseOptions{Version: version, Date: releaseDay, Now: requestAt})
+}
+
+func TestReleaseNotes(t *testing.T) {
+	s, _, dir := releaseProject(t)
+	n, err := releaseNotes(s, "v1.3.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(n.Released, []string{"GCD-9", "GCD-10", "GCD-12"}) || !slices.Equal(n.Internal, []string{"GCD-12"}) ||
+		n.Changelog != "CHANGELOG.md" || n.Tool != "" || n.Commit == "" || n.Date != "2026-12-12" {
+		t.Fatalf("noted %+v", n)
+	}
+	changelog := readFile(t, dir, "CHANGELOG.md")
+	golden(t, "changelog-release.golden", changelog)
+	if strings.Contains(changelog, "GCD-") || strings.Contains(changelog, "index") {
+		t.Errorf("the changelog holds a ticket key or an internal line:\n%s", changelog)
+	}
+	if got := run(t, dir, "show", "--name-only", "--format=%s", "HEAD"); !strings.Contains(got, "docs(changelog): release notes for v1.3.0") ||
+		!strings.Contains(got, "CHANGELOG.md") || !strings.Contains(got, BacklogPath) || !strings.Contains(got, SnapshotPath) {
+		t.Errorf("release commit:\n%s", got)
+	}
+	if run(t, dir, "status", "--porcelain") != "" {
+		t.Errorf("left changes: %s", run(t, dir, "status", "--porcelain"))
+	}
+	rec, err := Load(s, "demo-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range rec.Requests {
+		want := RequestReleased
+		if q.Key == "GCD-11" {
+			want = RequestInReview
+		}
+		if q.Status != want {
+			t.Errorf("%s is %s, want %s", q.Key, q.Status, want)
+		}
+	}
+	if rec.Pending != 0 {
+		t.Errorf("pending = %d after the release commit", rec.Pending)
+	}
+	backlog := readFile(t, dir, BacklogPath)
+	if !strings.Contains(backlog, "| [GCD-10](requests/GCD-10.md) | Filter chats | - | released | - | 2026-12-11 | v1.3.0 (2026-12-12) |") ||
+		!strings.Contains(backlog, "| [GCD-11](requests/GCD-11.md) | Not yet | - | in-review | - | 2026-12-11 | - |") {
+		t.Errorf("backlog:\n%s", backlog)
+	}
+
+	// Nothing is left to release, and a version is released once.
+	if _, err := releaseNotes(s, "v1.3.1"); err == nil || !strings.Contains(err.Error(), "no merged request") {
+		t.Errorf("second release: %v", err)
+	}
+	addRequests(t, s, Request{Key: "GCD-13", Status: RequestMerged})
+	if _, err := releaseNotes(s, "v1.3.0"); err == nil || !strings.Contains(err.Error(), "v1.3.0 of demo-app was released on 2026-12-12") {
+		t.Errorf("same version: %v", err)
+	}
+}
+
+func TestReleaseNotesRefusals(t *testing.T) {
+	s, _, dir := releaseProject(t)
+	refused := func(what, want string) {
+		t.Helper()
+		before, head := recordJSON(t, s), run(t, dir, "rev-parse", "HEAD")
+		changelog := readFile(t, dir, "CHANGELOG.md")
+		_, err := releaseNotes(s, "v1.3.0")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", what, err)
+		}
+		if recordJSON(t, s) != before || run(t, dir, "rev-parse", "HEAD") != head || readFile(t, dir, "CHANGELOG.md") != changelog {
+			t.Errorf("%s changed the record, the changelog or HEAD", what)
+		}
+	}
+	run(t, dir, "switch", "-q", "main")
+	refused("on the base branch", "on the base branch main")
+	run(t, dir, "switch", "-q", "--detach", "HEAD")
+	refused("on a detached HEAD", "detached HEAD")
+	run(t, dir, "switch", "-q", "release/v1.3.0")
+
+	writeFile(t, dir, "CHANGELOG.md", "# Changelog\n\nedited by hand\n")
+	refused("with local changes", "CHANGELOG.md has local changes")
+	run(t, dir, "checkout", "--", "CHANGELOG.md")
+
+	for _, v := range []string{"", "next", "v1 3", "../v1"} {
+		if _, err := releaseNotes(s, v); err == nil || !strings.Contains(err.Error(), "--version") {
+			t.Errorf("version %q: %v", v, err)
+		}
+	}
+
+	// A merged request whose card this branch lacks, or whose card has no
+	// line, is named.
+	addRequests(t, s, Request{Key: "GCD-20", Status: RequestMerged})
+	writeFile(t, dir, RequestCardPath("GCD-21"), "---\nkey: GCD-21\n---\n## Request\nNo line.\n")
+	addRequests(t, s, Request{Key: "GCD-21", Status: RequestMerged})
+	refused("without cards", "merged request(s) GCD-20, GCD-21 is not in this checkout")
+}
+
+func TestReleaseNotesWithTheRepositorysOwnTool(t *testing.T) {
+	s, _, dir := releaseProject(t)
+	run(t, dir, "switch", "-q", "main")
+	values, err := CommittedProcess(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values[releaseNotesKey] = "pnpm release:prepare"
+	data, err := RenderProcess(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, ProcessPath, string(data))
+	run(t, dir, "commit", "-q", "-am", "docs: own release tool")
+	head, changelog := run(t, dir, "rev-parse", "HEAD"), readFile(t, dir, "CHANGELOG.md")
+
+	// No file is edited, so it runs on the base branch too.
+	n, err := releaseNotes(s, "v1.3.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Tool != "pnpm release:prepare" || n.Changelog != "" || n.Commit != "" ||
+		!slices.Equal(n.Lines, []string{"Search finds chats by customer name.", "Filter chats by the agent in charge."}) {
+		t.Fatalf("noted %+v", n)
+	}
+	if run(t, dir, "rev-parse", "HEAD") != head || readFile(t, dir, "CHANGELOG.md") != changelog || run(t, dir, "status", "--porcelain") != "" {
+		t.Error("the kit edited the repository of a project with its own release tool")
+	}
+	rec, err := Load(s, "demo-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q, _ := findRequest(&rec, "GCD-9"); q.Status != RequestReleased {
+		t.Errorf("GCD-9 is %s", q.Status)
+	}
+	if got := releases(rec)["GCD-10"]; got != "v1.3.0 (2026-12-12)" {
+		t.Errorf("release of GCD-10 = %q", got)
+	}
+}
+
+func TestSyncRequests(t *testing.T) {
+	s, _, dir := requestProject(t)
+	ctx := context.Background()
+	addRequests(t, s,
+		Request{Key: "GCD-31", Title: "Later", Status: RequestBacklog, Opened: requestAt},
+		Request{Key: "GCD-30", Title: "No", Status: RequestRejected, Opened: requestAt},
+		Request{Key: "GCD-32", Title: "Undrafted", Status: RequestBacklog, Opened: requestAt},
+		Request{Key: "GCD-33", Title: "In work", Status: RequestInProgress, Opened: requestAt},
+	)
+	// GCD-31's card waits in its request runner's out folder; GCD-30's is
+	// in the checkout already, as the user wrote it.
+	tk := requestRunner(t, s, "GCD-31")
+	writeFile(t, filepath.Join(s.TaskDir(tk.ID), "out"), "GCD-31.md", cardText("GCD-31", "internal"))
+	writeFile(t, dir, RequestCardPath("GCD-30"), cardText("GCD-30", "internal"))
+	writeFile(t, dir, RequestCardPath("GCD-33"), cardText("GCD-33", "internal"))
+
+	before := recordJSON(t, s)
+	head := run(t, dir, "rev-parse", "HEAD")
+	if _, err := SyncRequests(ctx, s, "demo-app"); err == nil || !strings.Contains(err.Error(), "on the base branch main") {
+		t.Errorf("sync on the base branch: %v", err)
+	}
+	if run(t, dir, "rev-parse", "HEAD") != head || recordJSON(t, s) != before {
+		t.Error("a refused sync changed HEAD or the record")
+	}
+	if _, err := os.Stat(filepath.Join(dir, RequestCardPath("GCD-31"))); err == nil {
+		t.Error("a refused sync copied a draft card")
+	}
+
+	run(t, dir, "switch", "-q", "-c", "chore/GCD-31-backlog")
+	synced, err := SyncRequests(ctx, s, "demo-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(synced.Cards, []string{RequestCardPath("GCD-30"), RequestCardPath("GCD-31")}) ||
+		!slices.Equal(synced.Copied, []string{"GCD-31"}) || !slices.Equal(synced.Missing, []string{"GCD-32"}) || synced.Commit == "" {
+		t.Fatalf("synced %+v", synced)
+	}
+	files := run(t, dir, "show", "--name-only", "--format=%s", "HEAD")
+	for _, want := range []string{"docs(project): sync requests", RequestCardPath("GCD-30"), RequestCardPath("GCD-31"), BacklogPath, SnapshotPath} {
+		if !strings.Contains(files, want) {
+			t.Errorf("sync commit lacks %s:\n%s", want, files)
+		}
+	}
+	if strings.Contains(files, "GCD-33") || strings.Contains(files, "original") {
+		t.Errorf("sync committed a card of a request with code, or a brief:\n%s", files)
+	}
+	if backlog := readFile(t, dir, BacklogPath); !strings.Contains(backlog, "| [GCD-31](requests/GCD-31.md) | Later | - | backlog |") {
+		t.Errorf("backlog:\n%s", backlog)
+	}
+	if again, err := SyncRequests(ctx, s, "demo-app"); err != nil || again.Commit != "" {
+		t.Errorf("second sync: %+v %v", again, err)
+	}
+}
+
+func TestSyncRequestsRefusesADraftCardItCannotCommit(t *testing.T) {
+	s, _, dir := requestProject(t)
+	addRequests(t, s, Request{Key: "GCD-31", Status: RequestBacklog}, Request{Key: "GCD-34", Status: RequestRejected})
+	run(t, dir, "switch", "-q", "-c", "chore/backlog")
+	tk := requestRunner(t, s, "GCD-31")
+	writeFile(t, filepath.Join(s.TaskDir(tk.ID), "out"), "GCD-31.md", cardText("GCD-31", "Call +84 912 345 678 for access."))
+	if _, err := SyncRequests(context.Background(), s, "demo-app"); err == nil || !strings.Contains(err.Error(), "contact details") ||
+		!strings.Contains(err.Error(), RequestCardPath("GCD-31")) {
+		t.Errorf("draft with a phone: %v", err)
+	}
+	tk = requestRunner(t, s, "GCD-34")
+	writeFile(t, filepath.Join(s.TaskDir(tk.ID), "out"), "GCD-34.md", cardText("GCD-35", "internal"))
+	writeFile(t, dir, RequestCardPath("GCD-31"), cardText("GCD-31", "internal"))
+	if _, err := SyncRequests(context.Background(), s, "demo-app"); err == nil || !strings.Contains(err.Error(), `names key "GCD-35"`) {
+		t.Errorf("draft of another key: %v", err)
+	}
+	if got := run(t, dir, "log", "--format=%s", "-1"); strings.Contains(got, "sync requests") {
+		t.Error("a refused sync committed")
+	}
+}
+
+func readFile(t *testing.T, dir, rel string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}

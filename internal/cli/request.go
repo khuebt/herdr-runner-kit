@@ -89,7 +89,7 @@ func newProjectRequestCommand() *cobra.Command {
 	f.StringVar(&run.Agent, "agent", "", "agent spec harness[:model[:effort]], overriding the report kind's default")
 	f.StringVar(&run.ClaudeConfig, "claude-config", "", "Claude config folder of a Claude runner, as a path or a name such as claude2")
 	f.StringVar(&run.Language, "language", "", "language of the runner's report summaries and questions")
-	cmd.AddCommand(newProjectRequestStartCommand(), newProjectRequestSetCommand(), newProjectRequestListCommand())
+	cmd.AddCommand(newProjectRequestStartCommand(), newProjectRequestSetCommand(), newProjectRequestListCommand(), newProjectRequestSyncCommand())
 	return cmd
 }
 
@@ -337,7 +337,7 @@ func newProjectRequestSetCommand() *cobra.Command {
 			"initiative route, and the request runner must have reported. rejected needs --note. merged " +
 			"records a ready, in-progress or in-review request whose branch was merged where cleanup did " +
 			"not see it, once no runner of its work is at work; released follows merged. Nothing is " +
-			"committed: the record reaches the repository when hrk project adopt finish runs again.",
+			"committed: the record reaches the repository with the next hrk project request sync or release notes.",
 		Example: `  hrk project request set GCD-25 ready
   hrk project request set GCD-26 ready --class medium --route code+review
   hrk project request set GCD-27 rejected --note "duplicate of GCD-25"
