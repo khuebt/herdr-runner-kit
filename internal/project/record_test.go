@@ -72,6 +72,95 @@ func TestRecordSnapshotRoundTrip(t *testing.T) {
 	}
 }
 
+// liveRecord is fullRecord adopted as a live project.
+func liveRecord() Record {
+	rec := fullRecord()
+	rec.Mode = ModeLive
+	rec.Adoption = &Adoption{Commit: "c920f4b0d2a0b0f6f2f4c7e1a9d3b5c7e9f1a2b3", At: time.Date(2026, 12, 11, 4, 48, 0, 0, time.UTC)}
+	return rec
+}
+
+func TestRecordLiveSnapshotRoundTrip(t *testing.T) {
+	rec := liveRecord()
+	data, err := Render(rec, SnapshotPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"manifestVersion: 5\n", "mode: live\n", "adoption:\n", "commit: c920f4b0d2a0"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("snapshot lacks %q:\n%s", want, data)
+		}
+	}
+	got, err := ParseSnapshot(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Changes[0].Task = ""
+	if !reflect.DeepEqual(got, rec) || !got.Live() {
+		t.Fatalf("round trip:\n got %+v\nwant %+v", got, rec)
+	}
+}
+
+func TestRecordReadsVersion4And5(t *testing.T) {
+	v4 := "---\nmanifestVersion: 4\nname: demo-app\ntype: cli\ntrack: standard\nteam: small\nhandbook: 1\ntagFormat: v0.{N}.0\nparallelWarning: 3\n---\n"
+	rec, err := ParseSnapshot([]byte(v4))
+	if err != nil || rec.Live() || rec.Adoption != nil || rec.Handbook != 1 || rec.Team != TeamSmall {
+		t.Fatalf("version 4 snapshot: %+v %v", rec, err)
+	}
+	v5 := strings.Replace(v4, "manifestVersion: 4\n", "manifestVersion: 5\n", 1)
+	v5 = strings.Replace(v5, "handbook: 1\n", "handbook: 1\nmode: live\nadoption:\n  commit: abc123\n  at: 2026-12-11T04:48:00Z\n", 1)
+	if rec, err = ParseSnapshot([]byte(v5)); err != nil || !rec.Live() || rec.Adoption.Commit != "abc123" {
+		t.Fatalf("version 5 snapshot: %+v %v", rec, err)
+	}
+
+	s := openStore(t)
+	if err := Save(s, NewRecord("demo-app")); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(s.ProjectDir("demo-app"), "record.json")
+	older := `{"manifestVersion": 4, "name": "demo-app", "type": "cli", "track": "standard", "team": "small", "handbook": 1, "tagFormat": "v0.{N}.0", "parallelWarning": 3}`
+	if err := os.WriteFile(file, []byte(older), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(t, s); got.Live() || got.Handbook != 1 || got.ManifestVersion != 4 {
+		t.Fatalf("version 4 record: %+v", got)
+	}
+	if _, err := Update(s, "demo-app", func(*Record) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(t, s); got.ManifestVersion != 5 || got.Live() || got.Team != TeamSmall {
+		t.Fatalf("version 4 record after an update: %+v", got)
+	}
+	live := `{"manifestVersion": 5, "name": "demo-app", "type": "cli", "track": "standard", "tagFormat": "v0.{N}.0", "parallelWarning": 3,` +
+		` "mode": "live", "adoption": {"commit": "abc123", "at": "2026-12-11T04:48:00Z"}}`
+	if err := os.WriteFile(file, []byte(live), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(t, s); !got.Live() || got.Adoption.Commit != "abc123" {
+		t.Fatalf("version 5 live record: %+v", got)
+	}
+}
+
+func TestRecordValidatesLiveMode(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		mutate func(*Record)
+		want   string
+	}{
+		{"unknown mode", func(r *Record) { r.Mode = "prod" }, `project mode "prod"`},
+		{"live without adoption", func(r *Record) { r.Adoption = nil }, "commit and time of its adoption"},
+		{"live without commit", func(r *Record) { r.Adoption.Commit = "" }, "commit and time of its adoption"},
+		{"live without time", func(r *Record) { r.Adoption.At = time.Time{} }, "commit and time of its adoption"},
+		{"adoption without the live mode", func(r *Record) { r.Mode = "" }, "records no adoption"},
+	} {
+		rec := liveRecord()
+		c.mutate(&rec)
+		if err := rec.Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
 func TestRecordStrictParse(t *testing.T) {
 	valid := "---\nmanifestVersion: 1\nname: demo-app\ntype: cli\ntrack: standard\ntagFormat: v0.{N}.0\nparallelWarning: 3\n---\nbody\n"
 	if rec, err := ParseSnapshot([]byte(valid)); err != nil || rec.Type != "cli" {
@@ -79,7 +168,7 @@ func TestRecordStrictParse(t *testing.T) {
 	}
 	for _, c := range []struct{ name, doc, want string }{
 		{"unknown field", strings.Replace(valid, "track: standard\n", "track: standard\nextra: 1\n", 1), "field extra not found"},
-		{"newer manifest", strings.Replace(valid, "manifestVersion: 1\n", "manifestVersion: 5\nfuture: x\n", 1), "upgrade herdr-runner-kit"},
+		{"newer manifest", strings.Replace(valid, "manifestVersion: 1\n", "manifestVersion: 6\nfuture: x\n", 1), "upgrade herdr-runner-kit"},
 		{"no manifest", strings.Replace(valid, "manifestVersion: 1\n", "", 1), "no manifestVersion"},
 		{"bad type", strings.Replace(valid, "type: cli", "type: game", 1), "project type"},
 		{"bad name", strings.Replace(valid, "name: demo-app", "name: Demo", 1), "invalid project name"},
@@ -133,7 +222,7 @@ func TestRecordLoadSaveUpdate(t *testing.T) {
 	if got := load(t, s); got.ManifestVersion != ManifestVersion || got.Type != "cli" {
 		t.Fatalf("older record after an update: %+v", got)
 	}
-	newer := `{"manifestVersion": 5, "name": "demo-app"}`
+	newer := `{"manifestVersion": 6, "name": "demo-app"}`
 	if err := os.WriteFile(filepath.Join(s.ProjectDir("demo-app"), "record.json"), []byte(newer), 0o600); err != nil {
 		t.Fatal(err)
 	}

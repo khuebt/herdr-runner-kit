@@ -603,3 +603,26 @@ func TestRoadmapImportKeepsManualDependenciesAndTheRunningMilestone(t *testing.T
 		t.Errorf("dependency = %+v", rec.Dependencies[0])
 	}
 }
+
+func TestLiveProjectPassesGates(t *testing.T) {
+	dir := newRepo(t)
+	s := registered(t, dir)
+	ctx := context.Background()
+	rec := load(t, s)
+	for _, gate := range []string{GateSpec, GatePack} {
+		if err := RequireGate(ctx, dir, rec, gate); err == nil || !strings.Contains(err.Error(), "gate is open") {
+			t.Errorf("%s gate of a project not live: %v", gate, err)
+		}
+	}
+	// No spec or pack is committed: a live project passes both gates on
+	// its adoption alone.
+	rec.Mode, rec.Adoption = ModeLive, &Adoption{Commit: run(t, dir, "rev-parse", "HEAD"), At: decidedAt}
+	for _, gate := range []string{GateSpec, GatePack} {
+		if err := RequireGate(ctx, dir, rec, gate); err != nil {
+			t.Errorf("%s gate of a live project: %v", gate, err)
+		}
+	}
+	if err := RequireGate(ctx, dir, rec, "budget"); err == nil {
+		t.Error("an unknown gate passed on a live project")
+	}
+}

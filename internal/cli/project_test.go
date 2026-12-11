@@ -77,6 +77,8 @@ func TestProjectGuard(t *testing.T) {
 		{"project", "process", "set", "--project", "demo-app", "dod=tests pass"},
 		{"project", "team", "small"},
 		{"project", "team", "large", "--project", "demo-app"},
+		{"project", "adopt", "finish"},
+		{"project", "adopt", "finish", "demo-app"},
 		{"project", "graduate", "--project", "demo-app", "--export", t.TempDir(), "--include-original", "--yes"},
 	} {
 		if _, err := runCLI(args...); !errors.Is(err, project.ErrInsideRunner) {

@@ -415,6 +415,9 @@ func ApplyHandbook(ctx context.Context, s *state.Store, name string, dryRun bool
 		if err := checkCheckout(ctx, s, p); err != nil {
 			return HandbookApply{}, err
 		}
+		if err := checkLiveBase(ctx, p.Path, rec); err != nil {
+			return HandbookApply{}, err
+		}
 	}
 	values, err := CommittedProcess(ctx, p.Path)
 	if err != nil {

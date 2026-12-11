@@ -24,8 +24,9 @@ import (
 
 // Randomized record sequences drive one project's record through gate
 // approvals, milestone starts, dones with and without a roadmap update,
-// reopens, change decisions, registration from the committed snapshot and
-// dones whose commit fails while another command runs, and check the
+// reopens, change decisions, registration from the committed snapshot,
+// the adoption as a live project and dones whose commit fails while
+// another command runs, and check the
 // record rules of docs/state-model.md after each step. The count follows
 // the standard -quickchecks flag; -seqseed replays a run. The engine is the
 // one of the task lifecycle sequences in internal/runner.
@@ -117,6 +118,7 @@ var recordOps = []seqOp{
 	{"cr-decide", 2},
 	{"register", 1},
 	{"done-race", 3},
+	{"adopt", 1},
 }
 
 func (recordScenario) Generate(rand *rand.Rand, size int) reflect.Value {
@@ -135,6 +137,7 @@ type recWorld struct {
 	packs  int // pack versions committed so far
 	notes  int // releases made so far
 	extra  int // milestones and features the roadmaps added so far
+	adopts int // adoptions tried so far
 	prev   *runner.Snapshot
 }
 
@@ -408,6 +411,8 @@ func (w *recWorld) step(s seqStep) string {
 		return w.register()
 	case "done-race":
 		return w.doneRace(s)
+	case "adopt":
+		return w.adopt()
 	}
 	w.t.Fatalf("unknown step %q", s.Op)
 	return ""
@@ -428,6 +433,58 @@ func (w *recWorld) register() string {
 		return "register took a record that breaks:\n" + formatViolations(vs)
 	}
 	return "register: <nil>"
+}
+
+// adopt commits the files of the process checklist once, then finishes
+// the adoption as a live project on a branch, as a live project's commits
+// never land on its base branch, and merges that branch into main. It is
+// refused while a milestone is in progress, and once the project is live
+// with its records committed; else the record and the committed snapshot
+// must both be live at the commit of the first adoption.
+func (w *recWorld) adopt() string {
+	if _, err := os.Stat(filepath.Join(w.p.Path, "AGENTS.md")); err != nil {
+		files := map[string]string{}
+		for _, it := range project.Checklist {
+			if it.Kind == project.KindFile && it.Level(project.TeamSolo) != "" {
+				rel := it.Paths[0]
+				if !strings.HasSuffix(rel, ".md") {
+					rel += "/README.md"
+				}
+				files[rel] = "# " + it.Title + "\n"
+			}
+		}
+		w.commit(files, "docs: checklist files")
+	}
+	was := w.record()
+	w.adopts++
+	branch := fmt.Sprintf("chore/adopt-%d", w.adopts)
+	w.git("switch", "-q", "-c", branch)
+	head := w.git("rev-parse", "HEAD")
+	_, err := project.AdoptFinish(w.ctx, w.s, "demo-app", w.now)
+	desc := fmt.Sprintf("adopt finish: %v", err)
+	rec := w.record()
+	var snap project.Record
+	var perr error
+	if err == nil {
+		snap, perr = project.ParseSnapshot([]byte(w.git("show", "HEAD:"+project.SnapshotPath)))
+	}
+	w.git("switch", "-q", "main")
+	w.git("merge", "-q", "--ff-only", branch)
+	want := head
+	if was.Live() {
+		want = was.Adoption.Commit
+	}
+	switch {
+	case err != nil && rec.Live() != was.Live():
+		return desc + "\nLOST: a refused adoption changed the mode"
+	case err != nil:
+		return desc
+	case !rec.Live() || rec.Adoption.Commit != want || rec.Pending != 0:
+		return desc + fmt.Sprintf("\nLOST: the record after the adoption: %+v %+v", rec, rec.Adoption)
+	case perr != nil || !snap.Live() || snap.Adoption.Commit != want:
+		return desc + fmt.Sprintf("\nLOST: the committed snapshot after the adoption: %+v %v", snap, perr)
+	}
+	return desc
 }
 
 // doneRace runs done on the milestone in progress, and inside its commit
@@ -547,4 +604,37 @@ func TestRecordSequences(t *testing.T) {
 		}
 		return trace, ""
 	})
+}
+
+// TestRecordSequenceAdoptsALiveProject runs the adoption where it must
+// pass, a retry that commits a change made since, and a milestone start
+// a live project refuses, so the random sequences are known to reach a
+// live record.
+func TestRecordSequenceAdoptsALiveProject(t *testing.T) {
+	w := newRecWorld(t)
+	steps := []seqStep{{Op: "adopt"}, {Op: "register"}, {Op: "adopt"}, {Op: "cr-decide"}, {Op: "adopt"}, {Op: "start"}, {Op: "register"}}
+	for i, s := range steps {
+		line := w.step(s)
+		if strings.Contains(line, "\nLOST: ") || strings.HasPrefix(line, "register took") {
+			t.Fatalf("step %d: %s", i+1, line)
+		}
+		if i == 0 && line != "adopt finish: <nil>" {
+			t.Fatalf("adoption with nothing in progress: %s", line)
+		}
+		if i == 2 && !strings.Contains(line, "already a live project") {
+			t.Fatalf("second adoption: %s", line)
+		}
+		if i == 4 && line != "adopt finish: <nil>" {
+			t.Fatalf("adoption again with a change pending commits it: %s", line)
+		}
+		if i == 5 && !strings.Contains(line, "is a live project: milestone start does not apply") {
+			t.Fatalf("milestone start on a live project: %s", line)
+		}
+		if vs := w.check(); len(vs) > 0 {
+			t.Fatalf("after step %d (%s):\n%s", i+1, line, formatViolations(vs))
+		}
+	}
+	if !w.record().Live() {
+		t.Fatal("the project is not live")
+	}
 }

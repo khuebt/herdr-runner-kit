@@ -326,6 +326,9 @@ func restoreDiscovery(ctx context.Context, root string) error {
 // checkGraduation checks every condition of a graduation and returns its
 // plan, or an error that lists each condition that fails.
 func checkGraduation(ctx context.Context, s *state.Store, p state.Project, rec Record, o GraduateOptions) (GraduatePlan, error) {
+	if err := refuseLive(rec, "graduation"); err != nil {
+		return GraduatePlan{}, err
+	}
 	if g := rec.Graduated; g != nil {
 		return GraduatePlan{}, fmt.Errorf("%s graduated on %s; its discovery folder is archived at tag %s", p.Name, day(g.At), orDash(g.Tag))
 	}

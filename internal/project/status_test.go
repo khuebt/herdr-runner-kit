@@ -274,3 +274,62 @@ func TestStatusMilestoneSteps(t *testing.T) {
 		t.Errorf("status:\n%s", text)
 	}
 }
+
+func TestStatusOfALiveProject(t *testing.T) {
+	reg := state.Project{Name: "demo-app", Path: "/work/demo-app"}
+	rec := NewRecord("demo-app")
+	rec.Team = TeamSmall
+	rec.Mode, rec.Adoption = ModeLive, &Adoption{Commit: "c920f4b0d2a0b0f6f2f4c7e1", At: time.Date(2026, 12, 11, 4, 48, 0, 0, time.UTC)}
+	// Left from before the adoption: none of it shows.
+	rec.Reapproval = Reapproval{Needed: true, Reason: "CR-1"}
+	rec.Milestones = []Milestone{{ID: "M1", Title: "Lists", Status: MilestonePlanned}}
+	notLive := []string{"intake", "spec", "pack", "milestone", "M0", "M1", "stage:", "gates:", "re-approval", "warning:"}
+	check := func(name string, r Report, want string) {
+		t.Helper()
+		next := r.Next()
+		if !strings.Contains(next, want) {
+			t.Errorf("%s: next = %q, want %q", name, next, want)
+		}
+		text := r.Text()
+		if !strings.Contains(text, "mode: live, adopted at c920f4b0d2a0 on 2026-12-11\n") {
+			t.Errorf("%s: status lacks the mode:\n%s", name, text)
+		}
+		for _, word := range notLive {
+			if strings.Contains(text, word) {
+				t.Errorf("%s: a live project's status mentions %q:\n%s", name, word, text)
+			}
+		}
+	}
+
+	if r := Status(&rec, reg, []*task.Task{{ID: "t1", Project: "demo-app", Stage: "spec", Status: task.Done}}, time.Now()); r.Stage != ModeLive {
+		t.Errorf("stage of a live project = %q", r.Stage)
+	}
+	r := Status(&rec, reg, nil, time.Now())
+	r.Drift = []string{"spec v1 changed since its approval"}
+	check("idle", r, "no request is open; take the next one as its own runner, naming its ticket and branch: hrk spawn --project demo-app --stdin (hrk project request arrives in a later release)")
+	r.Process = &ProcessCheck{Project: "demo-app", Team: TeamSmall, Missing: []ProcessGap{{Item: mustItem(t, "files.agents"), Level: LevelRequired, Paths: []string{"AGENTS.md"}}}}
+	check("process missing", r, "the process standard misses 1 required item(s) (files.agents)")
+	// A finished discovery task from before the adoption does not bring
+	// discovery back.
+	done := []*task.Task{{ID: "t1", Project: "demo-app", Stage: "spec", Status: task.Done}}
+	check("old spec runner", Status(&rec, reg, done, time.Now()), "hrk spawn --project demo-app --stdin")
+	check("runner at work", Status(&rec, reg, []*task.Task{{ID: "t2", Project: "demo-app", Title: "fix the filter", Status: task.Running}}, time.Now()),
+		"wait for the 1 runner(s) at work")
+	check("waiting", Status(&rec, reg, []*task.Task{{ID: "t3", Project: "demo-app", Status: task.NeedsHuman, Question: "Ship it?"}}, time.Now()),
+		`answer t3: hrk answer t3 "<answer>"`)
+
+	// Pending record changes and an unknown base branch each get a warning
+	// that names the way out.
+	rec.Pending = 2
+	r = Status(&rec, reg, nil, time.Now())
+	r.BaseWarning = "the kit does not know the base branch of demo-app, so every commit point refuses: no branch.base is recorded"
+	text := r.Text()
+	for _, want := range []string{
+		"records not yet committed: 2\nwarning: a live project's record changes are committed when you run hrk project adopt finish demo-app on a branch other than the base\n",
+		"mode: live, adopted at c920f4b0d2a0 on 2026-12-11\nwarning: the kit does not know the base branch of demo-app, so every commit point refuses: no branch.base is recorded\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("status lacks %q:\n%s", want, text)
+		}
+	}
+}

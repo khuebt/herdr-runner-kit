@@ -24,8 +24,9 @@ import (
 // version up to it. Version 2 added the gate's content id and the change
 // request's file, which a version 1 reader refuses as unknown fields, so
 // that reader is told to upgrade instead. Version 3 added the team size,
-// version 4 the handbook layout the project adopted.
-const ManifestVersion = 4
+// version 4 the handbook layout the project adopted, version 5 the live
+// mode and the adoption of an already-live repository.
+const ManifestVersion = 5
 
 // Record defaults.
 const (
@@ -56,7 +57,14 @@ type Record struct {
 	// Handbook is the version of the standard handbook layout the project
 	// adopted, 0 when it has not: a record older than version 4 reads as
 	// not adopted, so a running project adopts it only by opting in.
-	Handbook        int           `json:"handbook,omitempty" yaml:"handbook,omitempty"`
+	Handbook int `json:"handbook,omitempty" yaml:"handbook,omitempty"`
+	// Mode is ModeLive once an already-live repository was adopted, ""
+	// for a project the kit discovers from a brief. A live project has no
+	// spec or pack to approve: its repository's docs stand in for them.
+	Mode string `json:"mode,omitempty" yaml:"mode,omitempty"`
+	// Adoption records when an already-live repository was adopted; nil
+	// unless the project is live.
+	Adoption        *Adoption     `json:"adoption,omitempty" yaml:"adoption,omitempty"`
 	ReferenceRepo   string        `json:"referenceRepo,omitempty" yaml:"referenceRepo,omitempty"`
 	TagFormat       string        `json:"tagFormat" yaml:"tagFormat"`
 	ParallelWarning int           `json:"parallelWarning" yaml:"parallelWarning"`
@@ -186,6 +194,22 @@ type Graduated struct {
 	Export string    `json:"export,omitempty" yaml:"export,omitempty"`
 }
 
+// ModeLive marks a project adopted from an already-live repository.
+const ModeLive = "live"
+
+// Adoption is the adoption of an already-live repository: the commit at
+// HEAD of its main checkout when it went live, and when. A field added
+// here later needs a new manifest version, so an older binary asks for an
+// upgrade instead of failing on an unknown field.
+type Adoption struct {
+	Commit string    `json:"commit" yaml:"commit"`
+	At     time.Time `json:"at" yaml:"at"`
+}
+
+// Live reports whether the project was adopted from an already-live
+// repository.
+func (r Record) Live() bool { return r.Mode == ModeLive }
+
 // NewRecord returns a fresh record for a project of unknown type on the
 // standard track.
 func NewRecord(name string) Record {
@@ -218,6 +242,9 @@ func (r *Record) Validate() error {
 	if r.ParallelWarning < 0 {
 		return fmt.Errorf("parallelWarning %d is negative", r.ParallelWarning)
 	}
+	if err := r.checkAdoption(); err != nil {
+		return err
+	}
 	for name, g := range map[string]Gate{GateSpec: r.Gates.Spec, GatePack: r.Gates.Pack} {
 		if g.Status != "" && !slices.Contains([]string{GateApproved, GateChangesRequested, GateRejected}, g.Status) {
 			return fmt.Errorf("%s gate status %q: want %s, %s or %s", name, g.Status, GateApproved, GateChangesRequested, GateRejected)
@@ -227,6 +254,24 @@ func (r *Record) Validate() error {
 		return errors.New("the spec gate cannot be waived")
 	}
 	return checkMilestoneList(r.Milestones)
+}
+
+// checkAdoption checks the mode: a live project records the commit and
+// time of its adoption, and only a live project has an adoption.
+func (r *Record) checkAdoption() error {
+	switch r.Mode {
+	case "":
+		if r.Adoption != nil {
+			return errors.New("a project that is not live records no adoption")
+		}
+	case ModeLive:
+		if a := r.Adoption; a == nil || a.Commit == "" || a.At.IsZero() {
+			return errors.New("a live project records the commit and time of its adoption")
+		}
+	default:
+		return fmt.Errorf("project mode %q: want %q or none", r.Mode, ModeLive)
+	}
+	return nil
 }
 
 // checkMilestoneList checks the milestone rules a record must keep: each

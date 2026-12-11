@@ -119,6 +119,9 @@ func StartMilestone(ctx context.Context, s *state.Store, p state.Project, id str
 	if err != nil {
 		return Milestone{}, nil, err
 	}
+	if err := refuseLive(rec, "milestone start"); err != nil {
+		return Milestone{}, nil, err
+	}
 	for _, g := range []string{GateSpec, GatePack} {
 		if err := RequireGate(ctx, p.Path, rec, g); err != nil {
 			return Milestone{}, nil, fmt.Errorf("milestone %s: %w", id, err)
@@ -304,6 +307,9 @@ func latestTask(tasks []*task.Task, name, stage string) *task.Task {
 // CheckChainable refuses to chain milestone id until it is in progress
 // with a plan and its plan runner is done.
 func CheckChainable(rec Record, name, id string, tasks []*task.Task) error {
+	if err := refuseLive(rec, "milestone chain"); err != nil {
+		return err
+	}
 	i, err := findMilestone(rec, id)
 	if err != nil {
 		return err

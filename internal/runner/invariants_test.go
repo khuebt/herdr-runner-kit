@@ -46,6 +46,14 @@ func withRecord(s Snapshot, ms ...project.Milestone) Snapshot {
 	return s
 }
 
+// liveProject gives s the record of a live project p.
+func liveProject(s Snapshot) Snapshot {
+	rec := project.NewRecord("p")
+	rec.Mode, rec.Adoption = project.ModeLive, &project.Adoption{Commit: "abc123", At: invT0}
+	s.Projects = map[string]project.Record{"p": rec}
+	return s
+}
+
 func milestone(id, status string, features ...string) project.Milestone {
 	m := project.Milestone{ID: id, Title: "milestone " + id, Status: status}
 	for _, f := range features {
@@ -285,6 +293,16 @@ func TestCheckInvariants(t *testing.T) {
 			milestone("M1", project.MilestoneDone)), []string{"done-milestone-has-no-live-runner"}},
 		{"live runner of the milestone in progress", withRecord(invSnap(closer("t1", "M1"), invTask("t2", task.Running, stage("p", "M2/F1"))),
 			milestone("M1", project.MilestoneDone), milestone("M2", project.MilestoneInProgress)), nil},
+
+		// live-has-no-discovery-runner
+		{"discovery runner of a live project", liveProject(invSnap(invTask("t1", task.Running, stage("p", "spec")))), []string{"live-has-no-discovery-runner"}},
+		{
+			"queued discovery runner of a live project", liveProject(invSnap(invTask("t1", task.Running), invTask("t2", task.Queued, after("t1"), stage("p", "ux")))),
+			[]string{"live-has-no-discovery-runner"},
+		},
+		{"ended discovery runner of a live project", liveProject(invSnap(invTask("t1", task.Done, stage("p", "intake")))), nil},
+		{"other runner of a live project", liveProject(invSnap(invTask("t1", task.Running, stage("p", "fix")))), nil},
+		{"discovery runner of a project not live", withRecord(invSnap(invTask("t1", task.Running, stage("p", "spec")))), nil},
 
 		// cleanup-spares-live-work
 		{"live task in a removed shared checkout", invSnap(
