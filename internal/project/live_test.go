@@ -112,12 +112,14 @@ func TestAdoptFinish(t *testing.T) {
 	// The checkout is on main, the base branch origin's HEAD names, then
 	// on a detached HEAD; neither takes the commit.
 	before := recordJSON(t, s)
-	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "on the base branch main") ||
+	// The project is not live yet, and the refusals say so.
+	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "demo-app is going live and its main checkout "+dir+" is on the base branch main") ||
 		!strings.Contains(err.Error(), "git -C "+dir+" switch -c <branch>") || !strings.Contains(err.Error(), "branch.pattern says") {
 		t.Fatalf("finish on the base branch: %v", err)
 	}
 	run(t, dir, "switch", "-q", "--detach", "HEAD")
-	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "detached HEAD") || !strings.Contains(err.Error(), "switch -c <branch>") {
+	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "demo-app is going live and its main checkout "+dir+" is on a detached HEAD") ||
+		!strings.Contains(err.Error(), "switch -c <branch>") {
 		t.Fatalf("finish on a detached HEAD: %v", err)
 	}
 	if recordJSON(t, s) != before {
@@ -192,6 +194,31 @@ func TestAdoptFinishRetriesTheRecordsCommit(t *testing.T) {
 	}
 	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "already a live project") {
 		t.Fatalf("finish with nothing left to commit: %v", err)
+	}
+}
+
+func TestAdoptFinishOnABranchCutBeforeTheAdoption(t *testing.T) {
+	s, dir := adoptRepo(t)
+	commitChecklistFiles(t, dir, TeamSolo)
+	run(t, dir, "branch", "chore/old")
+	run(t, dir, "switch", "-q", "-c", "chore/adopt")
+	if _, err := adoptFinish(s); err != nil {
+		t.Fatal(err)
+	}
+	// The adoption commit is on chore/adopt only: on a branch cut before
+	// it, nothing is left to commit until a record change is made, and
+	// that change is committed as a records update.
+	run(t, dir, "switch", "-q", "chore/old")
+	if _, err := adoptFinish(s); err == nil || !strings.Contains(err.Error(), "already a live project") {
+		t.Fatalf("finish with the adoption committed on another branch: %v", err)
+	}
+	addDecision(t, s, "use SQLite")
+	d, err := adoptFinish(s)
+	if err != nil || !d.Updated || d.Pending != 1 || d.Snapshot == "" {
+		t.Fatalf("finish with a change pending: %+v %v", d, err)
+	}
+	if msg := run(t, dir, "log", "-1", "--format=%s"); msg != "docs(project): update records" {
+		t.Errorf("records update message %q", msg)
 	}
 }
 
@@ -282,10 +309,39 @@ func TestLiveProjectCommitPointsRefuseTheBaseBranch(t *testing.T) {
 	run(t, dir, "merge", "-q", "--ff-only", "chore/process")
 	_, err = SetProcess(ctx, s, "demo-app", map[string]string{"hooks": "none"})
 	refused("process set on branch.base", "on the base branch develop", err)
-	// Setting branch.base checks the value being recorded, so a wrong one
-	// can be put right from the branch the old one named.
-	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{baseBranchKey: "main"}); err != nil {
-		t.Errorf("move branch.base off the current branch: %v", err)
+	// Recording another base from the current one would commit onto the
+	// branch the kit protects now: refused, whichever base is recorded.
+	before = run(t, dir, "rev-parse", "HEAD")
+	_, err = SetProcess(ctx, s, "demo-app", map[string]string{baseBranchKey: "main"})
+	refused("process set branch.base=main from the base develop", "on the base branch develop", err)
+	run(t, dir, "switch", "-q", "main")
+	_, err = SetProcess(ctx, s, "demo-app", map[string]string{baseBranchKey: "develop"})
+	refused("process set branch.base=develop from main", "on the base branch main", err)
+	run(t, dir, "switch", "-q", "develop")
+	if after := run(t, dir, "rev-parse", "HEAD"); after != before || run(t, dir, "rev-parse", "main") == after {
+		t.Fatalf("a branch.base change landed on a base branch: %s", run(t, dir, "log", "--all", "-3", "--oneline"))
+	}
+}
+
+func TestLiveProcessSetRefusesTheCurrentBase(t *testing.T) {
+	s, dir := liveProject(t)
+	ctx := context.Background()
+	// No branch.base: origin's HEAD makes main the base. Recording another
+	// existing branch from main must not commit onto main.
+	run(t, dir, "branch", "feat/setup")
+	before := run(t, dir, "rev-parse", "HEAD")
+	_, err := SetProcess(ctx, s, "demo-app", map[string]string{baseBranchKey: "feat/setup"})
+	if err == nil || !strings.Contains(err.Error(), "demo-app is a live project and its main checkout "+dir+" is on the base branch main") ||
+		!strings.Contains(err.Error(), "switch -c <branch>") {
+		t.Fatalf("process set branch.base=feat/setup on main: %v", err)
+	}
+	if after := run(t, dir, "rev-parse", "HEAD"); after != before {
+		t.Fatalf("a commit landed on the base branch: %s", run(t, dir, "log", "-3", "--oneline"))
+	}
+	// From a third branch it is recorded.
+	run(t, dir, "switch", "-q", "-c", "chore/base")
+	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{baseBranchKey: "feat/setup"}); err != nil {
+		t.Fatalf("process set branch.base from a third branch: %v", err)
 	}
 }
 

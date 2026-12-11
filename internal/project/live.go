@@ -132,8 +132,8 @@ func checkLiveBase(ctx context.Context, root string, rec Record) error {
 	}
 	values, err := CommittedProcess(ctx, root)
 	if err != nil {
-		return fmt.Errorf("%s is a live project and the kit cannot read %s for %s, so it does not know the base branch it must not commit to: %w",
-			rec.Name, ProcessPath, baseBranchKey, err)
+		return fmt.Errorf("%s and the kit cannot read %s for %s, so it does not know the base branch it must not commit to: %w",
+			liveSubject(rec), ProcessPath, baseBranchKey, err)
 	}
 	return checkLiveBaseWith(ctx, root, rec, values)
 }
@@ -150,18 +150,43 @@ func checkLiveBaseWith(ctx context.Context, root string, rec Record, values map[
 	}
 	head, err := git(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil || head == "" {
-		return fmt.Errorf("%s is a live project and its main checkout %s is on a detached HEAD, where a commit lands on no branch; create a branch for this commit first: %s, then retry",
-			rec.Name, root, branchCmd)
+		return fmt.Errorf("%s and its main checkout %s is on a detached HEAD, where a commit lands on no branch; create a branch for this commit first: %s, then retry",
+			liveSubject(rec), root, branchCmd)
 	}
 	base, err := liveBase(ctx, root, rec.Name, values)
 	if err != nil {
-		return fmt.Errorf("%s is a live project and the kit does not know the base branch it must not commit to: %w", rec.Name, err)
+		return fmt.Errorf("%s and the kit does not know the base branch it must not commit to: %w", liveSubject(rec), err)
 	}
 	if head != base {
 		return nil
 	}
-	return fmt.Errorf("%s is a live project and its main checkout %s is on the base branch %s, which takes merged work only; create a branch for this commit first: %s, then retry",
-		rec.Name, root, base, branchCmd)
+	return fmt.Errorf("%s and its main checkout %s is on the base branch %s, which takes merged work only; create a branch for this commit first: %s, then retry",
+		liveSubject(rec), root, base, branchCmd)
+}
+
+// liveSubject opens a refusal of checkLiveBaseWith: rec is a live project,
+// or one adopt finish is about to make live, whose copy carries the mode
+// but no adoption yet.
+func liveSubject(rec Record) string {
+	if rec.Adoption == nil {
+		return rec.Name + " is going live"
+	}
+	return rec.Name + " is a live project"
+}
+
+// checkLiveOldBase refuses a process set on live project rec while the
+// main checkout is on the base branch the committed values give, so
+// recording another branch.base does not commit onto the branch the kit
+// protects now. A committed base the kit cannot tell or use is skipped,
+// so that a broken one can be put right.
+func checkLiveOldBase(ctx context.Context, root string, rec Record, committed map[string]string) error {
+	if !rec.Live() {
+		return nil
+	}
+	if _, err := liveBase(ctx, root, rec.Name, committed); err != nil {
+		return nil
+	}
+	return checkLiveBaseWith(ctx, root, rec, committed)
 }
 
 // RecordsCommitRoute says when a change to the record of project name
@@ -286,8 +311,8 @@ func AdoptFinish(ctx context.Context, s *state.Store, name string, now time.Time
 }
 
 // recommitAdoption commits the records of live project rec when the last
-// commit left them out: the snapshot at HEAD is not live, such as after a
-// failed adoption commit, or record changes made since are pending. This
+// commit left them out: no commit holds the adoption, after a failed
+// adoption commit, or record changes made since are pending. This
 // run is a live project's records commit point, since it has no gate
 // outcome or milestone. With nothing to commit finish refuses.
 func recommitAdoption(ctx context.Context, s *state.Store, p state.Project, rec Record) (AdoptFinished, error) {
@@ -295,11 +320,17 @@ func recommitAdoption(ctx context.Context, s *state.Store, p state.Project, rec 
 	if err != nil {
 		return AdoptFinished{}, err
 	}
-	if rec.Pending == 0 && ok && snap.Live() {
+	adopted, err := adoptionCommitted(ctx, p.Path, rec.Adoption.Commit)
+	if err != nil {
+		return AdoptFinished{}, err
+	}
+	if rec.Pending == 0 && (adopted || ok && snap.Live()) {
 		return AdoptFinished{}, fmt.Errorf("%s is already a live project, adopted at %s on %s", p.Name, shortSHA(rec.Adoption.Commit), day(rec.Adoption.At))
 	}
+	// Once a commit on any branch holds the adoption, what is left is the
+	// record changes made since, even on a branch cut before that commit.
 	done := AdoptFinished{
-		Commit: rec.Adoption.Commit, At: rec.Adoption.At, Retried: true, Updated: ok && snap.Live(),
+		Commit: rec.Adoption.Commit, At: rec.Adoption.At, Retried: true, Updated: adopted,
 		Pending: rec.Pending, Planned: plannedMilestones(rec),
 	}
 	if err := checkCheckout(ctx, s, p); err != nil {
@@ -314,6 +345,17 @@ func recommitAdoption(ctx context.Context, s *state.Store, p state.Project, rec 
 	}
 	done.Snapshot, err = Commit(ctx, s, p.Name, ticketMessage(ctx, p.Path, "", msg))
 	return done, err
+}
+
+// adoptionCommitted reports whether a commit on any ref of root added a
+// project.md snapshot holding the adoption commit sha, that is, whether
+// the adoption's records commit was made.
+func adoptionCommitted(ctx context.Context, root, sha string) (bool, error) {
+	out, err := git(ctx, root, "log", "--all", "-1", "--format=%H", "-S"+sha, "--", SnapshotPath)
+	if err != nil {
+		return false, fmt.Errorf("look for the adoption commit in %s: %w", root, err)
+	}
+	return strings.TrimSpace(out) != "", nil
 }
 
 // checkRepository refuses a project whose folder is gone or is not a git

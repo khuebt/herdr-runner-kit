@@ -761,6 +761,12 @@ func SetProcess(ctx context.Context, s *state.Store, name string, values map[str
 	if err != nil {
 		return ProcessSet{}, fmt.Errorf("%w; fix the file or remove it, then retry", err)
 	}
+	// Neither the base the committed values give nor the one being
+	// recorded may take the commit; a broken committed base is skipped
+	// so it can be put right.
+	if err := checkLiveOldBase(ctx, p.Path, rec, current); err != nil {
+		return ProcessSet{}, err
+	}
 	for k, v := range values {
 		if v == "" {
 			delete(current, k)
@@ -768,8 +774,6 @@ func SetProcess(ctx context.Context, s *state.Store, name string, values map[str
 			current[k] = v
 		}
 	}
-	// The base branch the commit must avoid is the one being recorded,
-	// so a wrong branch.base can be put right.
 	if err := checkLiveBaseWith(ctx, p.Path, rec, current); err != nil {
 		return ProcessSet{}, err
 	}
