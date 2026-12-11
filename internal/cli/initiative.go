@@ -587,11 +587,10 @@ func spawnPhase(ctx context.Context, out io.Writer, r *runner.Runner, o stageRun
 	for _, d := range st.Node.DependsOn {
 		so.After = append(so.After, byNode[d].ID)
 	}
-	t, err := spawnRequestWork(ctx, r, so, p, ps.RequestStart, "")
+	t, err := spawnRequestWork(ctx, r, so, p, ps.RequestStart, "", st.TaskNode())
 	if err != nil {
 		return nil, err
 	}
-	recordNode(r, t, st.ChainStep)
 	if st.Replace != nil {
 		fmt.Fprintf(out, "replaced %s: %s → %s\n", project.PhaseLabel(run.Initiative.Slug, st.Phase.ID), st.Replace.ID, t.ID)
 	}

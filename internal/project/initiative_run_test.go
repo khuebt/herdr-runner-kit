@@ -91,9 +91,10 @@ func TestPlanPhasesRunsAFailedPhaseAgainWithItsDependents(t *testing.T) {
 	if steps[0].Done != p1 || steps[0].Ended != nil {
 		t.Errorf("P1 = %+v", steps[0])
 	}
-	// The failed phase continues on its own branch, which its runner
-	// created, from that branch since its dependency is done.
-	if st := steps[1]; st.Done != nil || st.Ended != p2 || st.Branch != "GCD-42-replies-r1" || st.Base != "GCD-42-replies" {
+	// The failed phase runs again on a new branch, since its runner created
+	// its own, cut from the base again so cleanup checks it against the
+	// base.
+	if st := steps[1]; st.Done != nil || st.Ended != p2 || st.Branch != "GCD-42-replies-r1" || st.Base != "main" {
 		t.Errorf("P2 = %+v", st)
 	}
 	// Its dependent, blocked by it, runs again after it, from the base.

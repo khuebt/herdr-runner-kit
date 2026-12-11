@@ -251,7 +251,7 @@ func startRequestWork(ctx context.Context, out io.Writer, r *runner.Runner, o st
 	if err != nil {
 		return err
 	}
-	t, err := spawnRequestWork(ctx, r, o, p, st, notes)
+	t, err := spawnRequestWork(ctx, r, o, p, st, notes, nil)
 	if err != nil {
 		if uerr := project.UndoRequestStart(r.Store, p.Name, st); uerr != nil {
 			return fmt.Errorf("%w; request %s stays in-progress without a runner: %v", err, st.Request.Key, uerr)
@@ -296,8 +296,9 @@ func queueReview(ctx context.Context, out io.Writer, r *runner.Runner, warn func
 }
 
 // spawnRequestWork spawns the runner of the work st started, in a
-// worktree on st's branch from its base, carrying the request's ticket.
-func spawnRequestWork(ctx context.Context, r *runner.Runner, o stageRun, p state.Project, st project.RequestStart, notes string) (*task.Task, error) {
+// worktree on st's branch from its base, carrying the request's ticket
+// and node, the initiative phase it runs, when not nil.
+func spawnRequestWork(ctx context.Context, r *runner.Runner, o stageRun, p state.Project, st project.RequestStart, notes string, node *task.Node) (*task.Task, error) {
 	agent := o.Agent
 	if agent == "" {
 		kind, found := r.Config.Kinds[st.Kind]
@@ -324,7 +325,7 @@ func spawnRequestWork(ctx context.Context, r *runner.Runner, o stageRun, p state
 	return r.Spawn(ctx, runner.SpawnOptions{
 		Kind: st.Kind, Agent: o.Agent, Worktree: new(true), Branch: st.Branch, Base: st.Base,
 		After: o.After, Title: p.Name + " " + st.Request.Key + ": " + title, Prompt: prompt,
-		ClaudeConfig: o.ClaudeConfig, Language: o.Language, Project: p.Name, Ticket: st.Request.Key, Warn: o.Warn,
+		ClaudeConfig: o.ClaudeConfig, Language: o.Language, Project: p.Name, Ticket: st.Request.Key, Node: node, Warn: o.Warn,
 	})
 }
 

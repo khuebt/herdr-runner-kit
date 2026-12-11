@@ -57,7 +57,8 @@ func (g Gate) Valid() bool {
 	return g == GateAuto || g == GateHuman
 }
 
-// Node is a milestone plan node as a chain runner was spawned for it.
+// Node is a milestone plan node or an initiative phase as a runner was
+// spawned for it.
 type Node struct {
 	ID        string   `json:"id"`
 	Type      string   `json:"type"`
@@ -199,8 +200,9 @@ type Task struct {
 	// carry, given with spawn --ticket. It overrides the key the project's
 	// process standard records for the task's stage.
 	Ticket string `json:"ticket,omitempty"`
-	// Node is the milestone plan node a chain runner was spawned for, as
-	// the plan held it then, so a later chain sees a node the plan changed.
+	// Node is the milestone plan node a chain runner, or the initiative
+	// phase a phase runner, was spawned for, as the plan held it then, so a
+	// later run sees a node the plan changed.
 	Node *Node `json:"node,omitempty"`
 	// RepoRoot is the main repository root of Cwd, empty outside git. Trust
 	// is prepared for it, and worktrees are created from it.

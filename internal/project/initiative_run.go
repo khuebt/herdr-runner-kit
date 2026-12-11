@@ -168,10 +168,11 @@ type PhaseInput struct {
 // is kept, a waiting one while it still waits for the newest runners of
 // the phase's dependencies on the phase's branch with the phase's paths,
 // and a failed or stopped phase runs again, on <branch>-r<k> once its
-// earlier runner created the branch, from that branch when its
-// dependencies are done. An unfinished runner carrying a phase's ticket
-// that is not the phase's kept or replaced latest, as one spawned by hand,
-// is refused.
+// earlier runner created the branch, from the base again: cleanup finds a
+// phase merged by its branch reaching the base it was cut from, so a
+// phase never starts from its earlier branch. An unfinished runner
+// carrying a phase's ticket that is not the phase's kept or replaced
+// latest, as one spawned by hand, is refused.
 func PlanPhases(in PhaseInput) ([]PhaseStep, error) {
 	byID := map[string]Phase{}
 	tickets := map[string]string{}
@@ -203,6 +204,11 @@ func PlanPhases(in PhaseInput) ([]PhaseStep, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	for i := range chain {
+		if chain[i].Done == nil && chain[i].Live == nil {
+			chain[i].Base = in.Base
+		}
 	}
 	if err := checkBranches(chain); err != nil {
 		return nil, err

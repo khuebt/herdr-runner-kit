@@ -187,6 +187,7 @@ func TestProjectInitiativeRun(t *testing.T) {
 	}
 	again, _ := phaseTasks(t, r)
 	if again["GCD-41"].ID == p1.ID || again["GCD-42"].ID == p2.ID || again["GCD-43"].ID != p3.ID ||
+		again["GCD-41"].Worktree.Base != "main" || again["GCD-42"].Worktree.Base != "main" ||
 		!slices.Equal(again["GCD-42"].After, []string{again["GCD-41"].ID}) {
 		t.Fatalf("run again: %+v", again)
 	}
