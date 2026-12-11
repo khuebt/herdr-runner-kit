@@ -550,6 +550,17 @@ func TestReportNotesWarnWithoutRefusing(t *testing.T) {
 	if notes := r.ReportNotes(tk.ID, ReportOptions{Status: task.Done, Summary: "ok", Outputs: []string{inRepo, outside}}); !slices.Equal(notes, want[1:]) {
 		t.Errorf("project task notes = %q", notes)
 	}
+	// With a worktree, only its files are where they belong: a path in the
+	// main checkout is not the file the runner wrote.
+	wt := plainDir(t)
+	if _, err := r.Store.Update(tk.ID, func(x *task.Task) error { x.Worktree = &task.Worktree{Path: wt, Branch: "b"}; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	inWorktree := filepath.Join(wt, "handbook", "product", "as-built.md")
+	wantRepo := []string{"note: " + inRepo + " is outside " + out + "; files for the main session belong there"}
+	if notes := r.ReportNotes(tk.ID, ReportOptions{Status: task.Done, Summary: "ok", Outputs: []string{inWorktree, inRepo}}); !slices.Equal(notes, wantRepo) {
+		t.Errorf("worktree task notes = %q", notes)
+	}
 }
 
 func TestReportInALockedTabIsNoTabAnswer(t *testing.T) {

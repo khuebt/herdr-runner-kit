@@ -231,12 +231,13 @@ func (r *Runner) ReportNotes(id string, o ReportOptions) []string {
 		notes = append(notes, fmt.Sprintf("note: summaries over %d characters are cut in wait and Telegram; keep one or two sentences and put detail in an --output file under %s", MaxSummaryRunes, out))
 	}
 	// A project task's stage tells it to report the repository files it
-	// committed, which are where they belong.
+	// committed, which are where they belong: in its worktree when it has
+	// one, since a path in the main checkout is not the file it wrote.
 	var repo []string
 	if t, err := r.Store.Get(id); err == nil && t.Project != "" {
-		repo = append(repo, t.RepoRoot, t.Cwd)
+		repo = []string{t.RepoRoot, t.Cwd}
 		if t.Worktree != nil {
-			repo = append(repo, t.Worktree.Path)
+			repo = []string{t.Worktree.Path}
 		}
 	}
 	for _, p := range o.Outputs {
