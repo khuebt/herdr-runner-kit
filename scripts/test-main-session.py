@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import shlex
 import shutil
@@ -1046,7 +1047,8 @@ def run_tui(args):
                 ready, _, _ = select.select([competing_master], [], [], 0)
                 if ready:
                     competing_screen.extend(os.read(competing_master, 65536))
-                return conflict_text in competing_screen[conflict_offset:]
+                visible = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", competing_screen[conflict_offset:])
+                return conflict_text in b" ".join(visible.split())
 
             wait_for(conflict, "competing main lease conflict")
             assert state()["lease"]["pid"] == process.pid and not entries(batch), "competing main stole delivery"
@@ -1467,11 +1469,12 @@ def run_tui(args):
             send(b"\x1b")
             committed(batch)
             result["checks"][picker[1:] + "_picker_holds_news_until_escape"] = True
-        # Hold the event writer lock after preparation to stop commit, not append.
+        # Hold the event writer lock after publication so the TUI can still append.
         send(b"ACK_BOUNDARY_DRAFT")
         editor("ACK_BOUNDARY_DRAFT")
         batch = emit()
-        prepared = state()["pending"]
+        wait_for(lambda: (state().get("pending") or {}).get("attempt") == "appending", "published batch before writer lock")
+        pending_before_reload = state()["pending"]
         with (out / "kit-state/events.jsonl").open("ab") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             send(b"\x15")
@@ -1489,10 +1492,10 @@ def run_tui(args):
             editor("")
             pump(1)
             assert len(entries(batch)) == 1, "reload appended an acknowledged-on-disk batch again"
-            assert state()["pending"] == prepared, "reload mutated unresolved persisted batch"
+            assert state()["pending"] == pending_before_reload, "reload mutated unresolved persisted batch"
             fcntl.flock(lock, fcntl.LOCK_UN)
         committed(batch)
-        assert state()["lastAck"]["target"] == prepared["target"], "reload moved receipt target"
+        assert state()["lastAck"]["target"] == pending_before_reload["target"], "reload moved receipt target"
         assert len(children()) == 1, "receipt recovery duplicated the news child"
         result["checks"]["reload_recovers_persisted_receipt_after_child_kill"] = True
         project_dir = out / "attached-project"
@@ -1502,8 +1505,10 @@ def run_tui(args):
         shell_dir.mkdir()
 
         def kit(*arguments):
+            # The probe stands in for the main process starting a shell in a different folder.
             response = subprocess.run([str(args.kit_bin.resolve()), *arguments], cwd=shell_dir,
-                                      env=dict(env, HRK_MAIN_OWNER=str(out)), capture_output=True, text=True, timeout=15)
+                                      env=dict(env, HRK_MAIN=str(os.getpid()), HRK_MAIN_OWNER=str(out),
+                                               HRK_MAIN_HARNESS=args.harness), capture_output=True, text=True, timeout=15)
             with (out / "commands.jsonl").open("a") as log:
                 log.write(json.dumps({"argv": list(arguments), "cwd": str(shell_dir), "code": response.returncode,
                                       "stdout": response.stdout, "stderr": response.stderr}) + "\n")
@@ -1574,8 +1579,8 @@ def run_tui(args):
                 command("/tree")
                 pump(0.5)
                 send(b"\x1b[A\x1b[13;2~")
-                wait_for(provider_started.is_set, "real tree summarization request")
-                assert b"Summarizing branch" in screen[screen_offset:], "tree summary bypassed the native cancellation UI"
+                wait_for(lambda: provider_started.is_set() and b"Summarizing branch" in screen[screen_offset:],
+                         "native tree summarization UI and provider request")
                 marker = "TREE_SUMMARY_RECOVERY_" + outcome
                 append_event(question=marker)
                 pump(0.8)

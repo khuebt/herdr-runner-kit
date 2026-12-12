@@ -14,6 +14,15 @@ import (
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 )
 
+func TestHasAncestor(t *testing.T) {
+	// The launcher starts Claude through a wrapper. The daemon's hook runs
+	// under a different branch of the same process tree.
+	table := "1 0\n77 1\n123 77\n200 123\n300 200\n310 300\n450 77\n400 450\n410 400\n"
+	if !hasAncestor(table, 310, 123) || hasAncestor(table, 410, 123) || hasAncestor(table, 501, 123) {
+		t.Fatal("only the launcher branch should have the main process as an ancestor")
+	}
+}
+
 func TestParsePS(t *testing.T) {
 	for name, out := range map[string]string{
 		"linux": "      1       0 Wed Oct 14 09:29:16 2026 /sbin/init splash\n" +

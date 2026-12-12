@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/khuebt/herdr-runner-kit/internal/config"
+	"github.com/khuebt/herdr-runner-kit/internal/harness"
 	"github.com/khuebt/herdr-runner-kit/internal/herdr"
 	"github.com/khuebt/herdr-runner-kit/internal/install"
 	"github.com/khuebt/herdr-runner-kit/internal/runner"
@@ -211,38 +213,6 @@ func TestWhileAliveEndsWithItsParent(t *testing.T) {
 	t.Fatal("the orphaned watch did not end")
 }
 
-func TestStartedByMain(t *testing.T) {
-	// The hook's shell 300 runs under Claude 200, which a wrapper 123 that
-	// hrk main ran as started.
-	chain := func() []int { return []int{300, 200, 123} }
-	cases := []struct {
-		name, hrkMain string
-		ancestors     func() []int
-		want          bool
-	}{
-		{"started by hrk main --exec", "200", chain, true},
-		{"under a wrapper that does not exec", "123", chain, true},
-		{"a claude started from the main session's shell", "123", func() []int { return []int{400, 450, 77} }, false},
-		{"the printed command names no process", "1", chain, true},
-		{"no HRK_MAIN", "", chain, false},
-	}
-	for _, c := range cases {
-		if got := startedByMain(c.hrkMain, c.ancestors); got != c.want {
-			t.Errorf("%s: startedByMain = %v", c.name, got)
-		}
-	}
-}
-
-func TestAncestors(t *testing.T) {
-	ps := "  1     0\n 77     1\n123    77\n200   123\n300   200\n310   300\n"
-	if got := ancestors(ps, 310, 6); !slices.Equal(got, []int{300, 200, 123, 77}) {
-		t.Errorf("ancestors = %v", got)
-	}
-	if got := ancestors(ps, 310, 2); !slices.Equal(got, []int{300, 200}) {
-		t.Errorf("two levels = %v", got)
-	}
-}
-
 func TestAutoarmLeavesTheStateOfAnotherSessionUnopened(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	t.Setenv("HRK_STATE_DIR", dir)
@@ -256,6 +226,119 @@ func TestAutoarmLeavesTheStateOfAnotherSessionUnopened(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("state opened for another session: %v", err)
+	}
+}
+
+func TestMainNewsHookProcess(_ *testing.T) {
+	name := os.Getenv("HRK_TEST_NEWS_COMMAND")
+	if name == "" {
+		return
+	}
+	cmd := NewRootCommand()
+	cmd.SetArgs(append([]string{name}, os.Args[slices.Index(os.Args, "--")+1:]...))
+	if err := cmd.Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func TestMainNewsHookTrust(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	shim := filepath.Join(root, "hrk")
+	script := "#!/bin/sh\nexport HRK_TEST_NEWS_COMMAND=\"$1\"\nshift\nexec " + harness.ShellQuote(exe) + " -test.run '^TestMainNewsHookProcess$' -- \"$@\"\n"
+	if err := os.WriteFile(shim, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other := exec.CommandContext(t.Context(), "sleep", "60")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
+	for _, tc := range []struct {
+		name, pid, id      string
+		restored, delivers bool
+	}{
+		{name: "main", pid: strconv.Itoa(os.Getpid()), id: "main-id", delivers: true},
+		{name: "unrelated process with matching ID", pid: strconv.Itoa(other.Process.Pid), id: "main-id"},
+		{name: "wrong session under main", pid: strconv.Itoa(os.Getpid()), id: "other-id"},
+		{name: "old printed marker", pid: "1", id: "other-id"},
+		{name: "restored", id: "main-id", restored: true, delivers: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := mainLaunchEnv(t)
+			cwd, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.CommandContext(t.Context(), "git", "init", "-q").CombinedOutput(); err != nil {
+				t.Fatalf("init scratch repo: %v %s", err, out)
+			}
+			owner := t.TempDir()
+			t.Setenv(runner.MainSessionIDEnv, "")
+			if tc.restored {
+				if err := s.RecordMainTranscript(tc.id, "", owner); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				t.Setenv(runner.MainSessionIDEnv, "main-id")
+			}
+			t.Setenv("HRK_MAIN", tc.pid)
+			t.Setenv(runner.MainOwnerEnv, owner)
+			t.Setenv("CLAUDE_CODE_SESSION_ID", tc.id)
+			for _, folder := range []string{owner, cwd} {
+				tk := &task.Task{Kind: "fix", Agent: "claude", Title: "scratch news", Owner: folder, Status: task.Done, FinishedAt: time.Now()}
+				if err := s.Create(tk); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.SaveCursor(state.CursorName(folder), 0); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Append(state.Event{Owner: folder, Task: tk.ID, Type: "done", Summary: "scratch news arrived"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			body, err := json.Marshal(map[string]string{"session_id": tc.id, "cwd": cwd})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "sh", "-c", install.HookCommand(shim))
+			cmd.Stdin = strings.NewReader(string(body))
+			out, err := cmd.CombinedOutput()
+			if tc.delivers {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "scratch news arrived") {
+					t.Fatalf("Stop hook did not deliver news: %q (%v), sessions: %+v", out, err, s.MainSessions())
+				}
+			} else {
+				if err != nil || len(out) != 0 {
+					t.Errorf("untrusted Stop hook ran: %q (%v)", out, err)
+				}
+				if out, err := exec.CommandContext(ctx, shim, "wait", "--timeout=1s").CombinedOutput(); err != nil || len(out) != 0 {
+					t.Errorf("untrusted wait ran: %q (%v)", out, err)
+				}
+				if s.IsMainSession(tc.id) {
+					t.Error("untrusted session registered itself as a main")
+				}
+				for _, folder := range []string{owner, cwd} {
+					marker := filepath.Join(s.Dir(), "main-active-"+state.CursorName(folder))
+					if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("untrusted session marked %s active: %v", folder, err)
+					}
+				}
+			}
+			for _, folder := range []string{owner, cwd} {
+				if off, found, err := s.Cursor(state.CursorName(folder)); err != nil || !found || (off > 0) != (tc.delivers && folder == owner) {
+					t.Errorf("cursor for %s: offset=%d found=%t err=%v", folder, off, found, err)
+				}
+			}
+		})
 	}
 }
 
@@ -275,7 +358,9 @@ func TestAutoarmRecordsTheMainTranscript(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	t.Setenv("HRK_STATE_DIR", dir)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("HRK_MAIN", "1")
+	t.Setenv("HRK_MAIN", strconv.Itoa(os.Getpid()))
+	t.Setenv(runner.MainSessionIDEnv, "main-id")
+	t.Setenv(mainNewsHarnessEnv, "claude")
 	t.Setenv("HRK_TASK", "")
 	store, err := state.Open(dir)
 	if err != nil {
@@ -424,7 +509,7 @@ func TestMainResumePrintsTheResumeCommand(t *testing.T) {
 		if err := cmd.Execute(); err != nil {
 			t.Fatal(err)
 		}
-		if got := out.String(); !strings.HasPrefix(got, "HRK_MAIN=1 HRK_MAIN_OWNER=") || !strings.Contains(got, " claude --settings ") || !strings.HasSuffix(got, tc.want) {
+		if got := out.String(); !strings.HasPrefix(got, "HRK_MAIN_OWNER=") || !strings.Contains(got, "export HRK_MAIN=$$;") || !strings.Contains(got, " claude --settings ") || !strings.HasSuffix(got, tc.want) {
 			t.Errorf("%v: got %q", tc.args, got)
 		}
 	}
@@ -458,7 +543,9 @@ func TestAutoarmKeepsMainOwnerWhenHookCwdChanges(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "state")
 			t.Setenv("HRK_STATE_DIR", dir)
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-			t.Setenv("HRK_MAIN", "1")
+			t.Setenv("HRK_MAIN", strconv.Itoa(os.Getpid()))
+			t.Setenv(runner.MainSessionIDEnv, "main-id")
+			t.Setenv(mainNewsHarnessEnv, "claude")
 			t.Setenv("HRK_TASK", "")
 			owner := t.TempDir()
 			t.Setenv(runner.MainOwnerEnv, owner)
@@ -467,6 +554,7 @@ func TestAutoarmKeepsMainOwnerWhenHookCwdChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			if recorded {
+				t.Setenv("HRK_MAIN", "")
 				t.Setenv(runner.MainOwnerEnv, "")
 				if err := store.RecordMainTranscript("main-id", "", owner); err != nil {
 					t.Fatal(err)

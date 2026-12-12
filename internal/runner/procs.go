@@ -24,6 +24,52 @@ type proc struct {
 	Command   string
 }
 
+// MainSessionIDEnv is the Claude session ID selected by hrk main.
+const MainSessionIDEnv = "HRK_MAIN_SESSION_ID"
+
+// MainProcessPID verifies the launch process and any session ID selected at
+// launch. A restored Claude main can instead be recognized by its recorded ID.
+func MainProcessPID(getenv func(string) string, sessionID string) int {
+	if expected := getenv(MainSessionIDEnv); expected != "" && sessionID != expected {
+		return 0
+	}
+	pid, err := strconv.Atoi(getenv("HRK_MAIN"))
+	if err != nil || pid <= 1 {
+		return 0
+	}
+	if pid == os.Getpid() || pid == os.Getppid() {
+		return pid
+	}
+	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=").Output()
+	if err == nil && hasAncestor(string(out), os.Getpid(), pid) {
+		return pid
+	}
+	return 0
+}
+
+func hasAncestor(table string, pid, ancestor int) bool {
+	parents := make(map[int]int)
+	for line := range strings.SplitSeq(table, "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 {
+			p, err := strconv.Atoi(fields[0])
+			pp, parentErr := strconv.Atoi(fields[1])
+			if err == nil && parentErr == nil {
+				parents[p] = pp
+			}
+		}
+	}
+	for range len(parents) {
+		pid = parents[pid]
+		if pid <= 1 {
+			return false
+		}
+		if pid == ancestor {
+			return true
+		}
+	}
+	return false
+}
+
 // survivorWait bounds how long a close waits for the runner's processes to
 // exit after its agent quit, and survivorPoll is how often it looks.
 const (
