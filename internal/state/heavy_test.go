@@ -2,12 +2,14 @@ package state
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -34,7 +36,7 @@ func heavyHelper(spec string) int {
 		return 2
 	}
 	HeavyPoll = 10 * time.Millisecond
-	release, _, err := s.AcquireHeavy(context.Background(), slots, HeavyRecord{Task: parts[2], Command: "sleep"}, nil)
+	release, _, err := s.AcquireHeavy(context.Background(), slots, nil, HeavyRecord{Task: parts[2], Command: "sleep"}, nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
@@ -128,7 +130,7 @@ func TestHeavyKilledHolderFreesItsSlot(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	waited := false
-	release, _, err := s.AcquireHeavy(ctx, 1, HeavyRecord{Task: "b"}, func(HeavyStatus) { waited = true })
+	release, _, err := s.AcquireHeavy(ctx, 1, nil, HeavyRecord{Task: "b"}, func(HeavyStatus) { waited = true })
 	if err != nil || waited {
 		t.Fatalf("slot of a killed holder not free: waited %v, %v", waited, err)
 	}
@@ -160,7 +162,7 @@ func TestHeavyStatusSkipsDeadProcesses(t *testing.T) {
 
 func TestHeavyOffNeverWaits(t *testing.T) {
 	s := openStore(t)
-	release, _, err := s.AcquireHeavy(context.Background(), 0, HeavyRecord{Task: "main"}, func(HeavyStatus) { t.Error("waited with slots off") })
+	release, _, err := s.AcquireHeavy(context.Background(), 0, nil, HeavyRecord{Task: "main"}, func(HeavyStatus) { t.Error("waited with slots off") })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +174,7 @@ func TestHeavyOffNeverWaits(t *testing.T) {
 
 func TestHeavyWaiterLeavesOnCancel(t *testing.T) {
 	s := openStore(t)
-	release, _, err := s.AcquireHeavy(context.Background(), 1, HeavyRecord{Task: "a"}, nil)
+	release, _, err := s.AcquireHeavy(context.Background(), 1, nil, HeavyRecord{Task: "a"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +183,7 @@ func TestHeavyWaiterLeavesOnCancel(t *testing.T) {
 	done := make(chan error, 1)
 	var notes []HeavyStatus
 	go func() {
-		_, _, err := s.AcquireHeavy(ctx, 1, HeavyRecord{Task: "b"}, func(st HeavyStatus) { notes = append(notes, st) })
+		_, _, err := s.AcquireHeavy(ctx, 1, nil, HeavyRecord{Task: "b"}, func(st HeavyStatus) { notes = append(notes, st) })
 		done <- err
 	}()
 	waitFor(t, "b to wait", func() bool { return s.HeavyWaiting("b") })
@@ -288,7 +290,7 @@ func TestHeavyStatusMarksASlotHeldByALeftoverProcess(t *testing.T) {
 
 func TestRecordHeavyCommandKeepsTheHolder(t *testing.T) {
 	s := openStore(t)
-	release, lock, err := s.AcquireHeavy(context.Background(), 1, HeavyRecord{Task: "t1", Command: "go test"}, nil)
+	release, lock, err := s.AcquireHeavy(context.Background(), 1, nil, HeavyRecord{Task: "t1", Command: "go test"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,4 +302,121 @@ func TestRecordHeavyCommandKeepsTheHolder(t *testing.T) {
 	if len(st.Holders) != 1 || st.Holders[0].CommandPID != 4242 || st.Holders[0].Task != "t1" || st.Holders[0].Slot != 1 || st.Holders[0].Orphaned {
 		t.Errorf("holders = %+v", st.Holders)
 	}
+}
+
+// acquireWithin runs AcquireHeavy with a deadline and reports its error.
+func acquireWithin(s *Store, d time.Duration, slots int, reload func() (int, error), task string) (func(), error) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	release, _, err := s.AcquireHeavy(ctx, slots, reload, HeavyRecord{Task: task}, nil)
+	return release, err
+}
+
+func fastPoll(t *testing.T) {
+	t.Helper()
+	old := HeavyPoll
+	HeavyPoll = 10 * time.Millisecond
+	t.Cleanup(func() { HeavyPoll = old })
+}
+
+func TestHeavyRaisingSlotsFreesAWaiter(t *testing.T) {
+	fastPoll(t)
+	s := openStore(t)
+	hold, _, err := s.AcquireHeavy(context.Background(), 1, nil, HeavyRecord{Task: "a"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold()
+	var slots atomic.Int64
+	slots.Store(1)
+	reload := func() (int, error) { return int(slots.Load()), nil }
+	got := make(chan error, 1)
+	go func() {
+		release, err := acquireWithin(s, 10*time.Second, 1, reload, "b")
+		if release != nil {
+			defer release()
+		}
+		got <- err
+	}()
+	waitFor(t, "b to wait", func() bool { return s.HeavyWaiting("b") })
+	select {
+	case err := <-got:
+		t.Fatalf("b got a slot while the value was 1: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	slots.Store(2)
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatalf("b = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("raising the value never freed the waiter")
+	}
+}
+
+func TestHeavyLoweringKeepsHeldSlotsAndBlocksNewOnes(t *testing.T) {
+	fastPoll(t)
+	s := openStore(t)
+	release1, _, err := s.AcquireHeavy(context.Background(), 2, nil, HeavyRecord{Task: "a"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release2, _, err := s.AcquireHeavy(context.Background(), 2, nil, HeavyRecord{Task: "b"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release2()
+	st, _ := s.HeavyStatus(1)
+	if len(st.Holders) != 2 || st.Holders[0].OverLimit || !st.Holders[1].OverLimit || st.Holders[1].Task != "b" {
+		t.Fatalf("holders after lowering = %+v", st.Holders)
+	}
+	// Slot 1 is free now, but slot 2 still counts against the limit of 1.
+	release1()
+	if _, err := acquireWithin(s, 200*time.Millisecond, 1, nil, "c"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("c = %v, want to wait while the slot above the limit is held", err)
+	}
+	release2()
+	release, err := acquireWithin(s, 5*time.Second, 1, nil, "c")
+	if err != nil {
+		t.Fatalf("c after the slot was released = %v", err)
+	}
+	release()
+}
+
+func TestHeavyUnreadableConfigKeepsTheLastValue(t *testing.T) {
+	fastPoll(t)
+	s := openStore(t)
+	hold, _, err := s.AcquireHeavy(context.Background(), 2, nil, HeavyRecord{Task: "a"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold()
+	calls := 0
+	reload := func() (int, error) {
+		calls++
+		if calls == 1 {
+			return 1, nil
+		}
+		return 0, errors.New("config unreadable")
+	}
+	// A fallback to the start value 2 would take slot 2, one to 0 would not wait.
+	if _, err := acquireWithin(s, 300*time.Millisecond, 2, reload, "b"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("b = %v, want to keep waiting on the last good value", err)
+	}
+}
+
+func TestHeavyReloadToZeroRunsAtOnce(t *testing.T) {
+	fastPoll(t)
+	s := openStore(t)
+	hold, _, err := s.AcquireHeavy(context.Background(), 1, nil, HeavyRecord{Task: "a"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold()
+	release, err := acquireWithin(s, 5*time.Second, 1, func() (int, error) { return 0, nil }, "b")
+	if err != nil {
+		t.Fatalf("b = %v", err)
+	}
+	release()
 }

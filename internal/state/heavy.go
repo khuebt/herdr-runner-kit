@@ -31,6 +31,12 @@ import (
 // held by a leftover process, such as a daemon the command started, and is
 // listed as orphaned: only the kernel can drop a flock another process
 // holds, so such a slot is not treated as free.
+//
+// heavySlots may change while commands run. A waiter asks for the current
+// value on each pass. Lowering it never frees a held slot: a holder in a
+// slot above the new limit keeps it until it ends, is listed as over the
+// limit and counts against the new limit, so nobody new gets in until the
+// holders fit below it.
 
 // HeavyPoll is how often a waiter tries the slots again, and HeavyNotify
 // how often it says it still waits. Variables so tests can shorten them.
@@ -38,6 +44,10 @@ var (
 	HeavyPoll   = time.Second
 	HeavyNotify = time.Minute
 )
+
+// HeavyLongHeld is how long a slot may be held before hrk heavy lists its
+// holder as held for a long time, in case its command is stuck.
+const HeavyLongHeld = 30 * time.Minute
 
 // HeavyRecord is one holder or waiter of a heavy command slot.
 type HeavyRecord struct {
@@ -52,6 +62,9 @@ type HeavyRecord struct {
 	// Orphaned is set on a listed holder whose pid and command pid are
 	// both gone while the slot's flock is still held.
 	Orphaned bool `json:"orphaned,omitempty"`
+	// OverLimit is set on a listed holder whose slot number is above the
+	// current heavySlots: the value was lowered while it held the slot.
+	OverLimit bool `json:"overLimit,omitempty"`
 }
 
 // HeavyStatus lists the live holders, by slot, and the live waiters, oldest
@@ -69,7 +82,9 @@ func (s *Store) waitingPath(pid int) string {
 }
 
 // AcquireHeavy takes one of slots heavy command slots for rec, waiting while
-// all are taken, and returns the function that frees it and the slot's
+// all are taken. On each pass of its wait it calls reload, when given, for
+// the current number of slots; a pass whose reload fails keeps the last
+// value that was good, and returns the function that frees it and the slot's
 // locked file. A command given that file holds the slot until it exits,
 // even when the caller dies first; release frees the slot for it too. It
 // fills rec's pid and start time. While it waits it lists rec as waiting
@@ -78,13 +93,7 @@ func (s *Store) waitingPath(pid int) string {
 //
 // ponytail: polling with no fairness; add a ticket queue if starvation is
 // ever seen.
-func (s *Store) AcquireHeavy(ctx context.Context, slots int, rec HeavyRecord, notify func(HeavyStatus)) (release func(), lock *os.File, err error) {
-	if slots <= 0 {
-		return func() {}, nil, nil
-	}
-	if err := os.MkdirAll(filepath.Join(s.heavyDir(), "waiting"), dirPerm); err != nil {
-		return nil, nil, fmt.Errorf("create heavy dir: %w", err)
-	}
+func (s *Store) AcquireHeavy(ctx context.Context, slots int, reload func() (int, error), rec HeavyRecord, notify func(HeavyStatus)) (release func(), lock *os.File, err error) {
 	rec.PID = os.Getpid()
 	var notified time.Time
 	waiting := false
@@ -94,10 +103,23 @@ func (s *Store) AcquireHeavy(ctx context.Context, slots int, rec HeavyRecord, no
 		}
 	}()
 	for {
-		for n := 1; n <= slots; n++ {
-			release, lock, err := s.tryHeavySlot(n, rec)
-			if err != nil || release != nil {
-				return release, lock, err
+		if reload != nil {
+			if n, err := reload(); err == nil {
+				slots = n
+			}
+		}
+		if slots <= 0 {
+			return func() {}, nil, nil
+		}
+		if err := os.MkdirAll(filepath.Join(s.heavyDir(), "waiting"), dirPerm); err != nil {
+			return nil, nil, fmt.Errorf("create heavy dir: %w", err)
+		}
+		if s.heavyRoom(slots) {
+			for n := 1; n <= slots; n++ {
+				release, lock, err := s.tryHeavySlot(n, rec)
+				if err != nil || release != nil {
+					return release, lock, err
+				}
 			}
 		}
 		now := time.Now()
@@ -132,6 +154,39 @@ func (s *Store) RecordHeavyCommand(lock *os.File, pid int) error {
 	}
 	rec.CommandPID = pid
 	return writeJSON(path, rec)
+}
+
+// heavyRoom reports whether a new holder fits under slots. It always does
+// unless the value was lowered below a slot that is still held: then every
+// held slot counts, those above the limit too.
+func (s *Store) heavyRoom(slots int) bool {
+	top := s.heavyTopSlot()
+	if top <= slots {
+		return true
+	}
+	held := 0
+	for n := 1; n <= top; n++ {
+		if f, free, err := s.lockHeavySlot(n); err != nil || !free {
+			held++
+		} else {
+			_ = f.Close()
+		}
+	}
+	return held < slots
+}
+
+// heavyTopSlot is the highest slot number that has a lock file, which is
+// the highest one ever used, whatever heavySlots is now.
+func (s *Store) heavyTopSlot() int {
+	top := 0
+	paths, _ := filepath.Glob(filepath.Join(s.heavyDir(), "slot-*.lock"))
+	for _, p := range paths {
+		name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), "slot-"), ".lock")
+		if n, err := strconv.Atoi(name); err == nil {
+			top = max(top, n)
+		}
+	}
+	return top
 }
 
 // tryHeavySlot takes slot n for rec if it is free. It returns a nil release
@@ -183,11 +238,13 @@ func (s *Store) lockHeavySlot(n int) (*os.File, bool, error) {
 	return f, true, nil
 }
 
-// HeavyStatus reads the holders of slots 1 to slots and the live waiters.
+// HeavyStatus reads the holders of every slot, those above slots included,
+// which it marks over the limit, and the live waiters.
 func (s *Store) HeavyStatus(slots int) (HeavyStatus, error) {
 	st := HeavyStatus{Slots: slots, Holders: []HeavyRecord{}, Waiting: []HeavyRecord{}}
-	for n := 1; n <= slots; n++ {
+	for n := 1; n <= max(slots, s.heavyTopSlot()); n++ {
 		if rec, ok := s.heavyHolder(n); ok {
+			rec.OverLimit = n > slots
 			st.Holders = append(st.Holders, rec)
 		}
 	}
