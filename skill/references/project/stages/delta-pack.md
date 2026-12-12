@@ -16,7 +16,7 @@ Delta pack v{{.PackVersion}} of initiative {{.Initiative}} for live project {{.P
    - built-on is the commit of the base branch you wrote it against: the output of `git -C {{.Root}} rev-parse {{.DefaultBranch}}`.
    - Current state links to what exists, such as handbook/foundation/architecture.md#section, a decision record or {{.RequestCard}}; never copy their text.
    - Flag each phase whose paths match review.paths ({{.ReviewPaths}}) or that changes a schema or data as a risk.
-   - The Phases section holds one yaml block and no other. Each phase is one ticket on its own branch, cut from {{.DefaultBranch}}: `id` (P1, P2 and so on, each once), `ticket` (a ticket key of the project, as jira.key in {{.Process}} says; use the keys the user gave, never invent one: when a phase has none yet, ask the user for the missing keys in one needs-human round), `title`, `dependsOn` (ids of other phases, no cycle), `branch` (one branch name, named as branch.pattern says, each once), `paths` (globs of the files it changes), `migration` (true when it changes a schema or data) and `flag` (the feature flag that hides it, or "").
+   - The Phases section holds one yaml block and no other. Each phase is one ticket on its own branch, cut from {{.DefaultBranch}}: `id` (P1, P2 and so on, each once), `ticket` (a ticket key of the project, as jira.key in {{.Process}} says; use the keys the user gave, never invent one: when a phase has none yet, ask the user for the missing keys in one needs-human round), `title`, `dependsOn` (ids of other phases, no cycle), `branch` (one branch name, named as branch.pattern says, each once), `paths` (globs of the files it changes), `migration` (true when it changes a schema or data) `flag` (the feature flag that hides it, or "") and, only when the user asked for a phase to run on another model or effort, `agent` (`harness[:model[:effort]]`, as the `--agent` option of `spawn` takes it; leave it out otherwise).
    - Summarise in your own words. Never put secrets, credentials or personal contact details in the pack.
 5. Parse the yaml block of Phases with a YAML parser and check it: unique ids, tickets and branches, ticket keys other than the epic {{.Epic}}, every dependsOn naming a phase once, no cycle, branch names git accepts (`git check-ref-format --branch <name>`) other than {{.DefaultBranch}}, and paths that are clean globs relative to the repository root (no leading /, no .., no braces), each once. Fix what fails: the kit checks the block again and refuses to approve a pack it rejects.
 6. {{if .PackFlat}}The pack is the one file {{.PackFile}}; write nothing else next to it, as the repository's own checks may refuse other files in that folder.{{else}}The pack is pack.md. Write an HTML or PDF copy next to it only when the user's notes ask for one, with {{skill "ak:frontend-design"}}, self-contained and offline; keep it on this machine.{{end}}
@@ -62,6 +62,7 @@ phases:
     paths: [<glob>]
     migration: false
     flag: ""
+    # agent: <harness>[:<model>[:<effort>]]   (optional; omit to use the code kind's default)
 ```
 
 ## Risks and dependencies

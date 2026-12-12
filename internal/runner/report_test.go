@@ -979,3 +979,37 @@ func TestStopDuringWorktreeAgentStartQuitsTheAgent(t *testing.T) {
 		})
 	}
 }
+
+func TestStopCascade(t *testing.T) {
+	mk := func(id string, st task.Status, after ...string) *task.Task {
+		return &task.Task{ID: id, Status: st, After: after}
+	}
+	tasks := []*task.Task{
+		mk("t1", task.Running),
+		mk("t2", task.Queued, "t1"),
+		mk("t3", task.Held, "t2"),
+		mk("t4", task.Queued, "t3", "t7"),
+		mk("t5", task.Queued, "t6"),
+		mk("t6", task.Running),
+		mk("t7", task.Done),
+		mk("t8", task.Running, "t7"),
+		mk("t9", task.Queued, "t1"),
+	}
+	reasons := func(ids ...string) string {
+		var out []string
+		for _, c := range StopCascade(tasks, ids) {
+			out = append(out, c.Task.ID+": "+c.Reason)
+		}
+		return strings.Join(out, "; ")
+	}
+	if got, want := reasons("t1"), "t2: parent t1 stopped; t3: parent t2 failed; t4: parent t3 failed; t9: parent t1 stopped"; got != want {
+		t.Errorf("stop t1 = %q, want %q", got, want)
+	}
+	if got := reasons("t7", "t8", "t3x"); got != "" {
+		t.Errorf("a done, childless or unknown task fails %q", got)
+	}
+	// A waiting task that is stopped too is not failed.
+	if got, want := reasons("t1", "t2"), "t3: parent t2 stopped; t4: parent t3 failed; t9: parent t1 stopped"; got != want {
+		t.Errorf("stop t1 and t2 = %q, want %q", got, want)
+	}
+}

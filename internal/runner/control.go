@@ -334,6 +334,48 @@ func (r *Runner) Stop(ctx context.Context, id string, removeWorktree bool) (*tas
 	return r.Store.Get(id)
 }
 
+// Cascade is a waiting task that stopping a task fails, with the reason it
+// will carry.
+type Cascade struct {
+	Task   *task.Task
+	Reason string
+}
+
+// StopCascade lists the waiting tasks that stopping
+// the tasks ids fails: those waiting on one of them, then those waiting on
+// a task that fails, and so on. A task already ended is not stopped again,
+// so it fails nothing; a waiting task that is itself stopped is no cascade.
+func StopCascade(tasks []*task.Task, ids []string) []Cascade {
+	status := map[string]task.Status{}
+	for _, t := range tasks {
+		status[t.ID] = t.Status
+	}
+	ending := map[string]task.Status{} // task that ends -> how: stopped or failed
+	for _, id := range ids {
+		if st, ok := status[id]; ok && !st.Terminal() {
+			ending[id] = task.Stopped
+		}
+	}
+	var out []Cascade
+	for grew := true; grew; {
+		grew = false
+		for _, q := range tasks {
+			if _, done := ending[q.ID]; done || !waiting(q) {
+				continue
+			}
+			for _, pid := range q.After {
+				if how, ok := ending[pid]; ok {
+					ending[q.ID] = task.Failed
+					out = append(out, Cascade{Task: q, Reason: fmt.Sprintf("parent %s %s", pid, how)})
+					grew = true
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
 // LeftFiles names the untracked files in the checkout of a task that worked
 // without a worktree of its own, other than plan scratch files: a stopped
 // runner may have left partial work there. It returns the checkout and up

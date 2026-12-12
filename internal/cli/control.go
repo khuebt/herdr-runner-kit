@@ -105,14 +105,17 @@ func newFocusCommand() *cobra.Command {
 }
 
 func newStopCommand() *cobra.Command {
-	var removeWorktree bool
+	var removeWorktree, dryRun bool
 	cmd := &cobra.Command{
-		Use:   "stop <id>...",
+		Use:   "stop <id>... [--dry-run]",
 		Short: "Quit runners' agents, close their tabs and mark the tasks stopped",
 		Long: "stop quits each runner's agent and closes its tab. A worktree task keeps its workspace " +
 			"and branch unless --remove-worktree is given, and says so; a dirty worktree is never removed, " +
 			"and the branch is never deleted. Untracked files a runner without a worktree may have " +
-			"left are named, never deleted. One id that fails does not keep the others running.",
+			"left are named, never deleted. One id that fails does not keep the others running. " +
+			"Stopping a task fails every queued or held task that waits on it, and those that wait on " +
+			"them: stop names them first, as `<id> (parent <id> stopped)`, then stops. --dry-run only " +
+			"prints that list and stops nothing.",
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			r, err := openRunner()
@@ -120,6 +123,9 @@ func newStopCommand() *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if err := warnCascade(out, r, args, dryRun); err != nil || dryRun {
+				return err
+			}
 			var failed []string
 			var errs []error
 			for _, arg := range args {
@@ -147,7 +153,48 @@ func newStopCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&removeWorktree, "remove-worktree", false, "also remove a clean worktree (the branch is kept)")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "only print the queued or held tasks stopping would fail, and stop nothing")
 	return cmd
+}
+
+// warnCascade prints the waiting tasks that stopping the tasks args fails.
+// An id that does not parse is left for the stop itself to refuse, except
+// in a dry run, which has no stop to do it.
+func warnCascade(out io.Writer, r *runner.Runner, args []string, dryRun bool) error {
+	ids := make([]string, 0, len(args))
+	for _, arg := range args {
+		id, err := parseTaskID(arg)
+		if err != nil {
+			if dryRun {
+				return fmt.Errorf("%s: %w", arg, err)
+			}
+			continue
+		}
+		ids = append(ids, id)
+	}
+	tasks, err := r.Store.List()
+	if err != nil {
+		if dryRun {
+			return err
+		}
+		return nil
+	}
+	cascade := runner.StopCascade(tasks, ids)
+	if len(cascade) == 0 {
+		if dryRun {
+			fmt.Fprintln(out, "stopping fails no queued or held task")
+		}
+		return nil
+	}
+	verb := "will fail"
+	if dryRun {
+		verb = "would fail"
+	}
+	fmt.Fprintf(out, "warning: stopping %s %s %d queued or held task(s):\n", strings.Join(ids, ", "), verb, len(cascade))
+	for _, c := range cascade {
+		fmt.Fprintf(out, "  %s %s (%s)\n", c.Task.ID, oneLineText(c.Task.Title), c.Reason)
+	}
+	return nil
 }
 
 // stopOne stops the task named by arg.

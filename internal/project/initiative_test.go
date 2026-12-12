@@ -106,6 +106,10 @@ func TestParseDeltaPack(t *testing.T) {
 		!slices.Equal(p1.Paths, []string{"apps/server/src/modules/ai-agent/**"}) || pack.Phases[1].DependsOn[0] != "P1" {
 		t.Errorf("phases = %+v", pack.Phases)
 	}
+	withAgent := strings.Replace(deltaPackText(2, twoPhases), "    dependsOn: [P1]\n", "    dependsOn: [P1]\n    agent: claude:claude-opus-5-5:high\n", 1)
+	if got, err := ParseDeltaPack([]byte(withAgent), "ai-agent", "GCD-19", 2, values, "main"); err != nil || got.Phases[1].Agent != "claude:claude-opus-5-5:high" || got.Phases[0].Agent != "" {
+		t.Errorf("phase agent: %v %+v", err, got.Phases)
+	}
 	// A heading with a dash and a note still opens the phases section.
 	withNote := strings.Replace(deltaPackText(2, twoPhases), "## Phases\n", "## Phases — one ticket each\n", 1)
 	if _, err := ParseDeltaPack([]byte(withNote), "ai-agent", "GCD-19", 2, values, "main"); err != nil {
@@ -134,6 +138,7 @@ func TestParseDeltaPack(t *testing.T) {
 		{"ticket twice", deltaPackText(2, phase("  - id: P2\n    ticket: GCD-41\n    title: Two\n    branch: GCD-42-two\n")), "P1 and P2 both take ticket GCD-41"},
 		{"epic as ticket", deltaPackText(2, strings.Replace(phase(""), "ticket: GCD-41", "ticket: GCD-19", 1)), "P1 takes ticket GCD-19, the initiative's epic"},
 		{"dependency twice", deltaPackText(2, phase("  - id: P2\n    ticket: GCD-42\n    title: Two\n    branch: GCD-42-two\n    dependsOn: [P1, P1]\n")), "P2 lists dependency P1 twice"},
+		{"unknown agent", deltaPackText(2, phase("    agent: nosuch:model\n")), "phases: P1 agent:"},
 		{"absolute path", deltaPackText(2, phase("    paths: [/etc/passwd]\n")), `phases: P1 paths glob "/etc/passwd": want a clean path`},
 		{"parent path", deltaPackText(2, phase("    paths: [../x]\n")), `phases: P1 paths glob "../x": want a clean path`},
 		{"path twice", deltaPackText(2, phase("    paths: [src/**, src/**]\n")), `glob "src/**" is given twice`},
