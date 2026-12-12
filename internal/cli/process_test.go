@@ -11,6 +11,72 @@ import (
 	"github.com/khuebt/herdr-runner-kit/internal/project"
 )
 
+func TestProjectRenderOwnership(t *testing.T) {
+	r, p := approvedRunner(t)
+	t.Setenv("HRK_STATE_DIR", r.Store.Dir())
+	t.Setenv("HRK_TASK", "")
+	set := func(value string) {
+		t.Helper()
+		if out, err := runCLI("project", "process", "set", "--project", p.Name, value); err != nil {
+			t.Fatalf("process set %s: %s %v", value, out, err)
+		}
+	}
+	head := gitIn(t, p.Path, "rev-parse", "HEAD")
+	if _, err := runCLI("project", "process", "set", "--project", p.Name, "render.roadmap=other"); err == nil ||
+		!strings.Contains(err.Error(), "want kit, hand or off") || gitIn(t, p.Path, "rev-parse", "HEAD") != head {
+		t.Fatalf("invalid ownership: %v", err)
+	}
+	set("render.roadmap=hand")
+	// A file with the old marker still belongs to its owner, including any staged edits.
+	full := filepath.Join(p.Path, project.RoadmapPath)
+	original := "<!-- Generated from the project record. Do not edit by hand. -->\n# Roadmap\n\n## M0 Scaffold\n## M10 A different milestone\n"
+	if err := os.WriteFile(full, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, p.Path, "add", project.RoadmapPath)
+	if _, err := project.Commit(t.Context(), r.Store, p.Name, "docs: record changes"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(full); err != nil || string(data) != original ||
+		gitIn(t, p.Path, "diff", "--cached", "--name-only") != project.RoadmapPath {
+		t.Fatalf("hand roadmap was changed or committed: %q %v", data, err)
+	}
+	for _, verb := range []string{"status", "check"} {
+		if out, err := runCLI("project", verb, p.Name); err != nil ||
+			!strings.Contains(out, "warning: "+project.RoadmapPath+": missing milestone M1\n") || strings.Contains(out, "missing milestone M0") {
+			t.Fatalf("project %s: %s %v", verb, out, err)
+		}
+	}
+	set("render.roadmap=off")
+	if _, err := project.Commit(t.Context(), r.Store, p.Name, "docs: record changes"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(full); err != nil || string(data) != original {
+		t.Fatalf("off roadmap was changed: %q %v", data, err)
+	}
+	gitIn(t, p.Path, "rm", "-f", project.RoadmapPath)
+	if _, err := project.Commit(t.Context(), r.Store, p.Name, "docs: record changes"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(full); !os.IsNotExist(err) {
+		t.Fatalf("off roadmap was created: %v", err)
+	}
+	set("render.roadmap=kit")
+	set("render.roadmap=kit")
+	if _, err := project.Commit(t.Context(), r.Store, p.Name, "docs: record changes"); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitIn(t, p.Path, "show", "HEAD:"+project.RoadmapPath); !strings.Contains(got, "## M1 Lists") {
+		t.Fatalf("kit roadmap: %s", got)
+	}
+	decisions := gitIn(t, p.Path, "show", "HEAD:"+project.DecisionsPath)
+	for _, value := range []string{"hand", "off", "kit"} {
+		if got := strings.Count(decisions, "render.roadmap="+value); got != 1 {
+			t.Errorf("decision log has %d entries for %s:\n%s", got, value, decisions)
+		}
+	}
+}
+
 // processFor renders a process standard recording the example of every
 // value item of team's checklist, but the keys in skip.
 func processFor(team string, skip []string) string {

@@ -452,6 +452,10 @@ func ReleaseNotes(ctx context.Context, s *state.Store, name string, o ReleaseOpt
 	if err != nil {
 		return n, fmt.Errorf("%s: %w", n.Changelog, err)
 	}
+	recordPaths, err := kitPaths(values, RenderedPaths, rec.Live())
+	if err != nil {
+		return n, err
+	}
 
 	// From here on a failure puts back what was written, so nothing is
 	// half released and the same command runs again.
@@ -487,7 +491,7 @@ func ReleaseNotes(ctx context.Context, s *state.Store, name string, o ReleaseOpt
 		// Its hand commit would commit a release the record lacks.
 		err = fmt.Errorf("commit failed: %s", refused.reason)
 	}
-	return n, undo(err, RenderedPaths...)
+	return n, undo(err, recordPaths...)
 }
 
 // restoreHead puts paths back in the index and the working tree as HEAD
@@ -497,10 +501,6 @@ func restoreHead(ctx context.Context, root string, paths []string) (string, erro
 	var tracked, added []string
 	for _, rel := range paths {
 		if slices.Contains(RenderedPaths, rel) {
-			// Release notes run only on live projects, whose roadmap is never written.
-			if rel == RoadmapPath {
-				continue
-			}
 			allowed, err := writable(root, []string{rel})
 			if err != nil {
 				return "", err

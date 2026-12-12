@@ -135,7 +135,7 @@ func newProjectStatusCommand() *cobra.Command {
 		Use:   "status [name]",
 		Short: "Show where a project stands and the one step to take next",
 		Long: "status reads the kit's record of the project and its tasks, never herdr, so " +
-			"it works with herdr down; it changes nothing. Without a name it shows the " +
+			"it works with herdr down. It warns about differences in hand-owned record files and changes nothing. Without a name it shows the " +
 			"project holding the current folder, else the only registered project, else " +
 			"one line per registered project.",
 		Args: cobra.MaximumNArgs(1),
@@ -169,6 +169,9 @@ func newProjectStatusCommand() *cobra.Command {
 				r.Remote = project.Origin(cmd.Context(), p.Path)
 			}
 			_, err = io.WriteString(cmd.OutOrStdout(), r.Text())
+			if err == nil && r.Record != nil && !r.PathMissing {
+				printHandRenderWarnings(cmd.Context(), cmd.OutOrStdout(), p.Path, *r.Record)
+			}
 			return err
 		},
 	}

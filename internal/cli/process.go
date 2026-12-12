@@ -26,7 +26,7 @@ func newProjectCheckCommand() *cobra.Command {
 			"It also warns, without failing, about each line of the handbook committed at HEAD that names the kit " +
 			"(herdr, hrk), a runner task id or a home path: the handbook holds every file the kit and its stage " +
 			"runners write, and is read by a team that does not know them. The repository's other docs are not " +
-			"checked. It changes nothing.",
+			"checked. Differences in hand-owned record files also warn without failing. It changes nothing.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := ""
@@ -47,8 +47,19 @@ func newProjectCheckCommand() *cobra.Command {
 			}
 			printProcess(cmd.OutOrStdout(), c)
 			printNeutral(cmd.Context(), cmd.OutOrStdout(), p.Path, project.AdoptionBase(cmd.Context(), p.Path, rec))
+			printHandRenderWarnings(cmd.Context(), cmd.OutOrStdout(), p.Path, rec)
 			return c.Err()
 		},
+	}
+}
+
+func printHandRenderWarnings(ctx context.Context, out io.Writer, root string, rec project.Record) {
+	differences, err := project.HandRenderDifferences(ctx, root, rec)
+	if err != nil {
+		fmt.Fprintf(out, "warning: could not check hand-owned record files: %v\n", err)
+	}
+	for _, difference := range differences {
+		fmt.Fprintf(out, "warning: %s\n", difference)
 	}
 }
 
@@ -104,9 +115,13 @@ func newProjectProcessSetCommand() *cobra.Command {
 			"main checkout. An empty value removes the key. A file item takes the path where the file " +
 			"lives, relative to the repository root. A value longer than one line is joined, one over " +
 			"300 characters is refused (record a link to the document instead), and one that looks like " +
-			"a secret is refused. Keys: " + strings.Join(project.ProcessKeys(), ", ") + ".",
-		Example: `  hrk project process set jira.key=ABC "jira.ticket-pattern=ABC-<n>" "branch.pattern=feat/ABC-<n>-<slug>"`,
-		Args:    cobra.MinimumNArgs(1),
+			"a secret is refused. render.project, render.decisions, render.backlog and render.roadmap " +
+			"take kit (default), hand or off. Ownership changes are also recorded in the decision log. " +
+			"To return an existing unmarked file to kit ownership, explicitly set kit and add the generated marker after reviewing its contents. " +
+			"Keys: " + strings.Join(project.ProcessKeys(), ", ") + ".",
+		Example: `  hrk project process set jira.key=ABC "jira.ticket-pattern=ABC-<n>" "branch.pattern=feat/ABC-<n>-<slug>"
+  hrk project process set render.roadmap=hand`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
 				return err

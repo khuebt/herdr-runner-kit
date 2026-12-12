@@ -397,7 +397,11 @@ func undoDone(ctx context.Context, s *state.Store, p state.Project, id string, b
 // in the index and on disk, preserving unmarked files. done checked they
 // had no changes first.
 func restoreRendered(ctx context.Context, root string) error {
-	paths, err := writable(root, RenderedPaths)
+	owned, err := committedKitPaths(ctx, root, RenderedPaths, false)
+	if err != nil {
+		return err
+	}
+	paths, err := writable(root, owned)
 	if err != nil {
 		return err
 	}
@@ -555,9 +559,13 @@ func checkMainCheckout(ctx context.Context, s *state.Store, p state.Project, def
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return err
 	}
+	paths, err := committedKitPaths(ctx, p.Path, RenderedPaths, false)
+	if err != nil || len(paths) == 0 {
+		return err
+	}
 	var changed []string
 	for _, args := range [][]string{{"diff", "--name-only", "HEAD"}, {"ls-files", "--others"}} {
-		out, err := git(ctx, p.Path, append(append(args, "--"), RenderedPaths...)...)
+		out, err := git(ctx, p.Path, append(append(args, "--"), paths...)...)
 		if err != nil {
 			return err
 		}

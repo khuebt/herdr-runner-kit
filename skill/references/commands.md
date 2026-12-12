@@ -135,6 +135,8 @@ Each project keeps its team's process standard in `handbook/foundation/process.m
 3. File items (AGENTS.md, conventions, test strategy, PR template, CODEOWNERS and the like) are written by the M0 runner from the values; they count as missing only once M0 is done. For a registered repository that already has them, check finds them at their usual paths.
 4. The handbook layout (product/, foundation/, adr/, runbooks/, process/, each file with fixed sections) is the default for projects made by `new`. A registered project keeps its own docs: its missing handbook files only warn until the user opts in. Offer `hrk project handbook apply <name> --dry-run`, show the steps, and run it without `--dry-run` only on the user's yes; it never overwrites, moves or renames a file.
 
+Use `project process set render.roadmap=hand` to keep a handwritten roadmap. The same ownership keys cover `render.project`, `render.decisions` and `render.backlog`. `kit` is the default, `hand` leaves the file to the team and checks its record entries, and `off` skips the file. The choice is logged in the project’s decisions. To hand an existing unmarked file back to the kit, explicitly set its owner to `kit`, save any prose you want to keep, and add the generated marker `<!-- Generated from the project record. Do not edit by hand. -->`. Status and check warn about differences in hand-owned files.
+
 For a small or large team the checklist asks for the Jira board link, project key, ticket key pattern and workflow statuses, and branch, commit and pull request naming that carry the ticket key. Never call Jira; record what the user gives.
 
 ### Where are we

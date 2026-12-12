@@ -442,13 +442,15 @@ func frontMatter(data []byte) ([]byte, error) {
 	return front, nil
 }
 
+var errNoFrontMatter = errors.New("has no front matter")
+
 // splitFrontMatter returns the YAML between the opening "---" line and the
 // next "---" line, and the text after it.
 func splitFrontMatter(data []byte) (front, body []byte, err error) {
 	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	rest, ok := bytes.CutPrefix(data, []byte("---\n"))
 	if !ok {
-		return nil, nil, errors.New("has no front matter")
+		return nil, nil, errNoFrontMatter
 	}
 	if bytes.HasPrefix(rest, []byte("---\n")) {
 		return nil, nil, errors.New("has empty front matter")
