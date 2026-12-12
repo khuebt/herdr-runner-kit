@@ -116,8 +116,30 @@ func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, me
 	if err != nil {
 		return "", err
 	}
+	var cards map[string]string
+	if len(rec.Requests) > 0 && slices.Contains(paths, BacklogPath) {
+		values, err := CommittedProcess(ctx, p.Path)
+		if err != nil {
+			return "", err
+		}
+		layout, err := requestLayout(values)
+		if err != nil {
+			return "", err
+		}
+		if layout.Dir() != RequestsDir {
+			base, _ := liveBase(ctx, p.Path, rec.Name, values)
+			cards = make(map[string]string, len(rec.Requests))
+			for _, q := range rec.Requests {
+				card := layout.RequestCardPath(q.Key)
+				if !slices.Contains(extra, card) {
+					card, _ = layout.committedCard(ctx, p.Path, q.Key, "HEAD", base)
+				}
+				cards[q.Key] = card
+			}
+		}
+	}
 	for _, rel := range paths {
-		data, err := Render(rec, rel)
+		data, err := renderRecordFile(rec, rel, cards)
 		if err != nil {
 			return "", err
 		}

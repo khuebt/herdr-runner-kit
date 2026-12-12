@@ -182,7 +182,7 @@ func TestProjectAdoptFinish(t *testing.T) {
 		"docs/tools.md":             "We use hrk.\n",
 	})
 	out, err = runCLI("project", "check", "demo-app")
-	if err == nil || strings.Contains(err.Error(), "handbook") || !strings.Contains(out, "warning: 1 committed handbook line(s) name the kit, a runner task id or a home path") ||
+	if err == nil || strings.Contains(err.Error(), "handbook") || !strings.Contains(out, "warning: 1 committed handbook or request-card line(s) name the kit, a runner task id or a home path") ||
 		!strings.Contains(out, "  handbook/product/risks.md:3 names the tool\n") || strings.Contains(out, "docs/tools.md") {
 		t.Errorf("check with a tool name in the handbook: %q %v", out, err)
 	}

@@ -70,7 +70,7 @@ func TestProjectRequest(t *testing.T) {
 	if err := takeRequest(t.Context(), &out, r, o, req); err != nil {
 		t.Fatal(err)
 	}
-	briefPath := filepath.Join(dir, project.RequestOriginalDir, "GCD-25", "brief.md")
+	briefPath := filepath.Join(dir, (project.RequestLayout{}).RequestBriefDir("GCD-25"), "brief.md")
 	if !strings.Contains(out.String(), "request GCD-25 taken in for demo-app; the original brief is kept git-ignored at "+briefPath) {
 		t.Errorf("output:\n%s", out.String())
 	}
@@ -116,7 +116,7 @@ func TestProjectRequest(t *testing.T) {
 	if rec, _ := project.Load(r.Store, "demo-app"); len(rec.Requests) != 1 {
 		t.Errorf("the failed request stays recorded: %+v", rec.Requests)
 	}
-	if _, err := os.Stat(filepath.Join(dir, project.RequestBriefDir("GCD-26"))); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, (project.RequestLayout{}).RequestBriefDir("GCD-26"))); !os.IsNotExist(err) {
 		t.Errorf("the failed request kept its brief: %v", err)
 	}
 
@@ -348,7 +348,7 @@ func TestProjectRequestStart(t *testing.T) {
 		t.Errorf("work task = %+v %+v", work, work.Worktree)
 	}
 	card := filepath.Join(r.Store.TaskDir(drafter.ID), "out", "GCD-25.md")
-	if !strings.Contains(work.Prompt, "cp "+card+" handbook/product/requests/GCD-25.md") || !strings.Contains(work.Prompt, "Q1: keep the old filter") {
+	if !strings.Contains(work.Prompt, "cp -- "+card+" handbook/product/requests/GCD-25.md") || !strings.Contains(work.Prompt, "Q1: keep the old filter") {
 		t.Errorf("work prompt:\n%s", work.Prompt)
 	}
 	if !strings.Contains(out.String(), "request GCD-25 of demo-app is in-progress (small, fix): fix runner "+work.ID+" on branch "+branch+" from main, no review; it commits the card as handbook/product/requests/GCD-25.md first") {
@@ -409,5 +409,51 @@ func TestProjectRequestStart(t *testing.T) {
 	}
 	if err := packInitiative(t.Context(), &out, r, o, project.InitiativePackOptions{Key: "GCD-27"}); err != nil {
 		t.Errorf("initiative pack after the refusal: %v", err)
+	}
+}
+
+func TestProjectConfiguredRequestIntakeAndStart(t *testing.T) {
+	r, dir := liveRunner(t)
+	const folder = "handbook/requests"
+	if _, err := runCLI("project", "process", "set", "--project", "demo-app", "files.requests="+folder); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"check", "status"} {
+		if out, err := runCLI("project", command, "demo-app"); err != nil || !strings.Contains(out, "new request cards (files.requests): "+folder+"/<KEY>.md") {
+			t.Fatalf("project %s: %q %v", command, out, err)
+		}
+	}
+
+	drafter := draftedRequest(t, r, "GCD-25", nil, "class -> small", "route -> fix")
+	brief := folder + "/original/GCD-25/brief.md"
+	if data, err := os.ReadFile(filepath.Join(dir, brief)); err != nil || string(data) != "a filter\n" {
+		t.Fatalf("original brief: %q %v", data, err)
+	}
+	if ignored := gitIn(t, dir, "check-ignore", "--", brief); ignored != brief {
+		t.Fatalf("ignored: %q", ignored)
+	}
+	if !strings.Contains(drafter.Prompt, "The original brief is in "+folder+"/original/GCD-25/") {
+		t.Errorf("request runner lacks the configured brief path")
+	}
+	// A request start uses the committed process standard even when an
+	// uncommitted edit would send the card to another folder.
+	standard := gitIn(t, dir, "show", "HEAD:"+project.ProcessPath)
+	if err := os.WriteFile(filepath.Join(dir, project.ProcessPath), []byte(strings.ReplaceAll(standard, folder, "somewhere/else")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}
+	r.StartAfter = func(string) error { return nil }
+	if err := startRequestWork(t.Context(), &out, r, o, project.RequestStartOptions{Key: "GCD-25"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := r.Store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := tasks[len(tasks)-1]
+	card := folder + "/GCD-25.md"
+	if !strings.Contains(work.Prompt, "git add -- "+card) || !strings.Contains(out.String(), "commits the card as "+card+" first") {
+		t.Fatalf("work does not name the committed setting: %s\n%s", out.String(), work.Prompt)
 	}
 }

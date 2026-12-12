@@ -248,7 +248,7 @@ func TestInitiativeRunRecordsEachPhaseAsARequest(t *testing.T) {
 	}
 	for _, want := range []string{
 		"This request is phase P1 of initiative ai-agent, from request GCD-19, whose delta pack " + run.PackPath + " the user approved",
-		"cp " + ps1.Draft + " handbook/product/requests/GCD-41.md", "An independent review runner reads your branch",
+		"cp -- " + ps1.Draft + " handbook/product/requests/GCD-41.md", "An independent review runner reads your branch",
 		"- migration: true", "- flag: ai_agent_shadow",
 	} {
 		if !strings.Contains(prompt, want) {
@@ -379,8 +379,8 @@ func mergePhase(t *testing.T, s *state.Store, dir string, tk *task.Task) {
 	t.Helper()
 	head := run(t, dir, "branch", "--show-current")
 	run(t, dir, "switch", "-q", "-c", tk.Worktree.Branch, "main")
-	writeFile(t, dir, RequestCardPath(tk.Ticket), "---\nkey: "+tk.Ticket+"\n---\n")
-	run(t, dir, "add", RequestCardPath(tk.Ticket))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath(tk.Ticket), "---\nkey: "+tk.Ticket+"\n---\n")
+	run(t, dir, "add", (RequestLayout{}).RequestCardPath(tk.Ticket))
 	run(t, dir, "commit", "-q", "-m", "docs(request): "+tk.Ticket+" request card")
 	run(t, dir, "switch", "-q", "main")
 	run(t, dir, "merge", "-q", "--no-ff", "-m", "merge "+tk.Ticket, tk.Worktree.Branch)
@@ -482,8 +482,8 @@ func testCloseInitiative(t *testing.T, folder string) {
 	// A phase card still holding the template's changelog line, and an
 	// epic with no card anywhere, are named.
 	phaseTemplate := "---\nkey: GCD-41\n---\n## Changelog line\ninternal, unless this phase changes what users see: then one sentence for them.\n"
-	writeFile(t, dir, RequestCardPath("GCD-41"), phaseTemplate)
-	run(t, dir, "add", RequestCardPath("GCD-41"))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-41"), phaseTemplate)
+	run(t, dir, "add", (RequestLayout{}).RequestCardPath("GCD-41"))
 	run(t, dir, "commit", "-q", "-m", "docs: card of GCD-41")
 	if _, err := closeIt(nil); err == nil ||
 		!strings.Contains(err.Error(), "- P1 GCD-41: its card handbook/product/requests/GCD-41.md on HEAD still holds the card template's changelog line") ||
@@ -491,7 +491,7 @@ func testCloseInitiative(t *testing.T, folder string) {
 		strings.Contains(err.Error(), "P2 GCD-42") {
 		t.Errorf("template line and no epic card: %v", err)
 	}
-	writeFile(t, dir, RequestCardPath("GCD-41"), cardText("GCD-41", "internal"))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-41"), cardText("GCD-41", "internal"))
 	run(t, dir, "commit", "-q", "-am", "docs: changelog line of GCD-41")
 	// The epic's card is the draft its request runner wrote.
 	epic := load(t, s)
@@ -504,10 +504,10 @@ func testCloseInitiative(t *testing.T, folder string) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(c.Phases, []string{"P1 GCD-41", "P2 GCD-42"}) || !slices.Equal(c.Settled, []string{"GCD-19", "GCD-31"}) || c.Commit == "" ||
-		c.EpicCard != RequestCardPath("GCD-19") {
+		c.EpicCard != (RequestLayout{}).RequestCardPath("GCD-19") {
 		t.Errorf("closed = %+v", c)
 	}
-	if got := run(t, dir, "show", "HEAD:"+RequestCardPath("GCD-19")); got != strings.TrimSpace(cardText("GCD-19", "internal")) {
+	if got := run(t, dir, "show", "HEAD:"+(RequestLayout{}).RequestCardPath("GCD-19")); got != strings.TrimSpace(cardText("GCD-19", "internal")) {
 		t.Errorf("epic card committed:\n%s", got)
 	}
 	if got := run(t, dir, "log", "-1", "--format=%s"); got != "GCD-19 docs(project): close initiative ai-agent" || run(t, dir, "rev-parse", "HEAD^") != before {
@@ -877,8 +877,8 @@ func TestPhaseCardsUnfilledOnTheBase(t *testing.T) {
 	_, _, dir := approvedInitiative(t)
 	head := run(t, dir, "branch", "--show-current")
 	run(t, dir, "switch", "-q", "main")
-	writeFile(t, dir, RequestCardPath("GCD-41"), "---\nkey: GCD-41\n---\n## Changelog line\ninternal, unless this phase changes what users see: then one sentence for them.\n")
-	run(t, dir, "add", RequestCardPath("GCD-41"))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-41"), "---\nkey: GCD-41\n---\n## Changelog line\ninternal, unless this phase changes what users see: then one sentence for them.\n")
+	run(t, dir, "add", (RequestLayout{}).RequestCardPath("GCD-41"))
 	run(t, dir, "commit", "-q", "-m", "docs: card of GCD-41")
 	run(t, dir, "switch", "-q", head)
 	r := InitiativeRun{Base: "main", Pack: DeltaPack{Phases: []Phase{{ID: "P1", Ticket: "GCD-41"}, {ID: "P2", Ticket: "GCD-42"}}}}

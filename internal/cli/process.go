@@ -76,10 +76,10 @@ func newProjectCheckCommand() *cobra.Command {
 			"A missing required item blocks approve spec and milestone start " + project.ScaffoldMilestone +
 			"; a missing recommended item only warns, as does a missing handbook file until the project adopts " +
 			"the handbook layout with hrk project handbook apply. It exits non-zero while a required item is missing. " +
-			"It also warns, without failing, about each line of the handbook committed at HEAD that names the kit " +
-			"(herdr, hrk), a runner task id or a home path: the handbook holds every file the kit and its stage " +
-			"runners write, and is read by a team that does not know them. The repository's other docs are not " +
-			"checked. Differences in hand-owned record files also warn without failing. It changes nothing.",
+			"It prints the path runners use for new cards (files.requests, default " + project.RequestsDir +
+			"), so you can check your repository's layout rules. It also warns, without failing, about " +
+			"lines in the committed handbook and configured request cards that name the kit (herdr, hrk), " +
+			"a runner task id or a home path. Differences in hand-owned record files also warn without failing. It changes nothing.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := ""
@@ -99,6 +99,7 @@ func newProjectCheckCommand() *cobra.Command {
 				return fmt.Errorf("read the process standard: %w", err)
 			}
 			printProcess(cmd.OutOrStdout(), c)
+			fmt.Fprintf(cmd.OutOrStdout(), "new request cards (%s): %s\n", project.RequestsKey, c.Requests.RequestCardPath("<KEY>"))
 			printNeutral(cmd.Context(), cmd.OutOrStdout(), p.Path, project.AdoptionBase(cmd.Context(), p.Path, rec))
 			printRenderWarnings(cmd.Context(), cmd.OutOrStdout(), p.Path, rec)
 			return c.Err()
@@ -116,19 +117,18 @@ func printRenderWarnings(ctx context.Context, out io.Writer, root string, rec pr
 	}
 }
 
-// printNeutral warns about the committed handbook lines at root that are
-// not tool-neutral; a home path on a line the handbook held at since, the
-// commit an adoption started from, is the team's own.
+// printNeutral warns about the committed handbook and request-card
+// lines that name tools, tasks or home paths.
 func printNeutral(ctx context.Context, out io.Writer, root, since string) {
 	found, err := project.CheckNeutral(ctx, root, since)
 	if err != nil {
-		fmt.Fprintf(out, "warning: could not check the handbook for tool names: %v\n", err)
+		fmt.Fprintf(out, "warning: could not check the handbook and request cards for tool names: %v\n", err)
 		return
 	}
 	if len(found) == 0 {
 		return
 	}
-	fmt.Fprintf(out, "warning: %d committed handbook line(s) name the kit, a runner task id or a home path; reword them for the team; the generated records, and the opening lines of the process standard an earlier release wrote, are rewritten at the next records commit (hrk project request sync on a live project):\n", len(found))
+	fmt.Fprintf(out, "warning: %d committed handbook or request-card line(s) name the kit, a runner task id or a home path; reword them for the team; the generated records, and the opening lines of the process standard an earlier release wrote, are rewritten at the next records commit (hrk project request sync on a live project):\n", len(found))
 	for _, f := range found {
 		fmt.Fprintf(out, "  %s\n", f)
 	}
@@ -166,7 +166,8 @@ func newProjectProcessSetCommand() *cobra.Command {
 		Short: "Record values of the process standard and commit them",
 		Long: "set writes the values into " + project.ProcessPath + " and commits that file alone in the " +
 			"main checkout. An empty value removes the key. A file item takes the path where the file " +
-			"lives, relative to the repository root. A value longer than one line is joined, one over " +
+			"lives, relative to the repository root. files.requests sets the folder for new request cards " +
+			"and their ignored original briefs. A value longer than one line is joined, one over " +
 			"300 characters is refused (record a link to the document instead), and one that looks like " +
 			"a secret is refused. render.project, render.decisions, render.backlog and render.roadmap " +
 			"take kit (default), hand or off. Ownership changes are also recorded in the decision log. " +

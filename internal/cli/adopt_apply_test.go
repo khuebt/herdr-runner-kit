@@ -40,6 +40,15 @@ const adoptGaps = `gaps:
     recommended: keep
     value: deploy.sh on the server
     human: false
+  - id: A4
+    area: files.requests
+    documented: handbook/requests
+    actual: Request cards go in handbook/requests
+    evidence: handbook/README.md
+    options: [keep, skip]
+    recommended: keep
+    value: handbook/requests
+    human: false
 `
 
 func TestProjectAdoptApplyAndStages(t *testing.T) {
@@ -93,7 +102,8 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 	for _, want := range []string{
 		"would record release.process: human set value -> PR into main, deploy with deploy.sh\n",
 		"note: A3 deploy is not a process key; the baseline lists it\n", "add    handbook/foundation/architecture.md\n",
-		"dry run: would record 1 value(s) and change ", "note: apply would refuse now: demo-app is going live and its main checkout " + dir + " is on the base branch main",
+		"would record files.requests=handbook/requests",
+		"dry run: would record 2 value(s) and change ", "note: apply would refuse now: demo-app is going live and its main checkout " + dir + " is on the base branch main",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("dry run lacks %q:\n%s", want, out)
@@ -106,7 +116,7 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 		!strings.Contains(err.Error(), "-c ") || strings.Contains(out, "recorded") || strings.Contains(out, "note:") {
 		t.Fatalf("apply on the base branch: %q %v", out, err)
 	}
-	if out, err := runCLI("project", "status", "demo-app"); err != nil || !strings.Contains(out, "next: apply the decided values of release.process and the handbook layout") {
+	if out, err := runCLI("project", "status", "demo-app"); err != nil || !strings.Contains(out, "next: apply the decided values of files.requests, release.process and the handbook layout") {
 		t.Fatalf("status before apply: %q %v", out, err)
 	}
 
@@ -123,13 +133,19 @@ func TestProjectAdoptApplyAndStages(t *testing.T) {
 	}
 	for _, want := range []string{
 		"recorded release.process: human set value -> PR into main, deploy with deploy.sh\n",
-		"committed 1 value(s) in handbook/foundation/process.md: ",
+		"committed 2 value(s) in handbook/foundation/process.md: ",
 		"handbook file(s); committed in ", "process of demo-app: ",
 		"next: write the reverse docs, then the baseline, on this branch: hrk project run adopt-docs --project demo-app, then hrk project run adopt-baseline --project demo-app\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("apply lacks %q:\n%s", want, out)
 		}
+	}
+	if got := gitIn(t, dir, "show", "HEAD:"+project.ProcessPath); !strings.Contains(got, "files.requests: handbook/requests") {
+		t.Errorf("adopt apply did not commit the request folder")
+	}
+	if strings.Contains(out, "files.requests names handbook/requests, which HEAD does not hold") {
+		t.Errorf("adopt apply warned about an unused request folder: %q", out)
 	}
 	if out, err := runCLI("project", "adopt", "apply", "demo-app"); err != nil || !strings.Contains(out, "nothing to apply") {
 		t.Fatalf("apply again: %q %v", out, err)

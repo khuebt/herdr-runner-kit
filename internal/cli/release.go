@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -22,7 +23,8 @@ func newProjectRequestSyncCommand() *cobra.Command {
 			"records: the backlog, whose Requests table lists every request, the snapshot and the " +
 			"decisions. Roadmap generation is skipped on live projects. Existing record files without " +
 			"a generated header (\"Generated from the project record\" or the one releases before 0.22.0 wrote) are left unchanged, with a warning. " +
-			"A card already in the checkout at " + project.RequestsDir + "/<KEY>.md is committed " +
+			"Cards are <KEY>.md in files.requests (default " + project.RequestsDir +
+			"). A card already in the checkout, including an existing committed default card, is committed " +
 			"as it is; else the draft the request's runner wrote in its out folder is copied there first. " +
 			"Every card is refused when it names another key or looks like it holds a secret or contact " +
 			"details, and sync refuses while such a request has neither a card nor a draft. The " +
@@ -44,8 +46,8 @@ func newProjectRequestSyncCommand() *cobra.Command {
 			}
 			synced, err := project.SyncRequests(cmd.Context(), store, p.Name)
 			out := cmd.OutOrStdout()
-			for _, key := range synced.Copied {
-				fmt.Fprintf(out, "%s: copied the draft card of its request runner to %s\n", key, project.RequestCardPath(key))
+			for _, card := range synced.Copied {
+				fmt.Fprintf(out, "%s: copied the draft card of its request runner to %s\n", strings.TrimSuffix(path.Base(card), ".md"), card)
 			}
 			for _, line := range synced.Skipped {
 				fmt.Fprintf(out, "skipped %s\n", line)
@@ -88,7 +90,8 @@ func newProjectReleaseNotesCommand() *cobra.Command {
 		Use:   "notes --version VERSION [--date YYYY-MM-DD]",
 		Short: "Write the changelog block of a release from the merged requests' cards",
 		Long: "notes releases every merged request of a live project. It reads the Changelog line " +
-			"section of each one's card, " + project.RequestsDir + "/<KEY>.md as committed on the current " +
+			"section of each one's <KEY>.md card in files.requests (default " + project.RequestsDir +
+			", also checked for existing cards), as committed on the current " +
 			"branch, and refuses, naming them, while a card is missing or has no line. It drops the lines " +
 			"that say \"internal\", takes the project's ticket keys and tracker links out of the rest, " +
 			"refuses a line that still holds another ticket key, and writes them under " +

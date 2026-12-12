@@ -420,6 +420,9 @@ func (r Report) writeProcess(b *strings.Builder) {
 	for _, line := range r.Process.Lines() {
 		fmt.Fprintf(b, "  %s\n", line)
 	}
+	if r.Record != nil && r.Record.Live() {
+		fmt.Fprintf(b, "new request cards (%s): %s\n", RequestsKey, r.Process.Requests.RequestCardPath("<KEY>"))
+	}
 }
 
 // processNext is the step that fills the process standard while it misses

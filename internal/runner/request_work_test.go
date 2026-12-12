@@ -65,14 +65,15 @@ func requestWork(t *testing.T, r *Runner, branch, base, key string, card bool) (
 	t.Helper()
 	repo, wt := worktreeRepo(t, branch)
 	if card {
-		path := filepath.Join(wt, project.RequestCardPath(key))
+		card := (project.RequestLayout{}).RequestCardPath(key)
+		path := filepath.Join(wt, card)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(path, []byte("# "+key+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		git(t, wt, "add", project.RequestCardPath(key))
+		git(t, wt, "add", card)
 		git(t, wt, "commit", "-q", "-m", "docs: card")
 	}
 	tk := finishedTask(t, r, repo, &task.Worktree{Path: wt, Branch: branch, Base: base})

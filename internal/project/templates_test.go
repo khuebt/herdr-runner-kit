@@ -701,10 +701,11 @@ func writeRuleRepo(t *testing.T, values map[string]string, tracked []string, ign
 func TestPreambleWriteRuleOfALiveProject(t *testing.T) {
 	const (
 		brief        = "agent folders or " + BriefDir + "/."
-		kit          = " Never edit CHANGELOG.md or handbook/product/backlog.md: only the kit writes them, at its commit points (request sync and release notes); when your change needs a changelog line, write it, or \"internal\" when users see no change, in the Changelog line section of its request card under handbook/product/requests/, which release notes collects, and in your report when it has no card."
+		kit          = " Never edit CHANGELOG.md or handbook/product/backlog.md: only the kit writes them, at its commit points (request sync and release notes); when your change needs a changelog line, write it, or \"internal\" when users see no change, in the Changelog line section of its request card, which release notes collects, and in your report when it has no card."
 		plans        = " A skill may write under plans/; copy what you keep into the paths above and leave plans/ uncommitted."
 		handbookOnly = "files under handbook/ that your task names"
 	)
+	original := (RequestLayout{}).originalDir() + "/, "
 	recorded := map[string]string{
 		"files.agents":       "AGENTS.md",
 		"files.architecture": "docs/architecture.md",
@@ -736,19 +737,19 @@ func TestPreambleWriteRuleOfALiveProject(t *testing.T) {
 			name: "live, plans and docs ignored", rec: liveRecord(), values: recorded,
 			ignore: "plans/\ndocs/\nRELEASING.md\n",
 			want: "Write and commit only these paths: " + handbookOnly + ", and these paths the process standard records: AGENTS.md, CONTRIBUTING.md. " +
-				"Never commit plans/, docs/, " + brief + kit + plans,
+				"Never commit " + original + "plans/, docs/, " + brief + kit + plans,
 		},
 		{
 			name: "live, plans and docs tracked", rec: liveRecord(), values: recorded,
 			tracked: []string{"docs/architecture.md", "plans/README.md"},
 			want: "Write and commit only these paths: files under handbook/, plans/, docs/ that your task names, and these paths the process standard records: AGENTS.md, CONTRIBUTING.md, RELEASING.md. " +
-				"Never commit " + brief + kit,
+				"Never commit " + original + brief + kit,
 		},
 		{
 			name: "live code task, docs tracked", rec: liveRecord(), values: recorded, code: true,
 			tracked: []string{"docs/architecture.md"},
 			want: "Write and commit only the code, tests and tooling your task needs, and these docs: files under handbook/, docs/ that your task names, and these paths the process standard records: AGENTS.md, CONTRIBUTING.md, RELEASING.md. " +
-				"Never commit plans/, " + brief + kit + plans,
+				"Never commit " + original + "plans/, " + brief + kit + plans,
 		},
 		{
 			// docs/ was untracked by an ignore rule while its files are
@@ -757,13 +758,13 @@ func TestPreambleWriteRuleOfALiveProject(t *testing.T) {
 			name: "live, docs tracked and ignored", rec: liveRecord(), values: recorded,
 			tracked: []string{"docs/architecture.md"}, ignore: "docs/\n",
 			want: "Write and commit only these paths: " + handbookOnly + ", and these paths the process standard records: AGENTS.md, CONTRIBUTING.md, RELEASING.md. " +
-				"Never commit plans/, docs/, " + brief + kit + plans,
+				"Never commit " + original + "plans/, docs/, " + brief + kit + plans,
 		},
 		{
 			name: "live, recorded changelog and no other path", rec: liveRecord(), values: map[string]string{"files.changelog": "docs/CHANGELOG.md"},
 			tracked: []string{"docs/CHANGELOG.md"},
-			want: "Write and commit only these paths: files under handbook/, docs/ that your task names. Never commit plans/, " + brief +
-				" Never edit docs/CHANGELOG.md or handbook/product/backlog.md: only the kit writes them, at its commit points (request sync and release notes); when your change needs a changelog line, write it, or \"internal\" when users see no change, in the Changelog line section of its request card under handbook/product/requests/, which release notes collects, and in your report when it has no card." + plans,
+			want: "Write and commit only these paths: files under handbook/, docs/ that your task names. Never commit " + original + "plans/, " + brief +
+				" Never edit docs/CHANGELOG.md or handbook/product/backlog.md: only the kit writes them, at its commit points (request sync and release notes); when your change needs a changelog line, write it, or \"internal\" when users see no change, in the Changelog line section of its request card, which release notes collects, and in your report when it has no card." + plans,
 		},
 	} {
 		dir := writeRuleRepo(t, c.values, c.tracked, c.ignore)
@@ -786,7 +787,7 @@ func TestPreambleWriteRuleOfALiveProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "- Write and commit only these paths: " + handbookOnly + ". Never commit plans/, docs/, " + brief + kit + plans + "\n"; !strings.Contains(got, want) {
+	if want := "- Write and commit only these paths: " + handbookOnly + ". Never commit " + original + "plans/, docs/, " + brief + kit + plans + "\n"; !strings.Contains(got, want) {
 		t.Errorf("live preamble outside a repository lacks\n%s\n%s", want, got)
 	}
 }
@@ -842,7 +843,7 @@ func TestLiveWriteRulesPerPath(t *testing.T) {
 	ctx := context.Background()
 	dir := writeRuleRepo(t, nil, []string{"plans/README.md", "WORKFLOW.md", "docs"}, "")
 	// docs is a tracked file, not a folder.
-	if w := liveWriteRules(ctx, dir, nil); !slices.Equal(w.Dirs, []string{"handbook/", "plans/"}) || !slices.Equal(w.Never, []string{"docs/"}) {
+	if w := liveWriteRules(ctx, dir, nil); !slices.Equal(w.Dirs, []string{"handbook/", "plans/"}) || !slices.Equal(w.Never, []string{(RequestLayout{}).originalDir() + "/", "docs/"}) {
 		t.Errorf("tracked file docs: dirs %v, never %v", w.Dirs, w.Never)
 	}
 	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "link")); err != nil {
@@ -863,7 +864,19 @@ func TestLiveWriteRulesPerPath(t *testing.T) {
 	}
 	run(t, linked, "add", "docs")
 	run(t, linked, "commit", "-q", "-m", "docs link")
-	if w := liveWriteRules(ctx, linked, nil); !slices.Equal(w.Dirs, []string{"handbook/", "plans/"}) || !slices.Equal(w.Never, []string{"docs/"}) {
+	if w := liveWriteRules(ctx, linked, nil); !slices.Equal(w.Dirs, []string{"handbook/", "plans/"}) || !slices.Equal(w.Never, []string{(RequestLayout{}).originalDir() + "/", "docs/"}) {
 		t.Errorf("symlinked docs: dirs %v, never %v", w.Dirs, w.Never)
+	}
+}
+
+func TestLiveWriteRulesProtectConfiguredRequestBriefs(t *testing.T) {
+	values := map[string]string{RequestsKey: "tickets", "files.onboarding": "tickets/original/brief.md"}
+	dir := writeRuleRepo(t, values, nil, "")
+	rules := liveWriteRules(t.Context(), dir, values)
+	if !slices.Contains(rules.Never, "tickets/original/") || !slices.Contains(rules.Never, (RequestLayout{}).originalDir()+"/") {
+		t.Errorf("guarded folders: %v", rules.Never)
+	}
+	if !slices.Contains(rules.Recorded, "tickets") || slices.Contains(rules.Recorded, "tickets/original/brief.md") {
+		t.Errorf("recorded paths: %v", rules.Recorded)
 	}
 }

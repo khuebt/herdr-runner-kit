@@ -439,7 +439,15 @@ func DropInitiative(s *state.Store, name string, opened InitiativeOpened) error 
 // wrote.
 func DeltaPackStageData(ctx context.Context, s *state.Store, d *StageData, root string, opened InitiativeOpened) error {
 	in, q := opened.Initiative, opened.Request
-	layout, err := CommittedLayout(ctx, root, in.Slug)
+	values, err := CommittedProcess(ctx, root)
+	if err != nil {
+		return err
+	}
+	layout, err := InitiativeLayout(values, in.Slug)
+	if err != nil {
+		return err
+	}
+	requests, err := requestLayout(values)
 	if err != nil {
 		return err
 	}
@@ -449,7 +457,7 @@ func DeltaPackStageData(ctx context.Context, s *state.Store, d *StageData, root 
 	if opened.Version > 1 {
 		d.PreviousPack = layout.File(opened.Version - 1)
 	}
-	d.RequestCard = RequestCardPath(q.Key)
+	d.RequestCard, _ = requests.committedCard(ctx, root, q.Key, "HEAD")
 	d.DraftCard = ""
 	if t, err := s.Get(q.LastTask()); err == nil && t.Stage == RequestStage {
 		for _, o := range t.Outputs {
@@ -459,14 +467,12 @@ func DeltaPackStageData(ctx context.Context, s *state.Store, d *StageData, root 
 		}
 	}
 	d.ReviewPaths, d.DefaultBranch = "none recorded", "origin/HEAD"
-	if values, err := CommittedProcess(ctx, root); err == nil {
-		it, _ := ProcessItemByKey("review.paths")
-		if v := strings.TrimSpace(values["review.paths"]); v != "" && checkGlobList(it, v) == nil {
-			d.ReviewPaths = v
-		}
-		if b, err := liveBase(ctx, root, d.Project, values); err == nil {
-			d.DefaultBranch = b
-		}
+	it, _ := ProcessItemByKey("review.paths")
+	if v := strings.TrimSpace(values["review.paths"]); v != "" && checkGlobList(it, v) == nil {
+		d.ReviewPaths = v
+	}
+	if b, err := liveBase(ctx, root, d.Project, values); err == nil {
+		d.DefaultBranch = b
 	}
 	facts := []string{
 		"request: " + q.Key, "title: " + orDash(q.Title), "source: " + orDash(q.Source), "class: " + orDash(q.Class),

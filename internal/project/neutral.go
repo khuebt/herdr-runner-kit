@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -79,9 +80,8 @@ func NeutralFindings(path, text string) []NeutralFinding {
 	return out
 }
 
-// NeutralScope is where the tool-neutral check looks: the handbook, which
-// holds every file the kit writes and every file a stage runner writes.
-// A repository's own docs elsewhere may name what they like.
+// NeutralScope is the handbook, which the check scans along with any
+// request cards configured outside it.
 const NeutralScope = "handbook"
 
 // CheckNeutral lists the lines of the handbook committed at HEAD of root
@@ -92,10 +92,20 @@ const NeutralScope = "handbook"
 // kit wrote anything, such as a server path in a runbook, even when the
 // file moved since. since "" checks every line.
 func CheckNeutral(ctx context.Context, root, since string) ([]NeutralFinding, error) {
+	// A broken process standard cannot add a scope. The handbook can
+	// still be checked independently.
+	values, _ := CommittedProcess(ctx, root)
+	layout, _ := requestLayout(values)
+	paths := []string{NeutralScope}
+	if !underDir(layout.Dir(), NeutralScope+"/") {
+		paths = append(paths, ":(glob)"+layout.Dir()+"/*.md")
+	}
 	// git grep narrows the files; the rules above decide each line. -z
 	// keeps a path that holds a colon or a non-ASCII letter as it is.
-	cmd := exec.CommandContext(ctx, "git", "-C", root, "grep", "-z", "-I", "-n", "-i", "-E", "--full-name",
-		`herdr|hrk|t[0-9]|~/|/home/|/Users/|/root/|Users\\`, "HEAD", "--", NeutralScope)
+	cmd := exec.CommandContext(ctx, "git", append([]string{
+		"-C", root, "grep", "-z", "-I", "-n", "-i", "-E", "--full-name",
+		`herdr|hrk|t[0-9]|~/|/home/|/Users/|/root/|Users\\`, "HEAD", "--",
+	}, paths...)...)
 	out, err := cmd.Output()
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return nil, nil // no line matches, or there is no handbook
@@ -109,14 +119,17 @@ func CheckNeutral(ctx context.Context, root, since string) ([]NeutralFinding, er
 		if len(f) < 3 {
 			continue
 		}
-		path := strings.TrimPrefix(f[0], "HEAD:")
+		rel := strings.TrimPrefix(f[0], "HEAD:")
+		if !underDir(rel, NeutralScope+"/") && !IsTicketKey(strings.TrimSuffix(path.Base(rel), ".md")) {
+			continue
+		}
 		what := neutralWhat(f[2])
-		if since != "" && strings.HasSuffix(what, homeWhat) && lineBefore(ctx, root, path, f[1], since) {
+		if since != "" && strings.HasSuffix(what, homeWhat) && lineBefore(ctx, root, rel, f[1], since) {
 			what = strings.TrimSuffix(strings.TrimSuffix(what, homeWhat), ", ")
 		}
 		if what != "" {
 			n, _ := strconv.Atoi(f[1])
-			found = append(found, NeutralFinding{Path: path, Line: n, What: what})
+			found = append(found, NeutralFinding{Path: rel, Line: n, What: what})
 		}
 	}
 	return found, nil

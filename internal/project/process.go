@@ -69,9 +69,8 @@ type ProcessItem struct {
 	Forge bool
 	// KitWrites marks a file item the kit's own flows write, such as the
 	// backlog with the project records or a request's ticket with that
-	// request, always at its first path: the check never lists it missing
-	// or pending, neither the scaffold nor the handbook layout writes it,
-	// and process set refuses any other path until the kit reads one.
+	// request. The check never lists it missing or pending, and neither
+	// the scaffold nor the handbook layout writes it.
 	KitWrites bool
 }
 
@@ -261,8 +260,8 @@ var Checklist = []ProcessItem{
 		Paths: []string{InitiativesDir},
 	},
 	{
-		Key: "files.requests", Kind: KindFile, Title: "folder of request tickets, one file per ticket key, written as each request is taken in",
-		Paths: []string{"handbook/product/requests"}, Levels: [3]string{"", should, should}, KitWrites: true,
+		Key: RequestsKey, Kind: KindFile, Title: "folder of request tickets, one file per ticket key, written as each request is taken in",
+		Paths: []string{RequestsDir}, Levels: [3]string{"", should, should}, KitWrites: true,
 	},
 	{Key: "render.project", Kind: KindValue, Title: "owner of project.md: kit, hand or off", Example: renderKit},
 	{Key: "render.decisions", Kind: KindValue, Title: "owner of decisions.md: kit, hand or off", Example: renderKit},
@@ -312,6 +311,8 @@ type ProcessCheck struct {
 	// Handbook is set once the project adopted the standard handbook
 	// layout. Before that a missing handbook file only warns.
 	Handbook bool
+	// Requests is the layout for cards the runners will commit.
+	Requests RequestLayout
 }
 
 // Required returns the missing required items.
@@ -487,12 +488,20 @@ func CommittedProcess(ctx context.Context, root string) (map[string]string, erro
 // handbook file is at most recommended.
 func CheckProcess(ctx context.Context, root string, rec Record) (ProcessCheck, error) {
 	c := ProcessCheck{Project: rec.Name, Team: rec.Team, Handbook: rec.Handbook > 0}
-	if rec.Team == "" {
-		return c, nil
-	}
 	values, err := CommittedProcess(ctx, root)
 	if err != nil {
 		return c, err
+	}
+	if c.Requests, err = requestLayout(values); err != nil {
+		return c, err
+	}
+	if values[RequestsKey] != "" {
+		if err := checkRequestFolderAt(ctx, root, "HEAD", c.Requests.Dir()); err != nil {
+			return c, err
+		}
+	}
+	if rec.Team == "" {
+		return c, nil
 	}
 	// A live project, or one being adopted, has no scaffold milestone to
 	// write its files: a file it lacks is missing.
@@ -643,18 +652,19 @@ func checkProcessValue(it ProcessItem, v string) error {
 		}
 	case it.Key == "review.paths":
 		return checkGlobList(it, v)
-	case it.KitWrites && v != it.Paths[0]:
+	case it.KitWrites && it.Key != RequestsKey && v != it.Paths[0]:
 		return fmt.Errorf("%s: the kit writes it at %s and reads no other path yet, so another path cannot be recorded; leave it unset", it.Key, it.Paths[0])
 	case it.Kind == KindFile:
 		clean := path.Clean(v)
 		if path.IsAbs(v) || filepath.IsAbs(v) || clean != v || clean == "." || strings.HasPrefix(clean, "../") || clean == ".." {
 			return fmt.Errorf("%s %q: want a clean path relative to the repository root, such as %s", it.Key, v, it.Paths[0])
 		}
-		if it.Key == InitiativesKey && !plainRecordedPath(v) {
+		if (it.Key == InitiativesKey || it.Key == RequestsKey) && !plainRecordedPath(v) ||
+			it.Key == RequestsKey && strings.ContainsRune(v, '\\') {
 			return fmt.Errorf("%s %q: want a plain folder path outside guarded folders", it.Key, v)
 		}
 		if it.Key == "files.changelog" {
-			return checkChangelogPath(it, v)
+			return checkChangelogPath(it, v, RequestLayout{})
 		}
 	}
 	return nil
@@ -664,11 +674,12 @@ func checkProcessValue(it ProcessItem, v string) error {
 // write: a file that is not markdown, or one the kit writes for another
 // purpose, such as the rendered records, the process standard or a
 // request card.
-func checkChangelogPath(it ProcessItem, v string) error {
+func checkChangelogPath(it ProcessItem, v string, requests RequestLayout) error {
 	if ext := strings.ToLower(path.Ext(v)); ext != ".md" && ext != ".markdown" {
 		return fmt.Errorf("%s %q: want a markdown file, such as %s", it.Key, v, it.Paths[0])
 	}
-	if slices.Contains(RenderedPaths, v) || v == ProcessPath || underDir(v, RequestsDir+"/") {
+	if slices.Contains(RenderedPaths, v) || v == ProcessPath ||
+		underDir(v, (RequestLayout{}).Dir()+"/") || underDir(v, requests.Dir()+"/") {
 		return fmt.Errorf("%s %q is a file the kit writes for another purpose; want a changelog of its own, such as %s", it.Key, v, it.Paths[0])
 	}
 	return nil
@@ -918,6 +929,25 @@ func setProcess(ctx context.Context, s *state.Store, name string, values map[str
 			delete(current, k)
 		} else {
 			current[k] = v
+		}
+	}
+	layout, err := requestLayout(current)
+	if err != nil {
+		return ProcessSet{}, err
+	}
+	if current[RequestsKey] != "" {
+		if err := checkRequestFolderAt(ctx, p.Path, "HEAD", layout.Dir()); err != nil {
+			return ProcessSet{}, err
+		}
+	}
+	if values[RequestsKey] != "" {
+		if err := checkRequestFolders(p.Path, layout.Dir()); err != nil {
+			return ProcessSet{}, err
+		}
+	}
+	if _, requestsChanged := values[RequestsKey]; requestsChanged || values["files.changelog"] != "" {
+		if _, err := ChangelogPath(current); err != nil {
+			return ProcessSet{}, err
 		}
 	}
 	if err := checkLiveBaseWith(ctx, p.Path, guard, current, branchHint{slug: "process-standard"}); err != nil {

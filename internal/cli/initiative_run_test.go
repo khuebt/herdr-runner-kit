@@ -87,8 +87,13 @@ func testProjectInitiativeRun(t *testing.T, folder string) {
 	t.Helper()
 	r, dir := approvedPhases(t, folder)
 	packFile := project.InitiativePackDir("ai-agent", 1) + "/pack.md"
+	cards := project.RequestsDir
 	if folder != "" {
 		packFile = folder + "/ai-agent-pack-v1.md"
+		cards = "handbook/requests"
+		if _, err := runCLI("project", "process", "set", "--project", "demo-app", "files.requests="+cards); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var out bytes.Buffer
 	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}
@@ -115,10 +120,10 @@ func testProjectInitiativeRun(t *testing.T, folder string) {
 	}
 	want := "initiative ai-agent of demo-app: approved pack " + packFile + ", phases cut from main\n" +
 		"wave 1:\n" +
-		"  P1 GCD-41 Shadow pipeline: starts on GCD-41-ai-shadow from main, reviewed (it has a migration)\n" +
-		"  P3 GCD-43 Agent dashboard: starts on GCD-43-ai-dashboard from main, no review\n" +
+		"  P1 GCD-41 Shadow pipeline: starts on GCD-41-ai-shadow from main, reviewed (it has a migration), commits card " + cards + "/GCD-41.md\n" +
+		"  P3 GCD-43 Agent dashboard: starts on GCD-43-ai-dashboard from main, no review, commits card " + cards + "/GCD-43.md\n" +
 		"wave 2:\n" +
-		"  P2 GCD-42 Replies behind the flag: starts on GCD-42-ai-replies from main after P1, no review\n" +
+		"  P2 GCD-42 Replies behind the flag: starts on GCD-42-ai-replies from main after P1, no review, commits card " + cards + "/GCD-42.md\n" +
 		"note: phase P2 (after P1) is cut from main like every phase and starts once the runner of the phase it follows is done, not merged, so its branch lacks that phase's code; " +
 		"when it builds on that code, merge the earlier phase into main, then have its runner merge main into its branch (hrk send <task> \"merge main\")\n" +
 		"dry run: nothing was started or recorded\n"
@@ -148,11 +153,12 @@ func testProjectInitiativeRun(t *testing.T, folder string) {
 	}
 	review := tasks[slices.IndexFunc(tasks, func(x *task.Task) bool { return x.Review != nil && x.Review.Of == p1.ID })]
 	if !strings.Contains(p1.Prompt, "This request is phase P1 of initiative ai-agent") || strings.Contains(p3.Prompt, "independent review") ||
+		!strings.Contains(p1.Prompt, "git add -- "+cards+"/GCD-41.md") ||
 		!strings.Contains(p2.Prompt, "You start once the runners of phases P1 are done, not once their work is merged: your branch is cut from main, so it does not hold their work until the user merges it into main.") {
 		t.Errorf("prompts:\n%s\n---\n%s\n---\n%s", p1.Prompt, p2.Prompt, p3.Prompt)
 	}
 	for _, line := range []string{
-		"phase P1 GCD-41 of ai-agent is in-progress: code runner " + p1.ID + " on branch GCD-41-ai-shadow from main, reviewed (it has a migration); it commits the card as handbook/product/requests/GCD-41.md first",
+		"phase P1 GCD-41 of ai-agent is in-progress: code runner " + p1.ID + " on branch GCD-41-ai-shadow from main, reviewed (it has a migration); it commits the card as " + cards + "/GCD-41.md first",
 		"phase P2 GCD-42 of ai-agent is in-progress: code runner " + p2.ID + " on branch GCD-42-ai-replies from main, after " + p1.ID + ", no review",
 		"initiative ai-agent of demo-app runs 3 phase runner(s)",
 	} {
@@ -242,7 +248,7 @@ func testProjectInitiativeRun(t *testing.T, folder string) {
 	head := gitIn(t, dir, "branch", "--show-current")
 	for _, tk := range again {
 		gitIn(t, dir, "switch", "-q", "-c", tk.Worktree.Branch, "main")
-		commitFiles(t, dir, map[string]string{project.RequestCardPath(tk.Ticket): "---\nkey: " + tk.Ticket + "\n---\n"})
+		commitFiles(t, dir, map[string]string{cards + "/" + tk.Ticket + ".md": "---\nkey: " + tk.Ticket + "\n---\n"})
 		gitIn(t, dir, "switch", "-q", "main")
 		gitIn(t, dir, "merge", "-q", "--no-ff", "-m", "merge "+tk.Ticket, tk.Worktree.Branch)
 		if _, err := r.Store.Update(tk.ID, func(x *task.Task) error {
@@ -261,6 +267,9 @@ func testProjectInitiativeRun(t *testing.T, folder string) {
 	}
 	if branches := gitIn(t, dir, "branch", "--list", "release*"); branches != "" {
 		t.Errorf("close made a release branch: %s", branches)
+	}
+	if card := gitIn(t, dir, "show", "HEAD:"+cards+"/GCD-19.md"); !strings.Contains(card, "key: GCD-19") {
+		t.Errorf("close did not commit the epic card to %s", cards)
 	}
 	if files := gitIn(t, dir, "show", "--name-only", "--format=", "HEAD"); strings.Contains(files, "CHANGELOG") {
 		t.Errorf("close committed %s", files)

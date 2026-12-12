@@ -313,7 +313,8 @@ func TestAdoptStagesFollowTheLiveWriteRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(docs, "Write and commit only these paths: files under handbook/, docs/ that your task names") ||
-		!strings.Contains(docs, "Never commit plans/,") || !strings.Contains(docs, "Never edit CHANGELOG.md or handbook/product/backlog.md") {
+		!strings.Contains(docs, "Never commit "+(RequestLayout{}).originalDir()+"/, plans/,") ||
+		!strings.Contains(docs, "Never edit CHANGELOG.md or handbook/product/backlog.md") {
 		t.Errorf("adopt-docs preamble:\n%s", docs)
 	}
 	baseline, err := Preamble(task.Claude, rec, dir, AdoptBaselineStage, "", false)

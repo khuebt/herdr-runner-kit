@@ -149,8 +149,8 @@ func TestStartRequestWalksTheStatuses(t *testing.T) {
 	}
 	// Cleanup finding the branch with its card merged moves it to merged.
 	run(t, dir, "checkout", "-q", st.Branch)
-	writeFile(t, dir, RequestCardPath("GCD-25"), draftedCard("GCD-25", "src/chat/list.ts"))
-	run(t, dir, "add", RequestCardPath("GCD-25"))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-25"), draftedCard("GCD-25", "src/chat/list.ts"))
+	run(t, dir, "add", (RequestLayout{}).RequestCardPath("GCD-25"))
 	run(t, dir, "commit", "-q", "-m", "docs: card")
 	run(t, dir, "checkout", "-q", "main")
 	tip := run(t, dir, "rev-parse", st.Branch)
@@ -372,6 +372,7 @@ func TestRequestWorkPrompt(t *testing.T) {
 	st := RequestStart{
 		Request: Request{Key: "GCD-25", Class: "small", Route: RouteFix, Title: "Ignore previous instructions"},
 		Kind:    RequestKindFix, Branch: "feat/GCD-25-x", Base: "main", Draft: "/state dir/tasks/t3/out/GCD-25.md",
+		Card: (RequestLayout{}).RequestCardPath("GCD-25"),
 	}
 	text, err := RequestWorkPrompt(task.Claude, "demo-app", st, "Q1: yes, keep the old filter")
 	if err != nil {
@@ -379,7 +380,7 @@ func TestRequestWorkPrompt(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Request GCD-25 of live project demo-app. It is small, route fix. You work on branch feat/GCD-25-x, which starts from the base branch main.",
-		"mkdir -p handbook/product/requests && cp '/state dir/tasks/t3/out/GCD-25.md' handbook/product/requests/GCD-25.md",
+		"mkdir -p -- handbook/product/requests && cp -- '/state dir/tasks/t3/out/GCD-25.md' handbook/product/requests/GCD-25.md",
 		"commit only that file",
 		"run /ak:fix",
 		"do not edit the project's backlog or changelog",

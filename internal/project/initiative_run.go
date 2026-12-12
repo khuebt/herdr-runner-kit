@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -40,6 +41,8 @@ const phaseClass = "large"
 type PhaseStep struct {
 	ChainStep
 	Phase Phase
+	// Card is the path a new runner of the phase will commit.
+	Card string
 	// Wave is 1 for a phase that depends on none, else one more than the
 	// highest wave of the phases it depends on.
 	Wave int
@@ -64,6 +67,7 @@ type InitiativeRun struct {
 	// from.
 	PackPath, Base string
 	Values         map[string]string
+	Requests       RequestLayout
 	Steps          []PhaseStep
 	// PackOffBase says how Base lacks the approved pack as HEAD commits
 	// it, with the step that puts it there; "" when Base holds it.
@@ -161,6 +165,11 @@ func PrepareInitiativeRun(ctx context.Context, s *state.Store, p state.Project, 
 			if err := checkPhaseRequest(rec, in, st.Phase, "", get); err != nil {
 				return InitiativeRun{}, err
 			}
+			base := firstOf(st.Base, run.Base)
+			st.Card, _ = run.Requests.committedCard(ctx, p.Path, st.Phase.Ticket, base, "HEAD")
+			if err := checkCardAt(ctx, p.Path, base, st.Card); err != nil {
+				return InitiativeRun{}, err
+			}
 		}
 	}
 	run.Steps = steps
@@ -200,6 +209,10 @@ func approvedRun(ctx context.Context, root string, rec Record, in Initiative) (I
 	if err != nil {
 		return InitiativeRun{}, fmt.Errorf("read %s for the base branch and review paths: %w", ProcessPath, err)
 	}
+	requests, err := requestLayout(values)
+	if err != nil {
+		return InitiativeRun{}, err
+	}
 	base, err := liveBase(ctx, root, rec.Name, values)
 	if err != nil {
 		return InitiativeRun{}, err
@@ -221,7 +234,7 @@ func approvedRun(ctx context.Context, root string, rec Record, in Initiative) (I
 	if err != nil {
 		return InitiativeRun{}, fmt.Errorf("%s: %w", rel, err)
 	}
-	return InitiativeRun{Initiative: in, Pack: pack, PackPath: rel, Base: base, Values: values}, nil
+	return InitiativeRun{Initiative: in, Pack: pack, PackPath: rel, Base: base, Values: values, Requests: requests}, nil
 }
 
 // PhaseInput is what PlanPhases needs to lay out an initiative's phases.
@@ -533,6 +546,7 @@ func StartPhase(s *state.Store, name string, run InitiativeRun, st PhaseStep, by
 	ps.RequestStart = RequestStart{
 		Request: nq, Before: *q, Kind: RequestKindCode, Review: st.Review, ReviewWhy: st.ReviewWhy,
 		Branch: st.Branch, Base: firstOf(st.Base, run.Base), By: by, Now: stamp(now),
+		Card:  st.Card,
 		Phase: &PhaseBrief{ID: ph.ID, Initiative: in.Slug, Epic: in.Epic, Pack: run.PackPath, After: ph.DependsOn, Block: phaseBlock(ph)},
 	}
 	if ps.Draft, err = phaseCard(s, name, run, nq, ph); err != nil {
@@ -915,9 +929,12 @@ type closingCard struct {
 // says, as a line of close's refusal, how to write it.
 func epicCard(ctx context.Context, s *state.Store, root string, rec Record, run InitiativeRun) (c closingCard, missing string, err error) {
 	key := run.Initiative.Epic
-	rel := RequestCardPath(key)
-	if refHolding(ctx, root, rel, "HEAD", run.Base, "origin/"+run.Base) != "" {
+	rel, ref := run.Requests.committedCard(ctx, root, key, "HEAD", run.Base, "origin/"+run.Base)
+	if ref != "" {
 		return closingCard{}, "", nil
+	}
+	if err := checkRequestFolders(root, path.Dir(rel)); err != nil {
+		return closingCard{}, "", err
 	}
 	if data, found, err := readRepoFile(root, rel); err != nil {
 		return closingCard{}, "", err
@@ -931,7 +948,7 @@ func epicCard(ctx context.Context, s *state.Store, root string, rec Record, run 
 	if err != nil {
 		return closingCard{}, "", err
 	}
-	draft, err := syncDraft(s, *q)
+	draft, err := syncDraft(s, *q, rel)
 	if err != nil {
 		return closingCard{}, "", err
 	}
@@ -971,8 +988,7 @@ func commitClose(ctx context.Context, s *state.Store, p state.Project, msg strin
 func phaseCardsUnfilled(ctx context.Context, root string, run InitiativeRun) ([]string, error) {
 	var lines []string
 	for _, ph := range run.Pack.Phases {
-		rel := RequestCardPath(ph.Ticket)
-		ref := refHolding(ctx, root, rel, "HEAD", run.Base, "origin/"+run.Base)
+		rel, ref := run.Requests.committedCard(ctx, root, ph.Ticket, "HEAD", run.Base, "origin/"+run.Base)
 		if ref == "" {
 			continue
 		}
