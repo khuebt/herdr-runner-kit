@@ -8,7 +8,7 @@ keep: true
 outputs:
   - "{{.PlanPath}}"
 ---
-Plan of {{.Milestone}} for project {{.Project}}, from the approved {{.Spec}}, handbook/product/roadmap.md, handbook/foundation/ and the code on {{.DefaultBranch}}.
+Plan of {{.Milestone}} for project {{.Project}}, from the approved {{.Spec}}, the project record's roadmap below, handbook/foundation/ and the code on {{.DefaultBranch}}.
 
 1. Run {{skill "ak:plan"}} "{{.Milestone}} of {{.Project}}: one phase per feature of the roadmap list below, each a slice one runner builds and tests, with strict file ownership" --parallel {{if eq .Track "standard"}}--tdd{{else}}--no-tasks{{end}} --skip-journal. It writes plans/<timestamp>-<slug>/; leave that folder uncommitted.
 2. Copy the result into {{.PlanPath}}, one section per node, and make sure that:
@@ -29,3 +29,5 @@ Commit only {{.PlanPath}} ("docs(milestone): {{.Milestone}} plan") and report do
 
 {{.Backlog}}
 {{- end}}
+
+{{.RoadmapRecord}}

@@ -1,8 +1,10 @@
 package project
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -44,7 +46,7 @@ See [roadmap](roadmap.md), [decisions](decisions.md) and [backlog](backlog.md).
 	if body != want {
 		t.Errorf("body:\n%s\nwant:\n%s", body, want)
 	}
-	if !strings.HasPrefix(got, "---\nmanifestVersion: 9\nname: demo-app\n") {
+	if !strings.HasPrefix(got, "---\nmanifestVersion: 10\nname: demo-app\n") {
 		t.Errorf("front matter:\n%s", got)
 	}
 }
@@ -100,6 +102,62 @@ func TestRenderEmptyRecord(t *testing.T) {
 	}
 	if _, err := Render(rec, "README.md"); err == nil {
 		t.Error("rendered a file the kit does not own")
+	}
+}
+
+func TestHandRenderDifferences(t *testing.T) {
+	rec := fullRecord()
+	snapshot := strings.Replace(render(t, rec, SnapshotPath), header, "Handwritten summary.\n", 1)
+	for _, c := range []struct {
+		path, body string
+		want       []string
+	}{
+		{SnapshotPath, snapshot, nil},
+		{SnapshotPath, "# Project summary only", []string{"expected project record YAML front matter"}},
+		{SnapshotPath, strings.Replace(snapshot, "v0.{N}.0", "release-{N}", 1), []string{"project record in front matter differs"}},
+		{DecisionsPath, "We decided:\n" + rec.Decisions[0].Text, nil},
+		{DecisionsPath, "# Decisions", []string{"missing decision 1 (2026-10-14)"}},
+		{BacklogPath, "# Ideas\n- [B1] Dark mode.", nil},
+		{BacklogPath, "# Ideas\n- B10", []string{"missing backlog item B1"}},
+		{RoadmapPath, "# Roadmap\n- **M1**", nil},
+	} {
+		if got := handDifferences(rec, c.path, []byte(c.body)); !slices.Equal(got, c.want) {
+			t.Errorf("hand check %s: %v, want %v", c.path, got, c.want)
+		}
+	}
+}
+
+func TestHandRoadmapNamesMilestonePairs(t *testing.T) {
+	rec := Record{Milestones: []Milestone{{ID: "M1", Patches: []string{"release/v1.0.1"}}, {ID: "M2"}}}
+	for _, pair := range []string{"M1-M2", "M1/M2", "M1+M2"} {
+		if got := handDifferences(rec, RoadmapPath, []byte(pair+" shipped release/v1.0.1.")); len(got) != 0 {
+			t.Errorf("%s: %v", pair, got)
+		}
+	}
+	if got := handDifferences(rec, RoadmapPath, []byte("M10/M20")); !slices.Equal(got, []string{"missing milestone M1", "missing milestone M2"}) {
+		t.Errorf("partial matches: %v", got)
+	}
+}
+
+func TestLiveRoadmapOwnershipIsAlwaysOff(t *testing.T) {
+	ctx := t.Context()
+	dir := newRepo(t)
+	rec := NewRecord("demo-app")
+	rec.Mode = ModeLive
+	for _, owner := range []string{"", "kit", "hand", "off"} {
+		d, err := RenderProcess(map[string]string{"render.roadmap": owner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, dir, ProcessPath, string(d))
+		run(t, dir, "add", ProcessPath)
+		run(t, dir, "commit", "-qm", "docs: set ownership")
+		for _, check := range []func(context.Context, string, Record) ([]string, error){RenderWarnings, RenderDifferences} {
+			got, err := check(ctx, dir, rec)
+			if err != nil || strings.Contains(strings.Join(got, "\n"), RoadmapPath) {
+				t.Errorf("live roadmap (%s) was checked: %v %v", owner, got, err)
+			}
+		}
 	}
 }
 

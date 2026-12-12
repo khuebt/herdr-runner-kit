@@ -38,7 +38,7 @@ func newProjectCommand() *cobra.Command {
 		newProjectGateCommand("approve"), newProjectGateCommand("changes"), newProjectGateCommand("reject"),
 		newProjectDecideCommand(), newProjectCRCommand(), newProjectBacklogCommand(), newProjectDepCommand(),
 		newProjectMilestoneCommand(), newProjectGraduateCommand(),
-		newProjectCheckCommand(), newProjectProcessCommand(), newProjectTeamCommand(), newProjectHandbookCommand(),
+		newProjectCheckCommand(), newProjectRenderCommand(), newProjectProcessCommand(), newProjectTeamCommand(), newProjectHandbookCommand(),
 		newProjectAdoptCommand(), newProjectRequestCommand(), newProjectInitiativeCommand(), newProjectReleaseCommand())
 	return cmd
 }
@@ -135,7 +135,7 @@ func newProjectStatusCommand() *cobra.Command {
 		Use:   "status [name]",
 		Short: "Show where a project stands and the one step to take next",
 		Long: "status reads the kit's record of the project and its tasks, never herdr, so " +
-			"it works with herdr down; it changes nothing. Without a name it shows the " +
+			"it works with herdr down. It warns about differences in hand-owned record files and changes nothing. Without a name it shows the " +
 			"project holding the current folder, else the only registered project, else " +
 			"one line per registered project.",
 		Args: cobra.MaximumNArgs(1),
@@ -169,6 +169,9 @@ func newProjectStatusCommand() *cobra.Command {
 				r.Remote = project.Origin(cmd.Context(), p.Path)
 			}
 			_, err = io.WriteString(cmd.OutOrStdout(), r.Text())
+			if err == nil && r.Record != nil && !r.PathMissing {
+				printRenderWarnings(cmd.Context(), cmd.OutOrStdout(), p.Path, *r.Record)
+			}
 			return err
 		},
 	}
@@ -1085,18 +1088,27 @@ func openProject(name string) (*state.Store, state.Project, error) {
 	if err != nil {
 		return nil, state.Project{}, err
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, state.Project{}, fmt.Errorf("find the current folder: %w", err)
-	}
-	p, err := resolveProject(store, name, cwd)
+	p, err := resolveReadyProject(store, name)
 	if err != nil {
 		return nil, state.Project{}, err
 	}
-	if p.Reserved {
-		return nil, state.Project{}, fmt.Errorf("project %s is still being set up", p.Name)
-	}
 	return store, p, nil
+}
+
+// resolveReadyProject also refuses entries still being set up.
+func resolveReadyProject(store *state.Store, name string) (state.Project, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return state.Project{}, fmt.Errorf("find the current folder: %w", err)
+	}
+	p, err := resolveProject(store, name, cwd)
+	if err != nil {
+		return state.Project{}, err
+	}
+	if p.Reserved {
+		return state.Project{}, fmt.Errorf("project %s is still being set up", p.Name)
+	}
+	return p, nil
 }
 
 const projectFlagHelp = "project to change (default: the project holding the current folder, else the only one)"
@@ -1325,7 +1337,7 @@ func newProjectDepSetCommand() *cobra.Command {
 func newProjectMilestoneCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "milestone",
-		Short: "Start, chain, finish, reopen and close milestones",
+		Short: "Edit, run and release project milestones",
 		Long: "A milestone starts after the pack is approved (or waived on the lite track). M0 " +
 			"builds the repository standard and an empty app; every later milestone starts with a " +
 			"plan runner whose plan becomes a chain of feature runners, integrate runners and a close " +
@@ -1335,7 +1347,65 @@ func newProjectMilestoneCommand() *cobra.Command {
 		Args: cobra.NoArgs,
 	}
 	cmd.AddCommand(newMilestoneStartCommand(), newMilestoneChainCommand(), newMilestoneDoneCommand(),
-		newMilestoneReopenCommand(), newMilestoneCloseCommand())
+		newMilestoneReopenCommand(), newMilestoneCloseCommand(),
+		newMilestoneEditCommand("add", "Add a planned milestone after an existing one"),
+		newMilestoneEditCommand("move", "Move a planned milestone after another milestone"),
+		newMilestoneEditCommand("patch", "Record a patch release of a done milestone"))
+	return cmd
+}
+
+func newMilestoneEditCommand(action, short string) *cobra.Command {
+	var name string
+	e := project.MilestoneEdit{Action: action}
+	cmd := &cobra.Command{
+		Use:   action + " <M>",
+		Short: short,
+		Long: short + ". The edit and its decision are recorded with a records commit in the main checkout. " +
+			"Live projects have no milestones.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+				return err
+			}
+			s, p, err := openProject(name)
+			if err != nil {
+				return err
+			}
+			e.ID = args[0]
+			edited, err := project.EditMilestone(cmd.Context(), s, p, e)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			switch {
+			case edited.Commit != "":
+				_, err = fmt.Fprintf(out, "committed milestone %s records in %s\n", e.ID, edited.Commit[:min(12, len(edited.Commit))])
+			case edited.Updated:
+				_, err = fmt.Fprintln(out, "record updated; no kit-owned file to commit")
+			default:
+				_, err = fmt.Fprintln(out, "milestone record unchanged")
+			}
+			return err
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&name, "project", "", projectFlagHelp)
+	if action == "patch" {
+		cmd.Use += " --tag TAG"
+		cmd.Long += " Give the tag of a patch already released. The command only records it."
+		f.StringVar(&e.Tag, "tag", "", "released patch tag, such as v0.6.1")
+		return cmd
+	}
+	if action == "add" {
+		cmd.Use += " --title TITLE --after M [--tag TAG]"
+		f.StringVar(&e.Title, "title", "", "title of the new milestone")
+	} else {
+		cmd.Use += " {--after M [--tag TAG] | --tag TAG}"
+		cmd.Long += " The new order must keep completed and active milestones in place and feature dependencies before their dependents. " +
+			"Give --tag without --after to update the planned tag of an active or planned milestone in place."
+	}
+	f.StringVar(&e.After, "after", "", "insert immediately after this milestone")
+	f.StringVar(&e.Tag, "tag", "", "planned release tag, overriding the project's tag format")
 	return cmd
 }
 

@@ -452,7 +452,7 @@ func TestPackAfterGraduation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"from the committed " + RequirementsPath, "handbook/product/roadmap.md", GraduatedChangesDir + "/",
+		"from the committed " + RequirementsPath, "the project record's roadmap below", GraduatedChangesDir + "/",
 		GraduatedApprovalDir + "/pack-v2/pack.html",
 	} {
 		if !strings.Contains(got, want) {

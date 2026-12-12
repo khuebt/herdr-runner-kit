@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +21,178 @@ import (
 const roadmapProposal = "# Roadmap proposal\n\n```yaml\nmilestones:\n" +
 	"  - {id: M0, title: Scaffold}\n" +
 	"  - id: M1\n    title: Lists\n    features:\n      - {id: F1, title: Add a list}\n```\n"
+
+func TestMilestoneEditCommands(t *testing.T) {
+	r, p := approvedRunner(t)
+	t.Setenv("HRK_STATE_DIR", r.Store.Dir())
+	t.Setenv("HRK_TASK", "")
+	if _, err := project.Update(r.Store, p.Name, func(rec *project.Record) error {
+		rec.Milestones = []project.Milestone{
+			{ID: "M0", Title: "Scaffold", Status: project.MilestoneDone},
+			{ID: "M6", Title: "Existing release", Tag: "v0.6.0", Status: project.MilestoneDone},
+			{ID: "M7", Title: "Finished work", Tag: "v0.6.4", Status: project.MilestoneDone},
+			{ID: "M4", Title: "Another milestone", Status: project.MilestonePlanned},
+			{ID: "M5", Title: "Later work", Status: project.MilestonePlanned, Features: []project.Feature{{ID: "F5", Title: "Export"}}},
+			{ID: "M9", Title: "Follow-up", Status: project.MilestonePlanned, Features: []project.Feature{{ID: "F9", Title: "Sharing", DependsOn: []string{"F5"}}}},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := project.Commit(t.Context(), r.Store, p.Name, "docs: seed roadmap"); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(args ...string) (string, error) {
+		return runCLI(append([]string{"project", "milestone"}, append(args, "--project", p.Name)...)...)
+	}
+	for _, args := range [][]string{
+		{"add", "M8", "--title", "New release", "--after", "M7", "--tag", "v0.7.0"},
+		{"move", "M5", "--after", "M8", "--tag", "v0.8.0"},
+		{"patch", "M6", "--tag", "v0.6.1"},
+		{"patch", "M6", "--tag", "v0.6.2"},
+		{"patch", "M6", "--tag", "v0.6.3"},
+	} {
+		if out, err := edit(args...); err != nil || !strings.Contains(out, "committed milestone "+args[1]) {
+			t.Fatalf("milestone %v: %s %v", args, out, err)
+		}
+	}
+	roadmap := gitIn(t, p.Path, "show", "HEAD:"+project.RoadmapPath)
+	m8, m5, m4 := strings.Index(roadmap, "## M8 "), strings.Index(roadmap, "## M5 "), strings.Index(roadmap, "## M4 ")
+	if m8 < 0 || m8 >= m5 || m5 >= m4 {
+		t.Fatalf("roadmap order:\n%s", roadmap)
+	}
+	for _, want := range []string{"- Planned tag: v0.7.0", "- Planned tag: v0.8.0", "- Tag: v0.6.0", "- Patch: v0.6.1\n- Patch: v0.6.2\n- Patch: v0.6.3"} {
+		if !strings.Contains(roadmap, want) {
+			t.Errorf("roadmap lacks %q:\n%s", want, roadmap)
+		}
+	}
+	snapshot, err := project.ParseSnapshot([]byte(gitIn(t, p.Path, "show", "HEAD:"+project.SnapshotPath)))
+	if err != nil || !slices.Equal(snapshot.Milestones[1].Patches, []string{"v0.6.1", "v0.6.2", "v0.6.3"}) || snapshot.Milestones[3].PlannedTag != "v0.7.0" {
+		t.Fatalf("snapshot lost the edits: %+v %v", snapshot.Milestones, err)
+	}
+	decisions := gitIn(t, p.Path, "show", "HEAD:"+project.DecisionsPath)
+	for _, want := range []string{"Added M8 after M7", "Moved M5 after M8", "Recorded patch v0.6.3 for M6"} {
+		if !strings.Contains(decisions, want) {
+			t.Errorf("decision log lacks %q:\n%s", want, decisions)
+		}
+	}
+	if tags := gitIn(t, p.Path, "tag", "--list"); tags != "" {
+		t.Errorf("recording patches or planned tags created Git tags: %s", tags)
+	}
+	head := gitIn(t, p.Path, "rev-parse", "HEAD")
+	for _, refusal := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"move", "M5", "--after", "M9"}, "F9 (M9) depends on F5 (M5)"},
+		{[]string{"move", "M9", "--after", "M8"}, "F9 (M9) depends on F5 (M5)"},
+		{[]string{"move", "M6", "--after", "M8"}, "M6 is done"},
+		{[]string{"move", "M5", "--after", "M0"}, "but M7 after it is done"},
+		{[]string{"add", "M10", "--title", "Insert early", "--after", "M0"}, "but M7 after it is done"},
+		{[]string{"add", "M8", "--title", "Duplicate", "--after", "M7"}, "M8 already exists"},
+		{[]string{"move", "M5", "--after", "M5"}, "cannot follow itself"},
+		{[]string{"move", "M5", "--after", "M99"}, "unknown milestone"},
+		{[]string{"patch", "M8", "--tag", "v0.7.1"}, "patches can only be recorded for done milestones"},
+		{[]string{"patch", "M6", "--tag", "v0.6.1"}, "tag v0.6.1 is already recorded"},
+		{[]string{"patch", "M6", "--tag", "not a tag"}, "give a valid --tag"},
+	} {
+		if out, err := edit(refusal.args...); err == nil || !strings.Contains(err.Error(), refusal.want) {
+			t.Errorf("milestone %v: %s %v, want %q", refusal.args, out, err, refusal.want)
+		}
+	}
+	if _, err := edit("move", "M5", "--after", "M8"); err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(p.Path, ".git", "hooks", "pre-commit")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho 'configured hook refused' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := edit("patch", "M6", "--tag", "v0.6.5"); err == nil || !strings.Contains(err.Error(), "configured hook refused") {
+		t.Fatalf("milestone patch with rejecting hook: %s %v", out, err)
+	}
+	if got := gitIn(t, p.Path, "status", "--porcelain"); got != "" || gitIn(t, p.Path, "rev-parse", "HEAD") != head {
+		t.Fatalf("refused edits changed the checkout: %s", got)
+	}
+	if rec, err := project.Load(r.Store, p.Name); err != nil || !slices.Equal(rec.Milestones[1].Patches, snapshot.Milestones[1].Patches) {
+		t.Fatalf("refused patch changed the record: %+v %v", rec.Milestones, err)
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := edit("patch", "M6", "--tag", "v0.6.5"); err != nil {
+		t.Fatalf("retry patch: %s %v", out, err)
+	}
+	if _, err := project.Update(r.Store, p.Name, func(rec *project.Record) error {
+		rec.Mode = project.ModeLive
+		rec.Adoption = &project.Adoption{Commit: head, At: time.Now()}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"add", "move", "patch"} {
+		if _, err := edit(action, "M8"); err == nil || !strings.Contains(err.Error(), "is a live project") {
+			t.Errorf("live milestone %s: %v", action, err)
+		}
+	}
+}
+
+func TestMilestoneEditReservesDefaultTags(t *testing.T) {
+	r, p := approvedRunner(t)
+	t.Setenv("HRK_STATE_DIR", r.Store.Dir())
+	t.Setenv("HRK_TASK", "")
+	if _, err := project.Update(r.Store, p.Name, func(rec *project.Record) error {
+		rec.Milestones = []project.Milestone{
+			{ID: "M4", Title: "Released", Status: project.MilestoneDone, Tag: "v0.4.0"},
+			{ID: "M5", Title: "Next", Status: project.MilestonePlanned},
+			{ID: "M6", Title: "Later", Status: project.MilestonePlanned},
+			{ID: "M7", Title: "Last", Status: project.MilestonePlanned},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	head := gitIn(t, p.Path, "rev-parse", "HEAD")
+	for _, args := range [][]string{
+		{"add", "M8", "--title", "New release", "--after", "M4", "--tag", "v0.7.0"},
+		{"move", "M5", "--after", "M6", "--tag", "v0.7.0"},
+		{"patch", "M4", "--tag", "v0.7.0"},
+	} {
+		out, err := runCLI(append(append([]string{"project", "milestone"}, args...), "--project", p.Name)...)
+		if err == nil || !strings.Contains(err.Error(), "v0.7.0 is already reserved for milestone M7") {
+			t.Errorf("milestone %v: %q %v", args, out, err)
+		}
+	}
+	if got := gitIn(t, p.Path, "rev-parse", "HEAD"); got != head {
+		t.Errorf("tag conflict changed HEAD to %s", got)
+	}
+}
+
+func TestMilestoneEditWithNoKitFiles(t *testing.T) {
+	r, p := approvedRunner(t)
+	t.Setenv("HRK_STATE_DIR", r.Store.Dir())
+	t.Setenv("HRK_TASK", "")
+	if out, err := runCLI("project", "process", "set", "--project", p.Name,
+		"render.project=off", "render.decisions=hand", "render.backlog=off", "render.roadmap=hand"); err != nil {
+		t.Fatalf("process set: %q %v", out, err)
+	}
+	head := gitIn(t, p.Path, "rev-parse", "HEAD")
+	before, err := project.Load(r.Store, p.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runCLI("project", "milestone", "add", "M2", "--title", "Export", "--after", "M1", "--project", p.Name); err != nil ||
+		!strings.Contains(out, "record updated; no kit-owned file to commit") {
+		t.Fatalf("record-only edit: %q %v", out, err)
+	}
+	if out, err := runCLI("project", "milestone", "move", "M2", "--after", "M1", "--project", p.Name); err != nil ||
+		!strings.Contains(out, "milestone record unchanged") {
+		t.Fatalf("no-op edit: %q %v", out, err)
+	}
+	after, err := project.Load(r.Store, p.Name)
+	if err != nil || after.Pending != before.Pending+1 || len(after.Milestones) != 3 || gitIn(t, p.Path, "rev-parse", "HEAD") != head {
+		t.Fatalf("record-only edit or no-op changed the wrong state: %+v %v", after, err)
+	}
+}
 
 // approvedRunner returns a stage runner whose project has the spec and the
 // pack approved, with the roadmap M0, M1 imported.

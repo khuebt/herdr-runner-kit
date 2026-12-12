@@ -714,7 +714,8 @@ func missing(ctx context.Context, root, rel string) (bool, error) {
 // running milestones, except closing, the milestone whose done imports the
 // block, which takes its title, features and any date from it. Done
 // milestones come first, in their recorded order, those the block leaves
-// out as recorded. It adds or updates dependencies by name, ignoring
+// out as recorded. A close update also keeps omitted planned milestones
+// before their next recorded successor where possible. It adds or updates dependencies by name, ignoring
 // case. An update sets only the fields the block gives, so an entry added
 // by hand keeps its owner and secret location. It returns how many of each
 // the block held.
@@ -755,6 +756,20 @@ func applyRoadmap(rec *Record, b Block, closing string) (milestones, dependencie
 	for _, bm := range b.Milestones {
 		if old[bm.ID].Status != MilestoneDone {
 			next = append(next, take(bm))
+		}
+	}
+	if closing != "" {
+		at := len(next)
+		for i := len(rec.Milestones) - 1; i >= 0; i-- {
+			m := rec.Milestones[i]
+			if m.Status != MilestonePlanned {
+				continue
+			}
+			if j := slices.IndexFunc(next, func(kept Milestone) bool { return kept.ID == m.ID }); j >= 0 {
+				at = j
+			} else {
+				next = slices.Insert(next, at, m)
+			}
 		}
 	}
 	rec.Milestones = next

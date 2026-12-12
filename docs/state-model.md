@@ -28,7 +28,7 @@ This page is for contributors. It lists every piece of lifecycle state the kit p
 | Request brief | `handbook/product/requests/original/<KEY>/brief<ext>` in the project repository, git-ignored through the repository's `info/exclude` and checked with `git check-ignore` before it is written; refused through a symbolic link or over files an earlier attempt left; never committed | the original brief: a file's bytes as they are, stdin trimmed with a trailing newline | `OpenRequest` |
 | Request card | `handbook/product/requests/<KEY>.md` in the project repository, committed with the request's work, or by `request sync` for a request in backlog or rejected | front matter and sections of the card template; `release notes` reads its Changelog line section as committed at HEAD | `cardChangelog`, and for every card `request sync` commits, its `key` and the secret and contact checks |
 | Changelog | `files.changelog`, else `CHANGELOG.md`, in the project repository; on a live project written only by `release notes`, never when `release.notes` names the repository's own tool | one `## <version> — <day>` block per release, newest first, without ticket keys or internal lines | `prependRelease` |
-| Milestone | `record.milestones[]` | `planned`, `in-progress`, `done`; `tag`, `closed`, `branch`, `features`, `released`, `roadmapUpdate` | `findMilestone` |
+| Milestone | `record.milestones[]` | `planned`, `in-progress`, `done`; `tag`, `plannedTag`, `patches`, `closed`, `branch`, `features`, `released`, `roadmapUpdate` | `findMilestone` |
 | Roadmap block | `discovery/roadmap-proposal.md` and `milestones/<M>/roadmap-update.md` in the project repository, read at HEAD | a yaml block | `ParseBlock`, `checkMilestones` |
 | Milestone plan | `milestones/<M>/plan.md` in the project repository, read again at HEAD by every `chain` | nodes with `dependsOn`, `branch` and `paths` | `ReadPlan`, `chainNodes`, `checkGraph` |
 | Chain mapping | not stored: the newest task of stage `<M>/<node>` is that node's runner | | `PlanChain` |
@@ -109,7 +109,7 @@ A launcher that waits on a startup dialog the user must answer looks at the task
 
 | Entity | From → to | Site | Guard | Command |
 |---|---|---|---|---|
-| Milestone | none → planned | `applyRoadmap`, `adoptRoadmap` | `ParseBlock` | `approve pack`, `milestone start` with a waived pack, `milestone done` with a roadmap update |
+| Milestone | none → planned | `applyRoadmap`, `adoptRoadmap`, `EditMilestone` | Valid roadmap order | `approve pack`, `milestone start` with a waived pack, `milestone done` with a roadmap update, `milestone add` |
 | Milestone | planned → in-progress | `StartMilestone` | gates pass, no re-approval pending, none in progress, the one before is done | `milestone start` |
 | Milestone | in-progress → done | `FinishMilestone` | still in progress, close runner done and not stale, tag free, main checkout clean, merge found | `milestone done` |
 | Milestone | done → in-progress | `ReopenMilestone` | `checkReopen`, tag not on origin | `milestone reopen` |

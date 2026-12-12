@@ -108,8 +108,9 @@ func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, me
 			return "", err
 		}
 	}
-	if rec.Live() {
-		paths = slices.DeleteFunc(slices.Clone(paths), func(rel string) bool { return rel == RoadmapPath })
+	paths, err = committedKitPaths(ctx, p.Path, paths, rec.Live())
+	if err != nil {
+		return "", err
 	}
 	paths, err = writable(p.Path, paths)
 	if err != nil {

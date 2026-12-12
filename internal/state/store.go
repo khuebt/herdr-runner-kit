@@ -68,6 +68,11 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
+// OpenForRead provides access to existing state without creating or migrating it.
+func OpenForRead(dir string) *Store {
+	return &Store{dir: filepath.Clean(dir), now: time.Now}
+}
+
 // Dir returns the state directory.
 func (s *Store) Dir() string { return s.dir }
 

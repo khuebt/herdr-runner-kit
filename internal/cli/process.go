@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,58 @@ import (
 	"github.com/khuebt/herdr-runner-kit/internal/project"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
 )
+
+func newProjectRenderCommand() *cobra.Command {
+	var check bool
+	cmd := &cobra.Command{
+		Use:   "render --check [name]",
+		Short: "Check the project's record files for differences",
+		Long: "render --check compares the project record with kit-owned and hand-owned files in the working tree, " +
+			"using the ownership values committed at HEAD. It lists differences, exits non-zero on a difference, " +
+			"and writes nothing. Without a name it uses the project holding the current folder, else the only registered project.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !check {
+				return errors.New("give --check to compare the record files")
+			}
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			dir, err := stateDir()
+			if err != nil {
+				return err
+			}
+			s := state.OpenForRead(dir)
+			p, err := resolveReadyProject(s, name)
+			if err != nil {
+				return err
+			}
+			rec, err := project.Load(s, p.Name)
+			if err != nil {
+				return err
+			}
+			differences, err := project.RenderDifferences(cmd.Context(), p.Path, rec)
+			out := cmd.OutOrStdout()
+			if rec.Pending > 0 {
+				fmt.Fprintf(out, "the record holds %d change(s) not yet committed\n", rec.Pending)
+			}
+			for _, d := range differences {
+				fmt.Fprintln(out, d)
+			}
+			if err != nil {
+				return err
+			}
+			if len(differences) > 0 {
+				return fmt.Errorf("found %d record file difference(s)", len(differences))
+			}
+			_, err = fmt.Fprintln(out, "record files are up to date")
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&check, "check", false, "list differences without writing any file")
+	return cmd
+}
 
 func newProjectCheckCommand() *cobra.Command {
 	return &cobra.Command{
@@ -26,7 +79,7 @@ func newProjectCheckCommand() *cobra.Command {
 			"It also warns, without failing, about each line of the handbook committed at HEAD that names the kit " +
 			"(herdr, hrk), a runner task id or a home path: the handbook holds every file the kit and its stage " +
 			"runners write, and is read by a team that does not know them. The repository's other docs are not " +
-			"checked. It changes nothing.",
+			"checked. Differences in hand-owned record files also warn without failing. It changes nothing.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := ""
@@ -47,8 +100,19 @@ func newProjectCheckCommand() *cobra.Command {
 			}
 			printProcess(cmd.OutOrStdout(), c)
 			printNeutral(cmd.Context(), cmd.OutOrStdout(), p.Path, project.AdoptionBase(cmd.Context(), p.Path, rec))
+			printRenderWarnings(cmd.Context(), cmd.OutOrStdout(), p.Path, rec)
 			return c.Err()
 		},
+	}
+}
+
+func printRenderWarnings(ctx context.Context, out io.Writer, root string, rec project.Record) {
+	differences, err := project.RenderWarnings(ctx, root, rec)
+	if err != nil {
+		fmt.Fprintf(out, "warning: could not check record file ownership: %v\n", err)
+	}
+	for _, difference := range differences {
+		fmt.Fprintf(out, "warning: %s\n", difference)
 	}
 }
 
@@ -104,9 +168,14 @@ func newProjectProcessSetCommand() *cobra.Command {
 			"main checkout. An empty value removes the key. A file item takes the path where the file " +
 			"lives, relative to the repository root. A value longer than one line is joined, one over " +
 			"300 characters is refused (record a link to the document instead), and one that looks like " +
-			"a secret is refused. Keys: " + strings.Join(project.ProcessKeys(), ", ") + ".",
-		Example: `  hrk project process set jira.key=ABC "jira.ticket-pattern=ABC-<n>" "branch.pattern=feat/ABC-<n>-<slug>"`,
-		Args:    cobra.MinimumNArgs(1),
+			"a secret is refused. render.project, render.decisions, render.backlog and render.roadmap " +
+			"take kit (default), hand or off. Ownership changes are also recorded in the decision log. " +
+			"Set kit or use an empty value to return to the default owner. An existing file needs the generated marker before it can be regenerated. " +
+			"A live project's roadmap always stays off. " +
+			"Keys: " + strings.Join(project.ProcessKeys(), ", ") + ".",
+		Example: `  hrk project process set jira.key=ABC "jira.ticket-pattern=ABC-<n>" "branch.pattern=feat/ABC-<n>-<slug>"
+  hrk project process set render.roadmap=hand`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
 				return err

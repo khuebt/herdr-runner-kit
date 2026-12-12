@@ -174,6 +174,20 @@ func TagName(format, id string, index int) (string, error) {
 	return tag, nil
 }
 
+func effectiveMilestoneTag(rec Record, i int) (string, error) {
+	m := rec.Milestones[i]
+	if m.Status == MilestoneDone {
+		return m.Tag, nil
+	}
+	if m.PlannedTag == "" {
+		return TagName(rec.TagFormat, m.ID, i)
+	}
+	if !validBranch(m.PlannedTag) {
+		return "", fmt.Errorf("milestone %s has an invalid planned tag", m.ID)
+	}
+	return m.PlannedTag, nil
+}
+
 // FinishOptions are the inputs of FinishMilestone.
 type FinishOptions struct {
 	// MergedCommit is the commit on the default branch that holds the
@@ -242,11 +256,11 @@ func FinishMilestone(ctx context.Context, s *state.Store, p state.Project, id st
 		return Finished{}, fmt.Errorf("the close runner %s of %s has no release branch", closer.ID, id)
 	}
 	d := Finished{Branch: taskBranch(closer)}
-	if d.Tag, err = TagName(rec.TagFormat, id, i); err != nil {
+	if d.Tag, err = effectiveMilestoneTag(rec, i); err != nil {
 		return Finished{}, err
 	}
 	if _, err := git(ctx, p.Path, "rev-parse", "--verify", "--quiet", "refs/tags/"+d.Tag); err == nil {
-		return Finished{}, fmt.Errorf("tag %s exists already in %s; set another tagFormat or remove the tag", d.Tag, p.Path)
+		return Finished{}, fmt.Errorf("tag %s exists already in %s. To change this milestone's planned tag, run hrk project milestone move %s --tag <new-tag> --project %s", d.Tag, p.Path, id, p.Name)
 	}
 	unlock, err := s.LockProject(p.Name, "checkout")
 	if err != nil {
@@ -397,7 +411,11 @@ func undoDone(ctx context.Context, s *state.Store, p state.Project, id string, b
 // in the index and on disk, preserving unmarked files. done checked they
 // had no changes first.
 func restoreRendered(ctx context.Context, root string) error {
-	paths, err := writable(root, RenderedPaths)
+	owned, err := committedKitPaths(ctx, root, RenderedPaths, false)
+	if err != nil {
+		return err
+	}
+	paths, err := writable(root, owned)
 	if err != nil {
 		return err
 	}
@@ -555,13 +573,30 @@ func checkMainCheckout(ctx context.Context, s *state.Store, p state.Project, def
 	if err := checkCheckout(ctx, s, p); err != nil {
 		return err
 	}
+	paths, err := committedKitPaths(ctx, p.Path, RenderedPaths, false)
+	if err != nil || len(paths) == 0 {
+		return err
+	}
+	return checkRenderedChanges(ctx, p.Path, paths)
+}
+
+// checkRenderedChanges prevents a records commit or its rollback from
+// taking local changes to the files it will write.
+func checkRenderedChanges(ctx context.Context, root string, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
 	var changed []string
-	for _, args := range [][]string{{"diff", "--name-only", "HEAD"}, {"ls-files", "--others"}} {
-		out, err := git(ctx, p.Path, append(append(args, "--"), RenderedPaths...)...)
+	for _, args := range [][]string{{"diff", "--name-only", "HEAD"}, {"diff", "--cached", "--name-only", "HEAD"}, {"ls-files", "--others"}} {
+		out, err := git(ctx, root, append(append(args, "--"), paths...)...)
 		if err != nil {
 			return err
 		}
-		changed = append(changed, strings.Fields(out)...)
+		for _, rel := range strings.Fields(out) {
+			if !slices.Contains(changed, rel) {
+				changed = append(changed, rel)
+			}
+		}
 	}
 	if len(changed) > 0 {
 		return fmt.Errorf("files the kit renders have changes not committed: %s; the records commit rewrites them: commit or discard the changes first",

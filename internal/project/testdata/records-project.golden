@@ -1,5 +1,5 @@
 ---
-manifestVersion: 9
+manifestVersion: 10
 name: demo-app
 track: standard
 team: small

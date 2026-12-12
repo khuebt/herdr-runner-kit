@@ -235,6 +235,64 @@ func TestRestoreRenderedKeepsHandwrittenFiles(t *testing.T) {
 	}
 }
 
+func TestRestoreRenderedRespectsExplicitOwners(t *testing.T) {
+	dir := newRepo(t)
+	s := registered(t, dir)
+	ctx := t.Context()
+	if _, err := Commit(ctx, s, "demo-app", "docs: original records"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetProcess(ctx, s, "demo-app", map[string]string{
+		"render.project": renderHand, "render.decisions": renderOff, "render.backlog": renderHand,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range RenderedPaths {
+		writeFile(t, dir, rel, header+"local edit\n")
+		run(t, dir, "add", rel)
+	}
+	if err := restoreRendered(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{SnapshotPath, DecisionsPath, BacklogPath} {
+		if got := readFile(t, dir, rel); got != header+"local edit\n" {
+			t.Errorf("rollback changed %s: %q", rel, got)
+		}
+	}
+	if got := readFile(t, dir, RoadmapPath); got == header+"local edit\n" {
+		t.Error("rollback did not restore the kit roadmap")
+	}
+	if got := run(t, dir, "diff", "--cached", "--name-only"); !sameSet(strings.Fields(got), []string{SnapshotPath, DecisionsPath, BacklogPath}) {
+		t.Errorf("rollback changed the staged hand or off paths: %s", got)
+	}
+}
+
+func TestRecordsCommitExplainsHowToRepairOwnership(t *testing.T) {
+	for _, tc := range []struct{ name, standard, want string }{
+		{"empty", "---\n---\n", "repair the values front matter in " + ProcessPath},
+		{"bad owner", "---\nvalues:\n  render.roadmap: other\n---\n", "hrk project process set render.roadmap=hand"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newRepo(t)
+			s := registered(t, dir)
+			p, err := s.ProjectByName("demo-app")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, dir, ProcessPath, tc.standard)
+			run(t, dir, "add", ProcessPath)
+			run(t, dir, "commit", "-qm", "docs: broken standard")
+			if _, err := Commit(t.Context(), s, p.Name, "docs: records", DecisionsPath); err == nil ||
+				!strings.Contains(err.Error(), ProcessPath) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("commit without recovery steps: %v", err)
+			}
+			if got := run(t, dir, "status", "--porcelain"); got != "" {
+				t.Errorf("refused commit changed the checkout: %s", got)
+			}
+		})
+	}
+}
+
 func TestRecordsCommitKeepsSymlink(t *testing.T) {
 	dir := newRepo(t)
 	s := registered(t, dir)

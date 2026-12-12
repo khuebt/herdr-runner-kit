@@ -264,6 +264,10 @@ var Checklist = []ProcessItem{
 		Key: "files.requests", Kind: KindFile, Title: "folder of request tickets, one file per ticket key, written as each request is taken in",
 		Paths: []string{"handbook/product/requests"}, Levels: [3]string{"", should, should}, KitWrites: true,
 	},
+	{Key: "render.project", Kind: KindValue, Title: "owner of project.md: kit, hand or off", Example: renderKit},
+	{Key: "render.decisions", Kind: KindValue, Title: "owner of decisions.md: kit, hand or off", Example: renderKit},
+	{Key: "render.backlog", Kind: KindValue, Title: "owner of backlog.md: kit, hand or off", Example: renderKit},
+	{Key: "render.roadmap", Kind: KindValue, Title: "owner of roadmap.md: kit, hand or off", Example: renderKit},
 }
 
 // ProcessItemByKey returns the checklist item key.
@@ -469,7 +473,11 @@ func CommittedProcess(ctx context.Context, root string) (map[string]string, erro
 	if err != nil || !ok {
 		return map[string]string{}, err
 	}
-	return ParseProcess(data)
+	values, err := ParseProcess(data)
+	if err != nil && !errors.Is(err, errNoFrontMatter) {
+		return nil, fmt.Errorf("%w. Restore or repair the values front matter in %s, including any render.* keys, commit the file, then run hrk project check and retry", err, ProcessPath)
+	}
+	return values, err
 }
 
 // CheckProcess holds rec's checklist against the process standard
@@ -623,6 +631,8 @@ func checkProcessValue(it ProcessItem, v string) error {
 		return fmt.Errorf("%s is longer than %d characters; record a link to the document that holds it instead", it.Key, maxProcessValue)
 	case hasSecret(v):
 		return fmt.Errorf("%s looks like it holds a secret; the process standard keeps links, keys and rules only, never credentials", it.Key)
+	case strings.HasPrefix(it.Key, "render."):
+		return checkRenderOwner(it.Key, v)
 	case it.Key == "jira.key" && !jiraKey.MatchString(v):
 		return fmt.Errorf("jira.key %q: want the project key, 2-10 capital letters, digits or _ starting with a letter, such as ABC", v)
 	case (it.Key == TicketDiscoveryKey || epicKey.MatchString(it.Key)) && !ticketValue.MatchString(v):
@@ -830,6 +840,8 @@ func ProcessTable(values map[string]string) string {
 		v := values[it.Key]
 		if v == "" && it.Kind == KindFile {
 			v = "default: " + strings.Join(it.Paths, " or ")
+		} else if v == "" && strings.HasPrefix(it.Key, "render.") {
+			v = "default: " + renderKit
 		}
 		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s |\n", it.Key, cell(it.Title),
 			orDash(it.Levels[0]), orDash(it.Levels[1]), orDash(it.Levels[2]), cell(orDash(v)))
@@ -890,7 +902,18 @@ func setProcess(ctx context.Context, s *state.Store, name string, values map[str
 	if err := checkLiveOldBase(ctx, p.Path, guard, current, branchHint{slug: "process-standard"}); err != nil {
 		return ProcessSet{}, err
 	}
+	var ownership []string
 	for k, v := range values {
+		if strings.HasPrefix(k, "render.") && v != current[k] {
+			owner := v
+			if owner == "" {
+				owner = renderKit
+			}
+			if err := checkRenderOwner(k, owner); err != nil {
+				return ProcessSet{}, err
+			}
+			ownership = append(ownership, fmt.Sprintf("Record %s=%s.", k, owner))
+		}
 		if v == "" {
 			delete(current, k)
 		} else {
@@ -940,6 +963,12 @@ func setProcess(ctx context.Context, s *state.Store, name string, values map[str
 		}
 		if set.Commit, err = commitPaths(ctx, p.Path, msg, []string{ProcessPath}); err != nil {
 			return ProcessSet{}, err
+		}
+		if len(ownership) > 0 {
+			slices.Sort(ownership)
+			if err := AddDecision(s, name, strings.Join(ownership, " "), time.Now()); err != nil {
+				return set, fmt.Errorf("committed %s, but could not log the render ownership decision: %w", set.Commit, err)
+			}
 		}
 	}
 	set.Check, err = CheckProcess(ctx, p.Path, rec)

@@ -114,7 +114,7 @@ func TestRecordLiveSnapshotRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"manifestVersion: 9\n", "mode: live\n", "adoption:\n", "commit: c920f4b0d2a0", "  gaps:\n", "choice: keep\n",
+		"manifestVersion: 10\n", "mode: live\n", "adoption:\n", "commit: c920f4b0d2a0", "  gaps:\n", "choice: keep\n",
 		"## Adoption gaps\n\n- A1 release.process: keep, PR into master; each deploy is a release\n- A8 files.pr-template: skip\n",
 		"requests:\n  - key: GCD-25\n", "route: fix\n", "branch: GCD-25-filter-chats\n",
 		"initiatives:\n  - slug: ai-agent\n    epic: GCD-19\n", "content: 9f1c2d3e\n",
@@ -179,8 +179,8 @@ func TestRecordReadsVersion4To9(t *testing.T) {
 		t.Fatalf("version 9 snapshot: %+v %v", rec, err)
 	}
 	// A newer manifest is refused before its fields are read.
-	if _, err = ParseSnapshot([]byte(strings.Replace(v9, "manifestVersion: 9\n", "manifestVersion: 10\n", 1))); err == nil || !strings.Contains(err.Error(), "upgrade herdr-runner-kit") {
-		t.Fatalf("version 10 snapshot: %v", err)
+	if _, err = ParseSnapshot([]byte(strings.Replace(v9, "manifestVersion: 9\n", "manifestVersion: 11\n", 1))); err == nil || !strings.Contains(err.Error(), "upgrade herdr-runner-kit") {
+		t.Fatalf("version 11 snapshot: %v", err)
 	}
 
 	s := openStore(t)
@@ -252,7 +252,7 @@ func TestRecordStrictParse(t *testing.T) {
 	}
 	for _, c := range []struct{ name, doc, want string }{
 		{"unknown field", strings.Replace(valid, "track: standard\n", "track: standard\nextra: 1\n", 1), "field extra not found"},
-		{"newer manifest", strings.Replace(valid, "manifestVersion: 1\n", "manifestVersion: 10\nfuture: x\n", 1), "upgrade herdr-runner-kit"},
+		{"newer manifest", strings.Replace(valid, "manifestVersion: 1\n", "manifestVersion: 11\nfuture: x\n", 1), "upgrade herdr-runner-kit"},
 		{"no manifest", strings.Replace(valid, "manifestVersion: 1\n", "", 1), "no manifestVersion"},
 		{"bad type", strings.Replace(valid, "type: cli", "type: game", 1), "project type"},
 		{"bad name", strings.Replace(valid, "name: demo-app", "name: Demo", 1), "invalid project name"},
@@ -306,7 +306,7 @@ func TestRecordLoadSaveUpdate(t *testing.T) {
 	if got := load(t, s); got.ManifestVersion != ManifestVersion || got.Type != "cli" {
 		t.Fatalf("older record after an update: %+v", got)
 	}
-	newer := `{"manifestVersion": 10, "name": "demo-app"}`
+	newer := `{"manifestVersion": 11, "name": "demo-app"}`
 	if err := os.WriteFile(filepath.Join(s.ProjectDir("demo-app"), "record.json"), []byte(newer), 0o600); err != nil {
 		t.Fatal(err)
 	}
