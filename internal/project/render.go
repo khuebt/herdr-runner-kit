@@ -48,24 +48,13 @@ func generated(data []byte) bool {
 func writable(root string, paths []string) ([]string, error) {
 	var allowed []string
 	for _, rel := range paths {
-		full := filepath.Join(root, rel)
-		info, err := os.Lstat(full)
-		if errors.Is(err, os.ErrNotExist) {
+		data, err := readRendered(root, rel)
+		switch {
+		case errors.Is(err, os.ErrNotExist), err == nil && generated(data):
 			allowed = append(allowed, rel)
 			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("stat %s: %w", rel, err)
-		}
-		if info.Mode().IsRegular() {
-			data, err := os.ReadFile(full)
-			if err != nil {
-				return nil, fmt.Errorf("read %s: %w", rel, err)
-			}
-			if generated(data) {
-				allowed = append(allowed, rel)
-				continue
-			}
+		case err != nil && !errors.Is(err, errRenderNotRegular):
+			return nil, fmt.Errorf("read %s: %w", rel, err)
 		}
 		fmt.Fprintf(noKeyOut, "warning: %s carries no %q header or is not a regular file; left unchanged and out of the records commit\n", rel, generatedMarker)
 	}

@@ -38,7 +38,7 @@ func newProjectCommand() *cobra.Command {
 		newProjectGateCommand("approve"), newProjectGateCommand("changes"), newProjectGateCommand("reject"),
 		newProjectDecideCommand(), newProjectCRCommand(), newProjectBacklogCommand(), newProjectDepCommand(),
 		newProjectMilestoneCommand(), newProjectGraduateCommand(),
-		newProjectCheckCommand(), newProjectProcessCommand(), newProjectTeamCommand(), newProjectHandbookCommand(),
+		newProjectCheckCommand(), newProjectRenderCommand(), newProjectProcessCommand(), newProjectTeamCommand(), newProjectHandbookCommand(),
 		newProjectAdoptCommand(), newProjectRequestCommand(), newProjectInitiativeCommand(), newProjectReleaseCommand())
 	return cmd
 }
@@ -1088,18 +1088,27 @@ func openProject(name string) (*state.Store, state.Project, error) {
 	if err != nil {
 		return nil, state.Project{}, err
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, state.Project{}, fmt.Errorf("find the current folder: %w", err)
-	}
-	p, err := resolveProject(store, name, cwd)
+	p, err := resolveReadyProject(store, name)
 	if err != nil {
 		return nil, state.Project{}, err
 	}
-	if p.Reserved {
-		return nil, state.Project{}, fmt.Errorf("project %s is still being set up", p.Name)
-	}
 	return store, p, nil
+}
+
+// resolveReadyProject also refuses entries still being set up.
+func resolveReadyProject(store *state.Store, name string) (state.Project, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return state.Project{}, fmt.Errorf("find the current folder: %w", err)
+	}
+	p, err := resolveProject(store, name, cwd)
+	if err != nil {
+		return state.Project{}, err
+	}
+	if p.Reserved {
+		return state.Project{}, fmt.Errorf("project %s is still being set up", p.Name)
+	}
+	return p, nil
 }
 
 const projectFlagHelp = "project to change (default: the project holding the current folder, else the only one)"

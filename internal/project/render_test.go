@@ -3,6 +3,7 @@ package project
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -100,6 +101,28 @@ func TestRenderEmptyRecord(t *testing.T) {
 	}
 	if _, err := Render(rec, "README.md"); err == nil {
 		t.Error("rendered a file the kit does not own")
+	}
+}
+
+func TestHandRenderDifferences(t *testing.T) {
+	rec := fullRecord()
+	snapshot := strings.Replace(render(t, rec, SnapshotPath), header, "Handwritten summary.\n", 1)
+	for _, c := range []struct {
+		path, body string
+		want       []string
+	}{
+		{SnapshotPath, snapshot, nil},
+		{SnapshotPath, "# Project summary only", []string{"expected project record YAML front matter"}},
+		{SnapshotPath, strings.Replace(snapshot, "v0.{N}.0", "release-{N}", 1), []string{"project record in front matter differs"}},
+		{DecisionsPath, "We decided:\n" + rec.Decisions[0].Text, nil},
+		{DecisionsPath, "# Decisions", []string{"missing decision 1 (2026-10-14)"}},
+		{BacklogPath, "# Ideas\n- [B1] Dark mode.", nil},
+		{BacklogPath, "# Ideas\n- B10", []string{"missing backlog item B1"}},
+		{RoadmapPath, "# Roadmap\n- **M1**", nil},
+	} {
+		if got := handDifferences(rec, c.path, []byte(c.body)); !slices.Equal(got, c.want) {
+			t.Errorf("hand check %s: %v, want %v", c.path, got, c.want)
+		}
 	}
 }
 

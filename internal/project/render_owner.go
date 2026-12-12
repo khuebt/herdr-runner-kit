@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
-	"unicode"
 )
 
 const (
@@ -73,6 +73,15 @@ func committedRenderValues(ctx context.Context, root string) (map[string]string,
 
 // HandRenderDifferences checks hand-owned records in the working tree.
 func HandRenderDifferences(ctx context.Context, root string, rec Record) ([]string, error) {
+	return renderDifferences(ctx, root, rec, false)
+}
+
+// RenderDifferences checks kit-owned and hand-owned records in the working tree.
+func RenderDifferences(ctx context.Context, root string, rec Record) ([]string, error) {
+	return renderDifferences(ctx, root, rec, true)
+}
+
+func renderDifferences(ctx context.Context, root string, rec Record, includeKit bool) ([]string, error) {
 	values, err := committedRenderValues(ctx, root)
 	if err != nil {
 		return nil, err
@@ -81,17 +90,33 @@ func HandRenderDifferences(ctx context.Context, root string, rec Record) ([]stri
 	for _, rel := range RenderedPaths {
 		key := renderKey(rel)
 		if err := checkRenderOwner(key, values[key]); err != nil {
-			return nil, err
+			return differences, err
 		}
-		if renderOwner(values, rel, rec.Live()) != renderHand {
+		owner := renderOwner(values, rel, rec.Live())
+		if owner == renderOff || (owner == renderKit && !includeKit) {
 			continue
 		}
-		data, problem, err := readRendered(root, rel)
-		if err != nil {
-			return nil, err
+		data, err := readRendered(root, rel)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			differences = append(differences, rel+": file is missing")
+			continue
+		case err != nil:
+			differences = append(differences, rel+": "+err.Error())
+			continue
 		}
-		if problem != "" {
-			differences = append(differences, rel+": "+problem)
+		if owner == renderKit {
+			if !generated(data) {
+				differences = append(differences, rel+": missing generated marker")
+				continue
+			}
+			want, err := Render(rec, rel)
+			if err != nil {
+				return differences, err
+			}
+			if !bytes.Equal(want, data) {
+				differences = append(differences, fmt.Sprintf("%s: content differs from the project record starting at line %d", rel, firstRenderDifference(want, data)))
+			}
 			continue
 		}
 		for _, difference := range handDifferences(rec, rel, data) {
@@ -101,23 +126,34 @@ func HandRenderDifferences(ctx context.Context, root string, rec Record) ([]stri
 	return differences, nil
 }
 
-func readRendered(root, rel string) (data []byte, problem string, err error) {
+func firstRenderDifference(want, got []byte) int {
+	line := 1
+	for i := range min(len(want), len(got)) {
+		if want[i] != got[i] {
+			break
+		}
+		if want[i] == '\n' {
+			line++
+		}
+	}
+	return line
+}
+
+var errRenderNotRegular = errors.New("path is not a regular file")
+
+func readRendered(root, rel string) ([]byte, error) {
 	full := filepath.Join(root, rel)
 	info, err := os.Lstat(full)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return nil, "file is missing", nil
-	case err != nil:
-		return nil, "", fmt.Errorf("stat %s: %w", rel, err)
-	case !info.Mode().IsRegular():
-		return nil, "path is not a regular file", nil
-	}
-	data, err = os.ReadFile(full)
 	if err != nil {
-		return nil, "", fmt.Errorf("read %s: %w", rel, err)
+		return nil, err
 	}
-	return data, "", nil
+	if !info.Mode().IsRegular() {
+		return nil, errRenderNotRegular
+	}
+	return os.ReadFile(full)
 }
+
+var renderName = regexp.MustCompile(`[\pL\pN_]+(?:[-./+][\pL\pN_]+)*`)
 
 func handDifferences(rec Record, rel string, data []byte) []string {
 	if rel == SnapshotPath {
@@ -134,9 +170,7 @@ func handDifferences(rec Record, rel string, data []byte) []string {
 	}
 	body := oneLine(string(data))
 	names := map[string]bool{}
-	for _, word := range strings.FieldsFunc(body, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_'
-	}) {
+	for _, word := range renderName.FindAllString(body, -1) {
 		names[word] = true
 	}
 	var differences []string
@@ -162,6 +196,12 @@ func handDifferences(rec Record, rel string, data []byte) []string {
 		for _, milestone := range rec.Milestones {
 			if !names[milestone.ID] {
 				differences = append(differences, "missing milestone "+milestone.ID)
+				continue
+			}
+			for _, patch := range milestone.Patches {
+				if !names[patch] {
+					differences = append(differences, "missing patch "+patch+" for milestone "+milestone.ID)
+				}
 			}
 		}
 	}

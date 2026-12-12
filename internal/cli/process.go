@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,55 @@ import (
 	"github.com/khuebt/herdr-runner-kit/internal/project"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
 )
+
+func newProjectRenderCommand() *cobra.Command {
+	var check bool
+	cmd := &cobra.Command{
+		Use:   "render --check [name]",
+		Short: "Check the project's record files for differences",
+		Long: "render --check compares the project record with kit-owned and hand-owned files in the working tree, " +
+			"using the ownership values committed at HEAD. It lists differences, exits non-zero on a difference, " +
+			"and writes nothing. Without a name it uses the project holding the current folder, else the only registered project.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !check {
+				return errors.New("give --check to compare the record files")
+			}
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			dir, err := stateDir()
+			if err != nil {
+				return err
+			}
+			s := state.OpenForRead(dir)
+			p, err := resolveReadyProject(s, name)
+			if err != nil {
+				return err
+			}
+			rec, err := project.Load(s, p.Name)
+			if err != nil {
+				return err
+			}
+			differences, err := project.RenderDifferences(cmd.Context(), p.Path, rec)
+			out := cmd.OutOrStdout()
+			for _, d := range differences {
+				fmt.Fprintln(out, d)
+			}
+			if err != nil {
+				return err
+			}
+			if len(differences) > 0 {
+				return fmt.Errorf("found %d record file difference(s)", len(differences))
+			}
+			_, err = fmt.Fprintln(out, "record files are up to date")
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&check, "check", false, "list differences without writing any file")
+	return cmd
+}
 
 func newProjectCheckCommand() *cobra.Command {
 	return &cobra.Command{
