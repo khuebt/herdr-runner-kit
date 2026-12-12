@@ -233,7 +233,7 @@ func ParseBlock(markdown []byte, c Consumer, rec Record) (Block, error) {
 			return Block{}, fmt.Errorf("%s: %s is missing or empty", c.Name, s)
 		}
 	}
-	if err := b.check(rec); err != nil {
+	if err := b.check(rec, c.Name == RoadmapUpdate.Name); err != nil {
 		return Block{}, fmt.Errorf("%s: %w", c.Name, err)
 	}
 	return b, nil
@@ -316,8 +316,8 @@ func flatAll(values []string) {
 	}
 }
 
-func (b Block) check(rec Record) error {
-	if err := b.checkMilestones(rec); err != nil {
+func (b Block) check(rec Record, keepPlanned bool) error {
+	if err := b.checkMilestones(rec, keepPlanned); err != nil {
 		return err
 	}
 	milestones := make([]string, 0, len(b.Milestones))
@@ -397,15 +397,28 @@ func (b Block) check(rec Record) error {
 // dependency of the block may name it. The bare
 // scaffold milestone, started before there was a roadmap, may change until
 // a roadmap is imported; once done it may also be left out, and stays bare.
-func (b Block) checkMilestones(rec Record) error {
+func (b Block) checkMilestones(rec Record, keepPlanned bool) error {
 	ids := map[string][]string{}
 	features := map[string][]string{}
+	var order []string
 	for _, m := range omittedDone(rec, b) {
 		for _, f := range m.Features {
 			features[f.ID] = f.DependsOn
 		}
 	}
-	var order []string
+	if keepPlanned {
+		// Close keeps omitted planned milestones, so their features still
+		// reserve IDs and participate in the updated dependency graph.
+		for _, m := range rec.Milestones {
+			if m.Status != MilestonePlanned || slices.ContainsFunc(b.Milestones, func(bm BlockMilestone) bool { return bm.ID == m.ID }) {
+				continue
+			}
+			for _, f := range m.Features {
+				features[f.ID] = f.DependsOn
+				order = append(order, f.ID)
+			}
+		}
+	}
 	for i, m := range b.Milestones {
 		field := fmt.Sprintf("milestones[%d]", i)
 		if err := checkID(field, m.ID, ids); err != nil {

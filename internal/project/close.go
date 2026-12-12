@@ -174,6 +174,20 @@ func TagName(format, id string, index int) (string, error) {
 	return tag, nil
 }
 
+func effectiveMilestoneTag(rec Record, i int) (string, error) {
+	m := rec.Milestones[i]
+	if m.Status == MilestoneDone {
+		return m.Tag, nil
+	}
+	if m.PlannedTag == "" {
+		return TagName(rec.TagFormat, m.ID, i)
+	}
+	if !validBranch(m.PlannedTag) {
+		return "", fmt.Errorf("milestone %s has an invalid planned tag", m.ID)
+	}
+	return m.PlannedTag, nil
+}
+
 // FinishOptions are the inputs of FinishMilestone.
 type FinishOptions struct {
 	// MergedCommit is the commit on the default branch that holds the
@@ -242,16 +256,11 @@ func FinishMilestone(ctx context.Context, s *state.Store, p state.Project, id st
 		return Finished{}, fmt.Errorf("the close runner %s of %s has no release branch", closer.ID, id)
 	}
 	d := Finished{Branch: taskBranch(closer)}
-	d.Tag = m.PlannedTag
-	if d.Tag == "" {
-		if d.Tag, err = TagName(rec.TagFormat, id, i); err != nil {
-			return Finished{}, err
-		}
-	} else if !validBranch(d.Tag) {
-		return Finished{}, fmt.Errorf("milestone %s has an invalid planned tag", id)
+	if d.Tag, err = effectiveMilestoneTag(rec, i); err != nil {
+		return Finished{}, err
 	}
 	if _, err := git(ctx, p.Path, "rev-parse", "--verify", "--quiet", "refs/tags/"+d.Tag); err == nil {
-		return Finished{}, fmt.Errorf("tag %s exists already in %s; set another tagFormat or remove the tag", d.Tag, p.Path)
+		return Finished{}, fmt.Errorf("tag %s exists already in %s. To change this milestone's planned tag, run hrk project milestone move %s --tag <new-tag> --project %s", d.Tag, p.Path, id, p.Name)
 	}
 	unlock, err := s.LockProject(p.Name, "checkout")
 	if err != nil {

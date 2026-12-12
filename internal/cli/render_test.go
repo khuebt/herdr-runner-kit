@@ -23,6 +23,9 @@ func TestProjectRenderCheck(t *testing.T) {
 	if out, err := runCLI("project", "process", "set", "render.roadmap=hand", "render.backlog=off"); err != nil {
 		t.Fatalf("process set: %s %v", out, err)
 	}
+	if out, err := check(); err == nil || !strings.HasPrefix(out, "the record holds 1 change(s) not yet committed\n"+project.SnapshotPath+": ") {
+		t.Fatalf("render check of pending changes: %s %v", out, err)
+	}
 	if _, err := project.Update(r.Store, p.Name, func(rec *project.Record) error {
 		rec.Milestones[0].Status = project.MilestoneDone
 		rec.Milestones[0].Patches = []string{"v0.0.1"}

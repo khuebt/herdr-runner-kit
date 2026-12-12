@@ -46,6 +46,9 @@ func newProjectRenderCommand() *cobra.Command {
 			}
 			differences, err := project.RenderDifferences(cmd.Context(), p.Path, rec)
 			out := cmd.OutOrStdout()
+			if rec.Pending > 0 {
+				fmt.Fprintf(out, "the record holds %d change(s) not yet committed\n", rec.Pending)
+			}
 			for _, d := range differences {
 				fmt.Fprintln(out, d)
 			}
@@ -97,16 +100,16 @@ func newProjectCheckCommand() *cobra.Command {
 			}
 			printProcess(cmd.OutOrStdout(), c)
 			printNeutral(cmd.Context(), cmd.OutOrStdout(), p.Path, project.AdoptionBase(cmd.Context(), p.Path, rec))
-			printHandRenderWarnings(cmd.Context(), cmd.OutOrStdout(), p.Path, rec)
+			printRenderWarnings(cmd.Context(), cmd.OutOrStdout(), p.Path, rec)
 			return c.Err()
 		},
 	}
 }
 
-func printHandRenderWarnings(ctx context.Context, out io.Writer, root string, rec project.Record) {
-	differences, err := project.HandRenderDifferences(ctx, root, rec)
+func printRenderWarnings(ctx context.Context, out io.Writer, root string, rec project.Record) {
+	differences, err := project.RenderWarnings(ctx, root, rec)
 	if err != nil {
-		fmt.Fprintf(out, "warning: could not check hand-owned record files: %v\n", err)
+		fmt.Fprintf(out, "warning: could not check record file ownership: %v\n", err)
 	}
 	for _, difference := range differences {
 		fmt.Fprintf(out, "warning: %s\n", difference)
@@ -167,7 +170,8 @@ func newProjectProcessSetCommand() *cobra.Command {
 			"300 characters is refused (record a link to the document instead), and one that looks like " +
 			"a secret is refused. render.project, render.decisions, render.backlog and render.roadmap " +
 			"take kit (default), hand or off. Ownership changes are also recorded in the decision log. " +
-			"To return an existing unmarked file to kit ownership, explicitly set kit and add the generated marker after reviewing its contents. " +
+			"Set kit or use an empty value to return to the default owner. An existing file needs the generated marker before it can be regenerated. " +
+			"A live project's roadmap always stays off. " +
 			"Keys: " + strings.Join(project.ProcessKeys(), ", ") + ".",
 		Example: `  hrk project process set jira.key=ABC "jira.ticket-pattern=ABC-<n>" "branch.pattern=feat/ABC-<n>-<slug>"
   hrk project process set render.roadmap=hand`,

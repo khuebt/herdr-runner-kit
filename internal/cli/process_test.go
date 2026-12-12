@@ -43,11 +43,15 @@ func TestProjectRenderOwnership(t *testing.T) {
 	}
 	for _, verb := range []string{"status", "check"} {
 		if out, err := runCLI("project", verb, p.Name); err != nil ||
-			!strings.Contains(out, "warning: "+project.RoadmapPath+": missing milestone M1\n") || strings.Contains(out, "missing milestone M0") {
+			!strings.Contains(out, "warning: "+project.RoadmapPath+": missing milestone M1\n") ||
+			!strings.Contains(out, "hand-owned file still carries the generated marker") || strings.Contains(out, "missing milestone M0") {
 			t.Fatalf("project %s: %s %v", verb, out, err)
 		}
 	}
 	set("render.roadmap=off")
+	if out, err := runCLI("project", "status", p.Name); err != nil || !strings.Contains(out, project.RoadmapPath+": file exists with ownership set to off") {
+		t.Fatalf("status of existing off roadmap: %q %v", out, err)
+	}
 	if _, err := project.Commit(t.Context(), r.Store, p.Name, "docs: record changes"); err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +78,16 @@ func TestProjectRenderOwnership(t *testing.T) {
 		if got := strings.Count(decisions, "render.roadmap="+value); got != 1 {
 			t.Errorf("decision log has %d entries for %s:\n%s", got, value, decisions)
 		}
+	}
+	set("render.roadmap=")
+	if err := os.Remove(full); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := project.Commit(t.Context(), r.Store, p.Name, "docs: record changes"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(full); err != nil || !strings.Contains(string(data), "## M1 Lists") {
+		t.Fatalf("clearing the owner did not restore default kit rendering: %s %v", data, err)
 	}
 }
 

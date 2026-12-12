@@ -91,9 +91,49 @@ func TestDoneUsesTheMilestonesPlannedTag(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(t, p.Path, "merge", "-q", "--no-ff", "--no-edit", "release/M0")
+	run(t, p.Path, "tag", "v0.7.0")
+	if _, err := finish(s, p, tasks, ""); err == nil || !strings.Contains(err.Error(), "hrk project milestone move M0 --tag") {
+		t.Fatalf("done tag collision without a recovery command: %v", err)
+	}
+	if _, err := EditMilestone(t.Context(), s, p, MilestoneEdit{Action: "move", ID: "M0", Tag: "v0.7.1"}); err != nil {
+		t.Fatalf("change the in-progress milestone's planned tag: %v", err)
+	}
 	d, err := finish(s, p, tasks, "")
-	if err != nil || d.Tag != "v0.7.0" || !tagExists(t, p.Path, d.Tag) || tagExists(t, p.Path, "v0.0.0") {
+	if err != nil || d.Tag != "v0.7.1" || !tagExists(t, p.Path, d.Tag) || tagExists(t, p.Path, "v0.0.0") {
 		t.Fatalf("done did not use the planned tag: %+v %v", d, err)
+	}
+}
+
+func TestDoneKeepsPlannedMilestonesMissingFromTheUpdate(t *testing.T) {
+	update := `milestones:
+  - {id: M0, title: Scaffold}
+  - id: M1
+    title: Lists
+    features:
+      - {id: F1, title: Add a list, dependsOn: [F8]}
+`
+	s, p, tasks := closingProject(t, update)
+	if _, err := SetProcess(t.Context(), s, p.Name, map[string]string{"render.roadmap": "hand"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Update(s, p.Name, func(r *Record) error {
+		m := Milestone{
+			ID: "M8", Title: "Export", Status: MilestonePlanned, PlannedTag: "v0.7.1",
+			Features: []Feature{{ID: "F8", Title: "Export data"}},
+		}
+		r.Milestones = slices.Insert(r.Milestones, 1, m)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run(t, p.Path, "merge", "-q", "--no-ff", "--no-edit", "release/M0")
+	if _, err := finish(s, p, tasks, ""); err != nil {
+		t.Fatal(err)
+	}
+	got := load(t, s).Milestones
+	if len(got) != 3 || got[1].ID != "M8" || got[2].ID != "M1" || got[1].PlannedTag != "v0.7.1" ||
+		len(got[1].Features) != 1 || got[1].Features[0].ID != "F8" {
+		t.Fatalf("the incomplete update changed the recorded milestone: %+v", got)
 	}
 }
 

@@ -15,57 +15,52 @@ type MilestoneEdit struct {
 	Action, ID, Title, After, Tag string
 }
 
+// MilestoneEdited reports whether an edit changed the record and produced a commit.
+type MilestoneEdited struct {
+	Commit  string
+	Updated bool
+}
+
 // EditMilestone records the edit and its decision and commits the rendered
 // records on the current branch of the project's main checkout.
-func EditMilestone(ctx context.Context, s *state.Store, p state.Project, e MilestoneEdit) (string, error) {
+func EditMilestone(ctx context.Context, s *state.Store, p state.Project, e MilestoneEdit) (MilestoneEdited, error) {
 	if !slices.Contains([]string{"add", "move", "patch"}, e.Action) {
-		return "", errors.New("milestone edit must be add, move or patch")
+		return MilestoneEdited{}, errors.New("milestone edit must be add, move or patch")
 	}
 	unlock, err := s.LockProject(p.Name, "milestone")
 	if err != nil {
-		return "", err
+		return MilestoneEdited{}, err
 	}
 	defer unlock()
 	unlockCheckout, err := s.LockProject(p.Name, "checkout")
 	if err != nil {
-		return "", err
+		return MilestoneEdited{}, err
 	}
 	defer unlockCheckout()
 	rec, err := Load(s, p.Name)
 	if err != nil {
-		return "", err
+		return MilestoneEdited{}, err
 	}
 	if err := refuseLive(rec, "milestone "+e.Action); err != nil {
-		return "", err
+		return MilestoneEdited{}, err
 	}
 	e.Title = oneLine(e.Title)
 	if err := checkCommittable(map[string]string{"--title": e.Title, "--tag": e.Tag}); err != nil {
-		return "", err
+		return MilestoneEdited{}, err
 	}
 	if (e.Tag != "" && !validBranch(e.Tag)) || (e.Action == "patch" && e.Tag == "") {
-		return "", errors.New("give a valid --tag such as v0.6.1")
+		return MilestoneEdited{}, errors.New("give a valid --tag such as v0.6.1")
 	}
 	paths, err := committedKitPaths(ctx, p.Path, RenderedPaths, false)
 	if err != nil {
-		return "", err
+		return MilestoneEdited{}, err
 	}
 	paths, err = writable(p.Path, paths)
 	if err != nil {
-		return "", err
+		return MilestoneEdited{}, err
 	}
 	if err := checkRenderedChanges(ctx, p.Path, paths); err != nil {
-		return "", err
-	}
-	_, processCommitted, err := committedFile(ctx, p.Path, ProcessPath)
-	if err != nil {
-		return "", err
-	}
-	processDirty := false
-	if processCommitted {
-		processDirty, err = uncommitted(ctx, p.Path, ProcessPath)
-		if err != nil {
-			return "", err
-		}
+		return MilestoneEdited{}, err
 	}
 	now := stamp(time.Now())
 	applied := false
@@ -78,13 +73,34 @@ func EditMilestone(ctx context.Context, s *state.Store, p state.Project, e Miles
 		applied = true
 		return nil
 	}
+	if len(paths) == 0 {
+		if err := checkCheckout(ctx, s, p); err != nil {
+			return MilestoneEdited{}, err
+		}
+		_, err := Update(s, p.Name, change)
+		if errors.Is(err, errUnchangedRecord) {
+			return MilestoneEdited{}, nil
+		}
+		return MilestoneEdited{Updated: err == nil}, err
+	}
+	_, processCommitted, err := committedFile(ctx, p.Path, ProcessPath)
+	if err != nil {
+		return MilestoneEdited{}, err
+	}
+	processDirty := false
+	if processCommitted {
+		processDirty, err = uncommitted(ctx, p.Path, ProcessPath)
+		if err != nil {
+			return MilestoneEdited{}, err
+		}
+	}
 	msg := ticketMessage(ctx, p.Path, e.ID, "docs(project): "+e.Action+" milestone "+e.ID)
 	commit, err := commitRenderedWith(ctx, s, p, msg, paths, change, branchHint{slug: "roadmap", records: true})
 	if errors.Is(err, errUnchangedRecord) {
-		return "", nil
+		return MilestoneEdited{}, nil
 	}
 	if err == nil || commit != "" || !applied {
-		return commit, err
+		return MilestoneEdited{Commit: commit, Updated: err == nil && applied}, err
 	}
 	var refused *commitError
 	if errors.As(err, &refused) {
@@ -94,9 +110,9 @@ func EditMilestone(ctx context.Context, s *state.Store, p state.Project, e Miles
 		paths = append(paths, ProcessPath)
 	}
 	if cmd, restoreErr := restoreHead(ctx, p.Path, paths); restoreErr != nil {
-		return "", fmt.Errorf("%w; restoring the files failed (%v); restore them with %s", err, restoreErr, cmd)
+		return MilestoneEdited{}, fmt.Errorf("%w; restoring the files failed (%v); restore them with %s", err, restoreErr, cmd)
 	}
-	return "", fmt.Errorf("%w; fix the cause and retry the milestone edit", err)
+	return MilestoneEdited{}, fmt.Errorf("%w; fix the cause and retry the milestone edit", err)
 }
 
 func applyMilestoneEdit(rec *Record, e MilestoneEdit) (string, error) {
@@ -114,20 +130,30 @@ func applyMilestoneEdit(rec *Record, e MilestoneEdit) (string, error) {
 		_, err := findMilestone(*rec, e.ID)
 		return "", err
 	}
-	if e.Tag != "" {
-		for _, m := range rec.Milestones {
-			if e.Tag == m.Tag || slices.Contains(m.Patches, e.Tag) || (m.ID != e.ID && e.Tag == m.PlannedTag) {
-				return "", fmt.Errorf("tag %s is already recorded for milestone %s", e.Tag, m.ID)
-			}
-		}
-	}
 	if e.Action == "patch" {
 		m := &rec.Milestones[i]
 		if m.Status != MilestoneDone {
 			return "", fmt.Errorf("milestone %s is %s; patches can only be recorded for done milestones", m.ID, m.Status)
 		}
+		if err := checkMilestoneEditTag(*rec, e); err != nil {
+			return "", err
+		}
 		m.Patches = append(m.Patches, e.Tag)
 		return fmt.Sprintf("Recorded patch %s for %s.", e.Tag, m.ID), nil
+	}
+	if e.Action == "move" && e.After == "" && e.Tag != "" {
+		m := &rec.Milestones[i]
+		if m.Status == MilestoneDone {
+			return "", fmt.Errorf("milestone %s is done and its release tag cannot be changed", m.ID)
+		}
+		if err := checkMilestoneEditTag(*rec, e); err != nil {
+			return "", err
+		}
+		if m.PlannedTag == e.Tag {
+			return "", errUnchangedRecord
+		}
+		m.PlannedTag = e.Tag
+		return fmt.Sprintf("Set the planned tag for %s to %s.", m.ID, e.Tag), nil
 	}
 	if e.ID == e.After {
 		return "", fmt.Errorf("milestone %s cannot follow itself", e.ID)
@@ -146,6 +172,9 @@ func applyMilestoneEdit(rec *Record, e MilestoneEdit) (string, error) {
 			return "", fmt.Errorf("milestone %s is %s; only planned milestones after the scaffold can move", m.ID, m.Status)
 		}
 		if i == after+1 && (e.Tag == "" || e.Tag == m.PlannedTag) {
+			if err := checkMilestoneEditTag(*rec, e); err != nil {
+				return "", err
+			}
 			return "", errUnchangedRecord
 		}
 		rec.Milestones = slices.Delete(rec.Milestones, i, i+1)
@@ -165,6 +194,9 @@ func applyMilestoneEdit(rec *Record, e MilestoneEdit) (string, error) {
 			return "", err
 		}
 	}
+	if err := checkMilestoneEditTag(*rec, e); err != nil {
+		return "", err
+	}
 	text := fmt.Sprintf("Added %s after %s", e.ID, e.After)
 	if e.Action == "move" {
 		text = fmt.Sprintf("Moved %s after %s", e.ID, e.After)
@@ -173,6 +205,28 @@ func applyMilestoneEdit(rec *Record, e MilestoneEdit) (string, error) {
 		text += " with planned tag " + e.Tag
 	}
 	return text + ".", nil
+}
+
+func checkMilestoneEditTag(rec Record, e MilestoneEdit) error {
+	if e.Tag == "" {
+		return nil
+	}
+	for i, m := range rec.Milestones {
+		if slices.Contains(m.Patches, e.Tag) || (m.ID == e.ID && e.Action == "patch" && e.Tag == m.Tag) {
+			return fmt.Errorf("tag %s is already recorded for milestone %s", e.Tag, m.ID)
+		}
+		if m.ID == e.ID {
+			continue
+		}
+		tag, err := effectiveMilestoneTag(rec, i)
+		if err != nil {
+			return err
+		}
+		if e.Tag == tag {
+			return fmt.Errorf("tag %s is already reserved for milestone %s", e.Tag, m.ID)
+		}
+	}
+	return nil
 }
 
 func checkMilestoneOrder(milestones []Milestone) error {

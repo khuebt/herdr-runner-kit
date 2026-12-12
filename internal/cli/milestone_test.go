@@ -30,7 +30,7 @@ func TestMilestoneEditCommands(t *testing.T) {
 		rec.Milestones = []project.Milestone{
 			{ID: "M0", Title: "Scaffold", Status: project.MilestoneDone},
 			{ID: "M6", Title: "Existing release", Tag: "v0.6.0", Status: project.MilestoneDone},
-			{ID: "M7", Title: "Finished work", Status: project.MilestoneDone},
+			{ID: "M7", Title: "Finished work", Tag: "v0.6.4", Status: project.MilestoneDone},
 			{ID: "M4", Title: "Another milestone", Status: project.MilestonePlanned},
 			{ID: "M5", Title: "Later work", Status: project.MilestonePlanned, Features: []project.Feature{{ID: "F5", Title: "Export"}}},
 			{ID: "M9", Title: "Follow-up", Status: project.MilestonePlanned, Features: []project.Feature{{ID: "F9", Title: "Sharing", DependsOn: []string{"F5"}}}},
@@ -133,6 +133,64 @@ func TestMilestoneEditCommands(t *testing.T) {
 		if _, err := edit(action, "M8"); err == nil || !strings.Contains(err.Error(), "is a live project") {
 			t.Errorf("live milestone %s: %v", action, err)
 		}
+	}
+}
+
+func TestMilestoneEditReservesDefaultTags(t *testing.T) {
+	r, p := approvedRunner(t)
+	t.Setenv("HRK_STATE_DIR", r.Store.Dir())
+	t.Setenv("HRK_TASK", "")
+	if _, err := project.Update(r.Store, p.Name, func(rec *project.Record) error {
+		rec.Milestones = []project.Milestone{
+			{ID: "M4", Title: "Released", Status: project.MilestoneDone, Tag: "v0.4.0"},
+			{ID: "M5", Title: "Next", Status: project.MilestonePlanned},
+			{ID: "M6", Title: "Later", Status: project.MilestonePlanned},
+			{ID: "M7", Title: "Last", Status: project.MilestonePlanned},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	head := gitIn(t, p.Path, "rev-parse", "HEAD")
+	for _, args := range [][]string{
+		{"add", "M8", "--title", "New release", "--after", "M4", "--tag", "v0.7.0"},
+		{"move", "M5", "--after", "M6", "--tag", "v0.7.0"},
+		{"patch", "M4", "--tag", "v0.7.0"},
+	} {
+		out, err := runCLI(append(append([]string{"project", "milestone"}, args...), "--project", p.Name)...)
+		if err == nil || !strings.Contains(err.Error(), "v0.7.0 is already reserved for milestone M7") {
+			t.Errorf("milestone %v: %q %v", args, out, err)
+		}
+	}
+	if got := gitIn(t, p.Path, "rev-parse", "HEAD"); got != head {
+		t.Errorf("tag conflict changed HEAD to %s", got)
+	}
+}
+
+func TestMilestoneEditWithNoKitFiles(t *testing.T) {
+	r, p := approvedRunner(t)
+	t.Setenv("HRK_STATE_DIR", r.Store.Dir())
+	t.Setenv("HRK_TASK", "")
+	if out, err := runCLI("project", "process", "set", "--project", p.Name,
+		"render.project=off", "render.decisions=hand", "render.backlog=off", "render.roadmap=hand"); err != nil {
+		t.Fatalf("process set: %q %v", out, err)
+	}
+	head := gitIn(t, p.Path, "rev-parse", "HEAD")
+	before, err := project.Load(r.Store, p.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runCLI("project", "milestone", "add", "M2", "--title", "Export", "--after", "M1", "--project", p.Name); err != nil ||
+		!strings.Contains(out, "record updated; no kit-owned file to commit") {
+		t.Fatalf("record-only edit: %q %v", out, err)
+	}
+	if out, err := runCLI("project", "milestone", "move", "M2", "--after", "M1", "--project", p.Name); err != nil ||
+		!strings.Contains(out, "milestone record unchanged") {
+		t.Fatalf("no-op edit: %q %v", out, err)
+	}
+	after, err := project.Load(r.Store, p.Name)
+	if err != nil || after.Pending != before.Pending+1 || len(after.Milestones) != 3 || gitIn(t, p.Path, "rev-parse", "HEAD") != head {
+		t.Fatalf("record-only edit or no-op changed the wrong state: %+v %v", after, err)
 	}
 }
 

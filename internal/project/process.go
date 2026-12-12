@@ -473,7 +473,11 @@ func CommittedProcess(ctx context.Context, root string) (map[string]string, erro
 	if err != nil || !ok {
 		return map[string]string{}, err
 	}
-	return ParseProcess(data)
+	values, err := ParseProcess(data)
+	if err != nil && !errors.Is(err, errNoFrontMatter) {
+		return nil, fmt.Errorf("%w. Restore or repair the values front matter in %s, including any render.* keys, commit the file, then run hrk project check and retry", err, ProcessPath)
+	}
+	return values, err
 }
 
 // CheckProcess holds rec's checklist against the process standard

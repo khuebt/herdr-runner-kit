@@ -31,22 +31,31 @@ func checkRenderOwner(key, owner string) error {
 }
 
 func renderOwner(values map[string]string, rel string, live bool) string {
-	if owner := values[renderKey(rel)]; owner != "" && owner != renderKit {
-		return owner
-	}
 	if live && rel == RoadmapPath {
 		return renderOff
+	}
+	if owner := values[renderKey(rel)]; owner != "" {
+		return owner
 	}
 	return renderKit
 }
 
+func checkCommittedRenderOwner(values map[string]string, rel string) error {
+	key := renderKey(rel)
+	if err := checkRenderOwner(key, values[key]); err != nil {
+		return fmt.Errorf("%s: %w. Run hrk project process set %s=hand with the intended owner in place of hand, then retry", ProcessPath, err, key)
+	}
+	return nil
+}
+
 func kitPaths(values map[string]string, paths []string, live bool) ([]string, error) {
-	var owned []string
-	for _, rel := range paths {
-		key := renderKey(rel)
-		if err := checkRenderOwner(key, values[key]); err != nil {
+	for _, rel := range RenderedPaths {
+		if err := checkCommittedRenderOwner(values, rel); err != nil {
 			return nil, err
 		}
+	}
+	var owned []string
+	for _, rel := range paths {
 		if renderOwner(values, rel, live) == renderKit {
 			owned = append(owned, rel)
 		}
@@ -71,8 +80,8 @@ func committedRenderValues(ctx context.Context, root string) (map[string]string,
 	return values, err
 }
 
-// HandRenderDifferences checks hand-owned records in the working tree.
-func HandRenderDifferences(ctx context.Context, root string, rec Record) ([]string, error) {
+// RenderWarnings checks hand-owned records and flags existing off files.
+func RenderWarnings(ctx context.Context, root string, rec Record) ([]string, error) {
 	return renderDifferences(ctx, root, rec, false)
 }
 
@@ -88,12 +97,23 @@ func renderDifferences(ctx context.Context, root string, rec Record, includeKit 
 	}
 	var differences []string
 	for _, rel := range RenderedPaths {
-		key := renderKey(rel)
-		if err := checkRenderOwner(key, values[key]); err != nil {
+		if err := checkCommittedRenderOwner(values, rel); err != nil {
 			return differences, err
 		}
 		owner := renderOwner(values, rel, rec.Live())
-		if owner == renderOff || (owner == renderKit && !includeKit) {
+		if owner == renderOff {
+			if !includeKit && (!rec.Live() || rel != RoadmapPath) {
+				_, err := os.Lstat(filepath.Join(root, rel))
+				switch {
+				case err == nil:
+					differences = append(differences, rel+": file exists with ownership set to off")
+				case !errors.Is(err, os.ErrNotExist):
+					differences = append(differences, rel+": "+err.Error())
+				}
+			}
+			continue
+		}
+		if owner == renderKit && !includeKit {
 			continue
 		}
 		data, err := readRendered(root, rel)
@@ -118,6 +138,9 @@ func renderDifferences(ctx context.Context, root string, rec Record, includeKit 
 				differences = append(differences, fmt.Sprintf("%s: content differs from the project record starting at line %d", rel, firstRenderDifference(want, data)))
 			}
 			continue
+		}
+		if !includeKit && generated(data) {
+			differences = append(differences, rel+": hand-owned file still carries the generated marker. Older kits can replace it")
 		}
 		for _, difference := range handDifferences(rec, rel, data) {
 			differences = append(differences, rel+": "+difference)
@@ -193,8 +216,24 @@ func handDifferences(rec Record, rel string, data []byte) []string {
 			}
 		}
 	case RoadmapPath:
+		pairs := make(map[string]bool)
+		for name := range names {
+			ids := strings.FieldsFunc(name, func(r rune) bool { return r == '-' || r == '/' || r == '+' })
+			if len(ids) < 2 {
+				continue
+			}
+			for _, id := range ids {
+				if !milestoneNumber.MatchString(id) {
+					ids = nil
+					break
+				}
+			}
+			for _, id := range ids {
+				pairs[id] = true
+			}
+		}
 		for _, milestone := range rec.Milestones {
-			if !names[milestone.ID] {
+			if !names[milestone.ID] && !pairs[milestone.ID] {
 				differences = append(differences, "missing milestone "+milestone.ID)
 				continue
 			}

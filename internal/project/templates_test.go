@@ -14,6 +14,28 @@ import (
 
 var harnesses = []task.Harness{task.Claude, task.Codex}
 
+func TestRoadmapStagesUseTheRecord(t *testing.T) {
+	rec := NewRecord("demo-app")
+	rec.Graduated = &Graduated{}
+	rec.Milestones = []Milestone{{ID: "M8", Title: "Export from the record", Status: MilestonePlanned}}
+	d := NewStageData(rec, t.TempDir(), Tools{}, "", time.Now())
+	for _, name := range []string{"close", "milestone-plan", "change", "pack"} {
+		stage, err := LoadStage(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompt, err := stage.Render(task.Claude, d)
+		if err != nil || !strings.Contains(prompt, "Roadmap from the project record") ||
+			!strings.Contains(prompt, "M8 Export from the record") {
+			t.Errorf("%s does not include the record roadmap: %s %v", name, prompt, err)
+		}
+		if name == "close" && (!strings.Contains(prompt, "Keep every planned milestone") ||
+			!strings.Contains(prompt, "A hand-owned or off roadmap is not the source of truth")) {
+			t.Errorf("close prompt does not protect the recorded plan: %s", prompt)
+		}
+	}
+}
+
 func stageData(rec Record, notes string) StageData {
 	return NewStageData(rec, "/work/demo-app", Tools{}, notes, time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC))
 }

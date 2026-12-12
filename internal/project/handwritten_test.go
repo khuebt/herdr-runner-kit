@@ -267,6 +267,32 @@ func TestRestoreRenderedRespectsExplicitOwners(t *testing.T) {
 	}
 }
 
+func TestRecordsCommitExplainsHowToRepairOwnership(t *testing.T) {
+	for _, tc := range []struct{ name, standard, want string }{
+		{"empty", "---\n---\n", "repair the values front matter in " + ProcessPath},
+		{"bad owner", "---\nvalues:\n  render.roadmap: other\n---\n", "hrk project process set render.roadmap=hand"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newRepo(t)
+			s := registered(t, dir)
+			p, err := s.ProjectByName("demo-app")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, dir, ProcessPath, tc.standard)
+			run(t, dir, "add", ProcessPath)
+			run(t, dir, "commit", "-qm", "docs: broken standard")
+			if _, err := Commit(t.Context(), s, p.Name, "docs: records", DecisionsPath); err == nil ||
+				!strings.Contains(err.Error(), ProcessPath) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("commit without recovery steps: %v", err)
+			}
+			if got := run(t, dir, "status", "--porcelain"); got != "" {
+				t.Errorf("refused commit changed the checkout: %s", got)
+			}
+		})
+	}
+}
+
 func TestRecordsCommitKeepsSymlink(t *testing.T) {
 	dir := newRepo(t)
 	s := registered(t, dir)

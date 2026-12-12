@@ -170,7 +170,7 @@ func newProjectStatusCommand() *cobra.Command {
 			}
 			_, err = io.WriteString(cmd.OutOrStdout(), r.Text())
 			if err == nil && r.Record != nil && !r.PathMissing {
-				printHandRenderWarnings(cmd.Context(), cmd.OutOrStdout(), p.Path, *r.Record)
+				printRenderWarnings(cmd.Context(), cmd.OutOrStdout(), p.Path, *r.Record)
 			}
 			return err
 		},
@@ -1372,15 +1372,19 @@ func newMilestoneEditCommand(action, short string) *cobra.Command {
 				return err
 			}
 			e.ID = args[0]
-			sha, err := project.EditMilestone(cmd.Context(), s, p, e)
+			edited, err := project.EditMilestone(cmd.Context(), s, p, e)
 			if err != nil {
 				return err
 			}
-			if sha == "" {
-				_, err = fmt.Fprintln(cmd.OutOrStdout(), "no changes to commit in kit-owned record files")
-				return err
+			out := cmd.OutOrStdout()
+			switch {
+			case edited.Commit != "":
+				_, err = fmt.Fprintf(out, "committed milestone %s records in %s\n", e.ID, edited.Commit[:min(12, len(edited.Commit))])
+			case edited.Updated:
+				_, err = fmt.Fprintln(out, "record updated; no kit-owned file to commit")
+			default:
+				_, err = fmt.Fprintln(out, "milestone record unchanged")
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "committed milestone %s records in %s\n", e.ID, sha[:min(12, len(sha))])
 			return err
 		},
 	}
@@ -1393,12 +1397,13 @@ func newMilestoneEditCommand(action, short string) *cobra.Command {
 		return cmd
 	}
 	if action == "add" {
-		cmd.Use += " --title TITLE"
+		cmd.Use += " --title TITLE --after M [--tag TAG]"
 		f.StringVar(&e.Title, "title", "", "title of the new milestone")
 	} else {
-		cmd.Long += " The new order must keep completed and active milestones in place and feature dependencies before their dependents."
+		cmd.Use += " {--after M [--tag TAG] | --tag TAG}"
+		cmd.Long += " The new order must keep completed and active milestones in place and feature dependencies before their dependents. " +
+			"Give --tag without --after to update the planned tag of an active or planned milestone in place."
 	}
-	cmd.Use += " --after M [--tag TAG]"
 	f.StringVar(&e.After, "after", "", "insert immediately after this milestone")
 	f.StringVar(&e.Tag, "tag", "", "planned release tag, overriding the project's tag format")
 	return cmd
