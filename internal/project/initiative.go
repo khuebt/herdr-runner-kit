@@ -492,6 +492,9 @@ type Phase struct {
 	Paths     []string `yaml:"paths"`
 	Migration bool     `yaml:"migration"`
 	Flag      string   `yaml:"flag"`
+	// Agent is the agent spec harness[:model[:effort]] of the phase's
+	// runner; empty means the code kind's default.
+	Agent string `yaml:"agent"`
 }
 
 // DeltaPack is what the kit reads from a delta pack.
@@ -563,7 +566,7 @@ func parsePhases(body []byte, values map[string]string, base, epic string) ([]Ph
 	}
 	for i := range block.Phases {
 		ph := &block.Phases[i]
-		flat(&ph.ID, &ph.Ticket, &ph.Title, &ph.Branch, &ph.Flag)
+		flat(&ph.ID, &ph.Ticket, &ph.Title, &ph.Branch, &ph.Flag, &ph.Agent)
 		flatAll(ph.DependsOn)
 		flatAll(ph.Paths)
 	}
@@ -598,7 +601,7 @@ func sectionAfter(body []byte, title string) ([]byte, bool) {
 // that is not a ticket key of the project or is the epic itself, a branch
 // that is not one branch name or is base, the base branch, a dependency
 // listed twice, paths that are not clean globs relative to the repository
-// root, and dependencies on unknown phases or in a cycle.
+// root, an agent that is not a valid agent spec, and dependencies on unknown phases or in a cycle.
 func checkPhases(phases []Phase, values map[string]string, base, epic string) error {
 	if len(phases) == 0 {
 		return errors.New("phases: the block lists no phase")
@@ -644,6 +647,11 @@ func checkPhases(phases []Phase, values map[string]string, base, epic string) er
 		}
 		if err := checkPhasePaths(ph); err != nil {
 			return err
+		}
+		if ph.Agent != "" {
+			if _, err := task.ParseAgentSpec(ph.Agent); err != nil {
+				return fmt.Errorf("phases: %s agent: %w", ph.ID, err)
+			}
 		}
 		seen[ph.ID] = ph.DependsOn
 		order = append(order, ph.ID)

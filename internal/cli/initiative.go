@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -426,6 +427,7 @@ func newInitiativeRunCommand() *cobra.Command {
 	var o stageRun
 	var dryRun bool
 	var by string
+	var agents []string
 	cmd := &cobra.Command{
 		Use:   "run <slug> [--dry-run]",
 		Short: "Start the runners of an approved initiative's phases",
@@ -459,24 +461,70 @@ func newInitiativeRunCommand() *cobra.Command {
 				return err
 			}
 			o.Warn = func(line string) { fmt.Fprintln(cmd.ErrOrStderr(), line) }
-			return runInitiative(cmd.Context(), cmd.OutOrStdout(), r, o, args[0], by, dryRun)
+			return runInitiative(cmd.Context(), cmd.OutOrStdout(), r, o, agents, args[0], by, dryRun)
 		},
 	}
 	f := cmd.Flags()
 	f.StringVar(&o.Project, "project", "", "project of the initiative (default: the project holding the current folder, else the only one)")
 	f.BoolVar(&dryRun, "dry-run", false, "print the waves of phases and what run would start, and start nothing")
 	f.StringVar(&by, "by", "", "who started it, kept with the decisions (default: git's author name in the project)")
-	f.StringVar(&o.Agent, "agent", "", "agent spec harness[:model[:effort]], overriding the code kind's default")
+	f.StringArrayVar(&agents, "agent", nil, "agent spec harness[:model[:effort]] for every phase the run starts, overriding the code kind's default; "+
+		"ID=SPEC (repeatable) sets one phase and wins over the pack's agent and the plain spec")
 	f.StringVar(&o.ClaudeConfig, "claude-config", "", "Claude config folder of a Claude runner, as a path or a name such as claude2")
 	f.StringVar(&o.Language, "language", "", "language of the runners' report summaries and questions")
 	return cmd
+}
+
+// phaseAgents resolves the agent of each phase of the pack from the --agent
+// values: the plain spec every phase takes, and the ID=SPEC of single
+// phases. The agent of a phase is the one named for it, else its own in the
+// pack, else the plain spec; "" means the code kind's default. It returns
+// the plain spec and the agent of every phase that has one.
+func phaseAgents(phases []project.Phase, flags []string) (plain string, byPhase map[string]string, err error) {
+	ids := make([]string, len(phases))
+	for i, ph := range phases {
+		ids[i] = ph.ID
+	}
+	named := map[string]string{}
+	for _, v := range flags {
+		id, spec, found := strings.Cut(v, "=")
+		if !found {
+			if plain != "" {
+				return "", nil, fmt.Errorf("--agent %q: only one plain spec is allowed; name a phase with ID=SPEC, one of %s", v, strings.Join(ids, ", "))
+			}
+			plain = v
+			continue
+		}
+		if !slices.Contains(ids, id) {
+			return "", nil, fmt.Errorf("--agent %q: no phase %q in the pack; the phases are %s", v, id, strings.Join(ids, ", "))
+		}
+		if _, dup := named[id]; dup {
+			return "", nil, fmt.Errorf("--agent names phase %s twice", id)
+		}
+		if _, err := task.ParseAgentSpec(spec); err != nil {
+			return "", nil, fmt.Errorf("--agent %s: %w", id, err)
+		}
+		named[id] = spec
+	}
+	if plain != "" {
+		if _, err := task.ParseAgentSpec(plain); err != nil {
+			return "", nil, err
+		}
+	}
+	byPhase = map[string]string{}
+	for _, ph := range phases {
+		if a := firstNonEmpty(named[ph.ID], ph.Agent, plain); a != "" {
+			byPhase[ph.ID] = a
+		}
+	}
+	return plain, byPhase, nil
 }
 
 // runInitiative starts the runners of the phases of initiative slug that
 // are not done or running, in dependency order, and records each on its
 // phase's request. Every check runs before the first spawn. It holds the
 // project's milestone lock, so two runs never lay out the phases at once.
-func runInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o stageRun, slug, by string, dryRun bool) error {
+func runInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o stageRun, agents []string, slug, by string, dryRun bool) error {
 	p, err := resolveProject(r.Store, o.Project, o.Cwd)
 	if err != nil {
 		return err
@@ -497,8 +545,13 @@ func runInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o stage
 	if err != nil {
 		return err
 	}
+	plain, byPhase, err := phaseAgents(run.Pack.Phases, agents)
+	if err != nil {
+		return err
+	}
+	o.Agent = plain
 	if dryRun {
-		return printWaves(out, p, run)
+		return printWaves(out, p, run, byPhase)
 	}
 	if err := run.PackRefusal(); err != nil {
 		return err
@@ -577,7 +630,9 @@ func runInitiative(ctx context.Context, out io.Writer, r *runner.Runner, o stage
 			}
 			fmt.Fprintln(out, line)
 		}
-		t, err := spawnPhase(ctx, out, r, o, p, run, st, byNode, by)
+		po := o
+		po.Agent = byPhase[st.Phase.ID]
+		t, err := spawnPhase(ctx, out, r, po, p, run, st, byNode, by)
 		if err != nil {
 			if spawned > 0 || st.Replace != nil {
 				return fmt.Errorf("phase %s: %w; the %d runner(s) above were spawned: run the initiative again for the rest", label, err, spawned)
@@ -659,7 +714,7 @@ func firstTask(ts ...*task.Task) *task.Task {
 
 // printWaves writes what run would do, wave by wave: a wave holds the
 // phases whose dependencies are all in earlier waves.
-func printWaves(out io.Writer, p state.Project, run project.InitiativeRun) error {
+func printWaves(out io.Writer, p state.Project, run project.InitiativeRun, agents map[string]string) error {
 	fmt.Fprintf(out, "initiative %s of %s: approved pack %s, phases cut from %s\n", run.Initiative.Slug, p.Name, run.PackPath, run.Base)
 	waves := 0
 	for _, st := range run.Steps {
@@ -693,6 +748,9 @@ func printWaves(out io.Writer, p state.Project, run project.InitiativeRun) error
 					line += ", reviewed (" + st.ReviewWhy + ")"
 				} else {
 					line += ", no review"
+				}
+				if a := agents[ph.ID]; a != "" {
+					line += ", agent " + a
 				}
 			}
 			fmt.Fprintln(out, line)

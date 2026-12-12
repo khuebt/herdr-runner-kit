@@ -23,6 +23,12 @@ const phasesPack = "---\ninitiative: ai-agent\nepic: GCD-19\nversion: 1\nbuilt-o
 // initiative:ai-agent and pack v1 of its initiative committed and approved.
 func approvedPhases(t *testing.T, folders ...string) (*runner.Runner, string) {
 	t.Helper()
+	return approvedPack(t, phasesPack, folders...)
+}
+
+// approvedPack is approvedPhases for the pack markdown pack.
+func approvedPack(t *testing.T, pack string, folders ...string) (*runner.Runner, string) {
+	t.Helper()
 	r, dir := liveRunner(t)
 	packFile := project.InitiativePackDir("ai-agent", 1) + "/pack.md"
 	if len(folders) > 0 && folders[0] != "" {
@@ -40,7 +46,7 @@ func approvedPhases(t *testing.T, folders ...string) (*runner.Runner, string) {
 	if err := packInitiative(t.Context(), &bytes.Buffer{}, r, o, project.InitiativePackOptions{Key: "GCD-19"}); err != nil {
 		t.Fatal(err)
 	}
-	commitFiles(t, dir, map[string]string{packFile: phasesPack})
+	commitFiles(t, dir, map[string]string{packFile: pack})
 	tasks, err := r.Store.List()
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +94,7 @@ func testProjectInitiativeRun(t *testing.T, folder string) {
 	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}
 	run := func(dryRun bool) error {
 		out.Reset()
-		return runInitiative(t.Context(), &out, r, o, "ai-agent", "Lan", dryRun)
+		return runInitiative(t.Context(), &out, r, o, nil, "ai-agent", "Lan", dryRun)
 	}
 
 	// The phases are cut from main, which lacks the approved pack: run
@@ -286,7 +292,7 @@ func TestProjectInitiativeRunQueuesAMissingReview(t *testing.T) {
 	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(w string) { warnings = append(warnings, w) }}
 	run := func(dryRun bool) error {
 		out.Reset()
-		return runInitiative(t.Context(), &out, r, o, "ai-agent", "Lan", dryRun)
+		return runInitiative(t.Context(), &out, r, o, nil, "ai-agent", "Lan", dryRun)
 	}
 	reviews := func(id string) int {
 		_, tasks := phaseTasks(t, r)
@@ -334,4 +340,109 @@ func TestProjectInitiativeRunQueuesAMissingReview(t *testing.T) {
 	if err := run(false); err != nil || reviews(p1.ID) != 1 {
 		t.Errorf("third run: %d reviews, %v", reviews(p1.ID), err)
 	}
+}
+
+// agentOf is the normalized form of an agent spec, as a task records it.
+func agentOf(t *testing.T, spec string) string {
+	t.Helper()
+	s, err := task.ParseAgentSpec(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.String()
+}
+
+func TestProjectInitiativeRunAgents(t *testing.T) {
+	const (
+		yamlAgent = "claude:claude-opus-5-5:high"
+		plain     = "claude:claude-haiku-5-5:low"
+		flagAgent = "claude:claude-sonnet-5-5:max"
+		yamlOnP2  = "    dependsOn: [P1]\n    branch: GCD-42-ai-replies\n    agent: " + yamlAgent + "\n"
+		packWith  = "    dependsOn: [P1]\n    branch: GCD-42-ai-replies\n"
+	)
+	pack := func(replacement string) string { return strings.Replace(phasesPack, packWith, replacement, 1) }
+	start := func(t *testing.T, packMd string, flags ...string) (*runner.Runner, string, error) {
+		t.Helper()
+		r, dir := approvedPack(t, packMd)
+		gitIn(t, dir, "branch", "-f", "main", "HEAD")
+		var out bytes.Buffer
+		o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}
+		err := runInitiative(t.Context(), &out, r, o, flags, "ai-agent", "Lan", false)
+		return r, out.String(), err
+	}
+	agents := func(t *testing.T, r *runner.Runner) map[string]string {
+		by, _ := phaseTasks(t, r)
+		return map[string]string{"P1": by["GCD-41"].Agent, "P2": by["GCD-42"].Agent, "P3": by["GCD-43"].Agent}
+	}
+	def := func(t *testing.T, r *runner.Runner) string { return agentOf(t, r.Config.Kinds["code"].Agent) }
+
+	t.Run("kind default without any agent", func(t *testing.T) {
+		r, _, err := start(t, phasesPack)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := def(t, r)
+		if got := agents(t, r); got["P1"] != d || got["P2"] != d || got["P3"] != d {
+			t.Fatalf("agents %v, want %s", got, d)
+		}
+	})
+	t.Run("pack agent applies to its phase only", func(t *testing.T) {
+		r, _, err := start(t, pack(yamlOnP2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := def(t, r)
+		if got := agents(t, r); got["P1"] != d || got["P2"] != agentOf(t, yamlAgent) || got["P3"] != d {
+			t.Fatalf("agents %v", got)
+		}
+	})
+	t.Run("plain spec covers every phase without its own", func(t *testing.T) {
+		r, _, err := start(t, pack(yamlOnP2), plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := agents(t, r); got["P1"] != agentOf(t, plain) || got["P2"] != agentOf(t, yamlAgent) || got["P3"] != agentOf(t, plain) {
+			t.Fatalf("agents %v", got)
+		}
+	})
+	t.Run("per-phase flag wins over the pack and the plain spec", func(t *testing.T) {
+		r, _, err := start(t, pack(yamlOnP2), plain, "P2="+flagAgent, "P3="+flagAgent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := agents(t, r); got["P1"] != agentOf(t, plain) || got["P2"] != agentOf(t, flagAgent) || got["P3"] != agentOf(t, flagAgent) {
+			t.Fatalf("agents %v", got)
+		}
+	})
+	for name, c := range map[string]struct {
+		flags []string
+		want  string
+	}{
+		"an unknown phase lists the valid ids": {[]string{"P9=" + flagAgent}, `no phase "P9" in the pack; the phases are P1, P2, P3`},
+		"an invalid per-phase spec":            {[]string{"P1=nosuch:model"}, "--agent P1:"},
+		"an invalid plain spec":                {[]string{"nosuch:model"}, "nosuch"},
+		"a phase named twice":                  {[]string{"P1=" + flagAgent, "P1=" + plain}, "names phase P1 twice"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _, err := start(t, phasesPack, c.flags...)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err %v, want %q", err, c.want)
+			}
+			if len(by(t, r)) != 0 {
+				t.Fatalf("phase runners started: %v", by(t, r))
+			}
+		})
+	}
+	t.Run("two plain specs are refused", func(t *testing.T) {
+		if _, _, err := phaseAgents(nil, []string{plain, flagAgent}); err == nil || !strings.Contains(err.Error(), "only one plain spec") {
+			t.Fatalf("err %v", err)
+		}
+	})
+}
+
+// by returns the phase runners started so far.
+func by(t *testing.T, r *runner.Runner) map[string]*task.Task {
+	t.Helper()
+	m, _ := phaseTasks(t, r)
+	return m
 }

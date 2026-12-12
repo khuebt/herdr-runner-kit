@@ -231,3 +231,55 @@ func TestGCOwnerAndAllExcludeEachOther(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestStopWarnsOfDependents(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	t.Setenv("HRK_STATE_DIR", stateDir)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HRK_TASK", "")
+	store, err := state.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range []*task.Task{
+		{Status: task.Running, Owner: "/o"},
+		{Status: task.Queued, Owner: "/o", Title: "second", After: []string{"t1"}},
+		{Status: task.Held, Owner: "/o", Title: "third", After: []string{"t2"}},
+		{Status: task.Running, Owner: "/o"},
+	} {
+		if err := store.Create(tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := runCLI("stop", "t1", "--dry-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "warning: stopping t1 would fail 2 queued or held task(s):\n  t2 second (parent t1 stopped)\n  t3 third (parent t2 failed)\n"
+	if out != want {
+		t.Errorf("dry run:\n%s\nwant\n%s", out, want)
+	}
+	for id, status := range map[string]task.Status{"t1": task.Running, "t2": task.Queued, "t3": task.Held} {
+		if got, _ := store.Get(id); got.Status != status {
+			t.Errorf("dry run changed %s to %s", id, got.Status)
+		}
+	}
+	if out, err := runCLI("stop", "t4", "--dry-run"); err != nil || out != "stopping fails no queued or held task\n" {
+		t.Errorf("dry run of a childless task: %v %q", err, out)
+	}
+	out, err = runCLI("stop", "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, strings.Replace(want, "would", "will", 1)+"t1 stopped\n") {
+		t.Errorf("stop:\n%s", out)
+	}
+	for id, status := range map[string]task.Status{"t1": task.Stopped, "t2": task.Failed, "t3": task.Failed} {
+		if got, _ := store.Get(id); got.Status != status {
+			t.Errorf("%s = %s, want %s", id, got.Status, status)
+		}
+	}
+	if got, _ := store.Get("t2"); got.Error != "parent t1 stopped" {
+		t.Errorf("t2 error %q", got.Error)
+	}
+}
