@@ -456,4 +456,68 @@ func TestProjectConfiguredRequestIntakeAndStart(t *testing.T) {
 	if !strings.Contains(work.Prompt, "git add -- "+card) || !strings.Contains(out.String(), "commits the card as "+card+" first") {
 		t.Fatalf("work does not name the committed setting: %s\n%s", out.String(), work.Prompt)
 	}
+	rec, err := project.Load(r.Store, "demo-app")
+	if err != nil || len(rec.Requests) != 1 || rec.Requests[0].Card != card {
+		t.Fatalf("start did not record the runner's path: %+v %v", rec.Requests, err)
+	}
+}
+
+func TestProjectRequestStartRefusesUnrelatedTrackedCard(t *testing.T) {
+	r, dir := liveRunner(t)
+	if _, err := runCLI("project", "process", "set", "--project", "demo-app", "files.requests=tickets"); err != nil {
+		t.Fatal(err)
+	}
+	draftedRequest(t, r, "GCD-25", nil, "class -> small", "route -> fix")
+	// The key appears in an example, below a leading blank line. It is
+	// not front matter under the same check sync applies to a local file.
+	commitFiles(t, dir, map[string]string{"tickets/GCD-25.md": "\n---\nkey: GCD-25\n---\n# An unrelated tracked specification\n"})
+	gitIn(t, dir, "branch", "-f", "main", "HEAD")
+	_, before := phaseTasks(t, r)
+	var out bytes.Buffer
+	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}
+	r.StartAfter = func(string) error { return nil }
+	if err := startRequestWork(t.Context(), &out, r, o, project.RequestStartOptions{Key: "GCD-25"}, ""); err == nil ||
+		!strings.Contains(err.Error(), "tickets/GCD-25.md") || !strings.Contains(err.Error(), "names key") {
+		t.Errorf("start accepted an unrelated tracked file: %v", err)
+	}
+	if _, after := phaseTasks(t, r); len(after) != len(before) {
+		t.Error("start recorded a runner for the unsafe card")
+	}
+}
+
+func TestProjectRequestStartPreservesExistingCard(t *testing.T) {
+	for _, ref := range []string{"main", "origin/main"} {
+		t.Run(ref, func(t *testing.T) {
+			r, dir := liveRunner(t)
+			legacy := (project.RequestLayout{}).RequestCardPath("GCD-25")
+			gitIn(t, dir, "switch", "-qc", "edit-card", "main")
+			commitFiles(t, dir, map[string]string{legacy: "---\nkey: GCD-25\n---\n## Request\nKeep these edits.\n"})
+			if ref == "main" {
+				gitIn(t, dir, "branch", "-f", "main", "HEAD")
+			} else {
+				gitIn(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+			}
+			gitIn(t, dir, "switch", "-q", "chore/adopt")
+			gitIn(t, dir, "branch", "-D", "edit-card")
+			if _, err := runCLI("project", "process", "set", "--project", "demo-app", "files.requests=tickets"); err != nil {
+				t.Fatal(err)
+			}
+			draftedRequest(t, r, "GCD-25", nil, "class -> small", "route -> fix")
+			var out bytes.Buffer
+			o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}
+			r.StartAfter = func(string) error { return nil }
+			if err := startRequestWork(t.Context(), &out, r, o, project.RequestStartOptions{Key: "GCD-25"}, ""); err != nil {
+				t.Fatal(err)
+			}
+			_, tasks := phaseTasks(t, r)
+			prompt := tasks[len(tasks)-1].Prompt
+			want := "keep the existing card at " + legacy
+			if ref == "origin/main" {
+				want = "git cat-file blob " + gitIn(t, dir, "rev-parse", ref+":"+legacy) + " > " + legacy
+			}
+			if !strings.Contains(out.String(), "existing card at "+legacy+" from "+ref) || !strings.Contains(prompt, want) || strings.Contains(prompt, "cp -- ") {
+				t.Errorf("start failed to reuse the edited card: %s\n%s", out.String(), prompt)
+			}
+		})
+	}
 }

@@ -499,6 +499,9 @@ func CheckProcess(ctx context.Context, root string, rec Record) (ProcessCheck, e
 		if err := checkRequestFolderAt(ctx, root, "HEAD", c.Requests.Dir()); err != nil {
 			return c, err
 		}
+		if err := c.Requests.checkIgnored(ctx, root); err != nil {
+			return c, err
+		}
 	}
 	if rec.Team == "" {
 		return c, nil
@@ -942,6 +945,9 @@ func setProcess(ctx context.Context, s *state.Store, name string, values map[str
 	}
 	if values[RequestsKey] != "" {
 		if err := checkRequestFolders(p.Path, layout.Dir()); err != nil {
+			return ProcessSet{}, err
+		}
+		if err := layout.checkIgnored(ctx, p.Path); err != nil {
 			return ProcessSet{}, err
 		}
 	}

@@ -2,6 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -248,7 +251,31 @@ func testProjectInitiativeRun(t *testing.T, folder string) {
 	head := gitIn(t, dir, "branch", "--show-current")
 	for _, tk := range again {
 		gitIn(t, dir, "switch", "-q", "-c", tk.Worktree.Branch, "main")
-		commitFiles(t, dir, map[string]string{cards + "/" + tk.Ticket + ".md": "---\nkey: " + tk.Ticket + "\n---\n"})
+		rel := cards + "/" + tk.Ticket + ".md"
+		_, commands, found := strings.Cut(tk.Prompt, "Otherwise run: ")
+		copyCard, _, finished := strings.Cut(commands, ". The request layout")
+		if !found || !finished {
+			t.Fatalf("no card copy command in %s's prompt", tk.Ticket)
+		}
+		cmd := exec.Command("sh", "-c", copyCard)
+		cmd.Dir = dir
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("copy phase card: %s %v", output, err)
+		}
+		full := filepath.Join(dir, rel)
+		data, err := os.ReadFile(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		card := strings.Replace(string(data), "internal, unless this phase changes what users see: then one sentence for them.", "internal", 1)
+		if err := os.WriteFile(full, []byte(card), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, dir, "add", "--", rel)
+		if got := gitIn(t, dir, "diff", "--cached", "--name-only"); got != rel {
+			t.Fatalf("staged %q, want %s", got, rel)
+		}
+		gitIn(t, dir, "commit", "-qm", "docs: "+tk.Ticket+" card")
 		gitIn(t, dir, "switch", "-q", "main")
 		gitIn(t, dir, "merge", "-q", "--no-ff", "-m", "merge "+tk.Ticket, tk.Worktree.Branch)
 		if _, err := r.Store.Update(tk.ID, func(x *task.Task) error {
@@ -454,4 +481,23 @@ func by(t *testing.T, r *runner.Runner) map[string]*task.Task {
 	t.Helper()
 	m, _ := phaseTasks(t, r)
 	return m
+}
+
+func TestProjectInitiativeRunRefusesUnrelatedTrackedCard(t *testing.T) {
+	r, dir := approvedPhases(t)
+	if _, err := runCLI("project", "process", "set", "--project", "demo-app", "files.requests=tickets"); err != nil {
+		t.Fatal(err)
+	}
+	commitFiles(t, dir, map[string]string{"tickets/GCD-41.md": "---\nkey: GCD-99\n---\n# Another ticket\n"})
+	gitIn(t, dir, "branch", "-f", "main", "HEAD")
+	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}
+	for _, dryRun := range []bool{true, false} {
+		if err := runInitiative(t.Context(), &bytes.Buffer{}, r, o, nil, "ai-agent", "Lan", dryRun); err == nil ||
+			!strings.Contains(err.Error(), "tickets/GCD-41.md") || !strings.Contains(err.Error(), "names key") {
+			t.Errorf("initiative run (dry run %v) accepted an unrelated tracked file: %v", dryRun, err)
+		}
+	}
+	if by, _ := phaseTasks(t, r); len(by) != 0 {
+		t.Error("initiative run recorded a runner for the unsafe card")
+	}
 }

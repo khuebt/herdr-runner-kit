@@ -230,7 +230,11 @@ func writeRequests(b *bytes.Buffer, rec Record, cards map[string]string) {
 		}
 		card := firstOf(cards[q.Key], (RequestLayout{}).RequestCardPath(q.Key))
 		link, _ := filepath.Rel(filepath.Dir(BacklogPath), card)
-		target := (&url.URL{Path: filepath.ToSlash(link)}).EscapedPath()
+		parts := strings.Split(filepath.ToSlash(link), "/")
+		for i, part := range parts {
+			parts[i] = strings.ReplaceAll(url.PathEscape(part), "&", "%26")
+		}
+		target := strings.Join(parts, "/")
 		fmt.Fprintf(b, "| [%s](%s) | %s | %s | %s | %s | %s | %s |\n", q.Key, target,
 			cell(orDash(q.Title)), orDash(q.Class), q.Status, cell(orDash(q.Source)), opened, rel)
 	}

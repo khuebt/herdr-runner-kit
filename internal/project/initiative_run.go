@@ -42,7 +42,11 @@ type PhaseStep struct {
 	ChainStep
 	Phase Phase
 	// Card is the path a new runner of the phase will commit.
-	Card string
+	Card      string
+	cardWork  workCard
+	cardDraft string
+	// CardNote says where an existing card was found outside the configured folder.
+	CardNote string
 	// Wave is 1 for a phase that depends on none, else one more than the
 	// highest wave of the phases it depends on.
 	Wave int
@@ -152,6 +156,10 @@ func PrepareInitiativeRun(ctx context.Context, s *state.Store, p state.Project, 
 	if err != nil {
 		return InitiativeRun{}, err
 	}
+	if err := run.Requests.checkIgnored(ctx, p.Path); err != nil {
+		return InitiativeRun{}, err
+	}
+	lookup := newRequestCards(ctx, p.Path, run.Requests, run.Base)
 	get := listedTask(tasks)
 	for i := range steps {
 		st := &steps[i]
@@ -166,9 +174,21 @@ func PrepareInitiativeRun(ctx context.Context, s *state.Store, p state.Project, 
 				return InitiativeRun{}, err
 			}
 			base := firstOf(st.Base, run.Base)
-			st.Card, _ = run.Requests.committedCard(ctx, p.Path, st.Phase.Ticket, base, "HEAD")
-			if err := checkCardAt(ctx, p.Path, base, st.Card); err != nil {
+			q, err := findRequest(&rec, st.Phase.Ticket)
+			if err != nil {
+				q = &Request{Key: st.Phase.Ticket}
+			}
+			existing := lookup.find(ctx, *q, true)
+			st.Card = existing.rel
+			st.cardWork, _, err = lookup.forWork(ctx, existing, q.Key, base)
+			if err != nil {
 				return InitiativeRun{}, err
+			}
+			if existing.ref == workingCard && !st.cardWork.keep {
+				st.cardDraft = filepath.Join(p.Path, st.Card)
+			}
+			if st.Card != run.Requests.RequestCardPath(q.Key) {
+				st.CardNote = fmt.Sprintf("reusing %s's existing card at %s from %s", q.Key, st.Card, existing.ref)
 			}
 		}
 	}
@@ -546,11 +566,13 @@ func StartPhase(s *state.Store, name string, run InitiativeRun, st PhaseStep, by
 	ps.RequestStart = RequestStart{
 		Request: nq, Before: *q, Kind: RequestKindCode, Review: st.Review, ReviewWhy: st.ReviewWhy,
 		Branch: st.Branch, Base: firstOf(st.Base, run.Base), By: by, Now: stamp(now),
-		Card:  st.Card,
+		Card: st.Card, cardWork: st.cardWork, Draft: st.cardDraft,
 		Phase: &PhaseBrief{ID: ph.ID, Initiative: in.Slug, Epic: in.Epic, Pack: run.PackPath, After: ph.DependsOn, Block: phaseBlock(ph)},
 	}
-	if ps.Draft, err = phaseCard(s, name, run, nq, ph); err != nil {
-		return PhaseStart{}, err
+	if !ps.cardWork.keep && ps.cardWork.source == "" && ps.Draft == "" {
+		if ps.Draft, err = phaseCard(s, name, run, nq, ph); err != nil {
+			return PhaseStart{}, err
+		}
 	}
 	if ps.Created {
 		return ps, nil
@@ -694,6 +716,7 @@ func RecordPhaseWork(s *state.Store, name string, ps PhaseStart, t *task.Task, r
 			q.Status = RequestInReview
 		}
 		q.Tasks = append(q.Tasks, t.ID)
+		q.Card = ps.Card
 		text := fmt.Sprintf("request %s runs phase %s of initiative %s as %s on branch %s from %s", q.Key, ps.Phase.ID, ps.Slug, t.ID, q.Branch, ps.Base)
 		if reviewID != "" {
 			text += ", reviewed by " + reviewID
@@ -847,11 +870,9 @@ func CloseInitiative(ctx context.Context, s *state.Store, p state.Project, o Ini
 		}
 		runners = PhaseRunners(p.Name, run.Pack.Phases, tasks)
 	}
-	cards, err := phaseCardsUnfilled(ctx, p.Path, run)
-	if err != nil {
-		return InitiativeClosed{}, err
-	}
-	epic, noEpic, err := epicCard(ctx, s, p.Path, rec, run)
+	lookup := newRequestCards(ctx, p.Path, run.Requests, run.Base)
+	cards := phaseCardsUnfilled(ctx, lookup, run, rec)
+	epic, noEpic, err := epicCard(ctx, s, p.Path, rec, run, lookup)
 	if err != nil {
 		return InitiativeClosed{}, err
 	}
@@ -927,12 +948,17 @@ type closingCard struct {
 // it already, the card in the checkout when it is there uncommitted, else
 // the draft its request runner wrote. When there is none of them, missing
 // says, as a line of close's refusal, how to write it.
-func epicCard(ctx context.Context, s *state.Store, root string, rec Record, run InitiativeRun) (c closingCard, missing string, err error) {
+func epicCard(ctx context.Context, s *state.Store, root string, rec Record, run InitiativeRun, lookup *requestCards) (c closingCard, missing string, err error) {
 	key := run.Initiative.Epic
-	rel, ref := run.Requests.committedCard(ctx, root, key, "HEAD", run.Base, "origin/"+run.Base)
-	if ref != "" {
+	q, err := findRequest(&rec, key)
+	if err != nil {
+		return closingCard{}, "", err
+	}
+	existing := lookup.find(ctx, *q, true)
+	if existing.ref != "" && existing.ref != workingCard {
 		return closingCard{}, "", nil
 	}
+	rel := existing.rel
 	if err := checkRequestFolders(root, path.Dir(rel)); err != nil {
 		return closingCard{}, "", err
 	}
@@ -944,8 +970,7 @@ func epicCard(ctx context.Context, s *state.Store, root string, rec Record, run 
 		}
 		return closingCard{rel: rel}, "", nil
 	}
-	q, err := findRequest(&rec, key)
-	if err != nil {
+	if err := checkRequestIgnore(ctx, root, rel, false); err != nil {
 		return closingCard{}, "", err
 	}
 	draft, err := syncDraft(s, *q, rel)
@@ -985,18 +1010,16 @@ func commitClose(ctx context.Context, s *state.Store, p state.Project, msg strin
 // still holds the phase card template's changelog line, as HEAD of the
 // checkout at root commits it, else as the base branch does once the
 // phase is merged: release notes would refuse it.
-func phaseCardsUnfilled(ctx context.Context, root string, run InitiativeRun) ([]string, error) {
+func phaseCardsUnfilled(ctx context.Context, lookup *requestCards, run InitiativeRun, rec Record) []string {
 	var lines []string
 	for _, ph := range run.Pack.Phases {
-		rel, ref := run.Requests.committedCard(ctx, root, ph.Ticket, "HEAD", run.Base, "origin/"+run.Base)
-		if ref == "" {
-			continue
-		}
-		data, err := git(ctx, root, "show", ref+":"+rel)
+		q, err := findRequest(&rec, ph.Ticket)
 		if err != nil {
-			return nil, err
+			q = &Request{Key: ph.Ticket}
 		}
-		if templateChangelog([]byte(data)) {
+		card := lookup.find(ctx, *q, false)
+		rel, ref := card.rel, card.ref
+		if templateChangelog(card.data) {
 			first := ""
 			if ref != "HEAD" {
 				// A second copy of the card would meet the base's in an
@@ -1007,7 +1030,7 @@ func phaseCardsUnfilled(ctx context.Context, root string, run InitiativeRun) ([]
 				ph.ID, ph.Ticket, rel, ref, first, "## "+changelogSection))
 		}
 	}
-	return lines, nil
+	return lines
 }
 
 // phaseMissing says what phase ph of initiative slug still lacks before

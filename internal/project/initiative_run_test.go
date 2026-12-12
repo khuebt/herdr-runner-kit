@@ -882,8 +882,9 @@ func TestPhaseCardsUnfilledOnTheBase(t *testing.T) {
 	run(t, dir, "commit", "-q", "-m", "docs: card of GCD-41")
 	run(t, dir, "switch", "-q", head)
 	r := InitiativeRun{Base: "main", Pack: DeltaPack{Phases: []Phase{{ID: "P1", Ticket: "GCD-41"}, {ID: "P2", Ticket: "GCD-42"}}}}
-	lines, err := phaseCardsUnfilled(context.Background(), dir, r)
-	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], "- P1 GCD-41: its card handbook/product/requests/GCD-41.md on main still holds the card template's changelog line; merge main into this branch, then write") {
-		t.Errorf("lines %q %v", lines, err)
+	lookup := newRequestCards(t.Context(), dir, r.Requests, r.Base)
+	lines := phaseCardsUnfilled(t.Context(), lookup, r, Record{})
+	if len(lines) != 1 || !strings.Contains(lines[0], "- P1 GCD-41: its card handbook/product/requests/GCD-41.md on main still holds the card template's changelog line; merge main into this branch, then write") {
+		t.Errorf("lines %q", lines)
 	}
 }

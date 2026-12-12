@@ -70,7 +70,7 @@ func requestWork(t *testing.T, r *Runner, branch, base, key string, card bool) (
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte("# "+key+"\n"), 0o644); err != nil {
+		if err := os.WriteFile(path, []byte("---\nkey: "+key+"\n---\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		git(t, wt, "add", card)
@@ -172,5 +172,62 @@ func TestCleanupMarksTheRequestMergedIntoItsBase(t *testing.T) {
 	if got, d := requestStatus(t, r), lastDecision(t, r); got != project.RequestMerged ||
 		d != "request GCD-1 merged: cleanup found branch feat/GCD-1-a merged into origin/develop" {
 		t.Errorf("after merge into develop: %s %q", got, d)
+	}
+}
+
+func TestCleanupUsesRunnerCardAfterLayoutChanges(t *testing.T) {
+	for _, source := range []string{"runner process", "recorded path", "previous report"} {
+		t.Run(source, func(t *testing.T) {
+			r, _, _ := newTestRunner(t)
+			const (
+				branch = "feat/GCD-1-a"
+				rel    = "tickets/GCD-1.md"
+			)
+			tk, repo := requestWork(t, r, branch, "main", "GCD-1", false)
+			wt := tk.Worktree.Path
+			files := map[string]string{rel: "---\nkey: GCD-1\n---\n"}
+			if source == "runner process" {
+				process, err := project.RenderProcess(map[string]string{project.RequestsKey: "tickets"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				files[project.ProcessPath] = string(process)
+			}
+			for file, content := range files {
+				full := filepath.Join(wt, file)
+				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				git(t, wt, "add", "--", file)
+			}
+			git(t, wt, "commit", "-qm", "docs: request card")
+			liveRequest(t, r, "GCD-1", project.RequestInReview, tk.ID)
+			switch source {
+			case "recorded path":
+				if _, err := project.Update(r.Store, "demo-app", func(rec *project.Record) error {
+					rec.Requests[0].Card = rel
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			case "previous report":
+				if _, err := r.Store.Update(tk.ID, func(tk *task.Task) error {
+					tk.Outputs = []string{filepath.Join(wt, rel)}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			git(t, repo, "push", "-q", "origin", branch+":main")
+			if it := cleanable(t, r, repo); it.Verdict != Merged {
+				t.Fatalf("after merge: %+v", it)
+			}
+			if got := requestStatus(t, r); got != project.RequestMerged || !strings.Contains(lastDecision(t, r), rel) {
+				t.Errorf("request after merge: %s, %s", got, lastDecision(t, r))
+			}
+		})
 	}
 }

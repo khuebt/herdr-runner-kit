@@ -701,6 +701,9 @@ func spawnPhase(ctx context.Context, out io.Writer, r *runner.Runner, o stageRun
 	}
 	fmt.Fprintf(out, "phase %s %s of %s is in-progress: code runner %s on branch %s from %s%s, %s; it commits the card as %s first\n",
 		st.Phase.ID, st.Phase.Ticket, run.Initiative.Slug, t.ID, ps.Branch, ps.Base, after, review, ps.Card)
+	if st.CardNote != "" {
+		fmt.Fprintln(out, "note: "+st.CardNote)
+	}
 	return t, nil
 }
 
@@ -754,6 +757,9 @@ func printWaves(out io.Writer, p state.Project, run project.InitiativeRun, agent
 					line += ", agent " + a
 				}
 				line += ", commits card " + st.Card
+				if st.CardNote != "" {
+					line += ", " + st.CardNote
+				}
 			}
 			fmt.Fprintln(out, line)
 			if st.Note != "" {

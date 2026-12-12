@@ -535,6 +535,7 @@ func plainRecordedPath(v string) bool {
 		return !unicode.IsPrint(r) || unicode.IsSpace(r) || strings.ContainsRune("`*?[]{}:", r)
 	})
 	return v != "" && plain &&
+		!slices.ContainsFunc(strings.Split(v, "/"), func(part string) bool { return strings.EqualFold(part, ".git") }) &&
 		!slices.ContainsFunc(guardedFolders, func(dir string) bool { return underDir(v, dir) })
 }
 

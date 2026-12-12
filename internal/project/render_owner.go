@@ -130,7 +130,14 @@ func renderDifferences(ctx context.Context, root string, rec Record, includeKit 
 				differences = append(differences, rel+": missing generated marker")
 				continue
 			}
-			want, err := Render(rec, rel)
+			var cards map[string]string
+			if rel == BacklogPath {
+				cards, err = requestCardLinks(ctx, root, rec, values)
+				if err != nil {
+					return differences, err
+				}
+			}
+			want, err := renderRecordFile(rec, rel, cards)
 			if err != nil {
 				return differences, err
 			}

@@ -115,15 +115,17 @@ var (
 // Request is one request on a live project, named by its ticket key. The
 // kit never calls the ticket tracker: the user moves the ticket there.
 type Request struct {
-	Key        string    `json:"key" yaml:"key"`
-	Title      string    `json:"title,omitempty" yaml:"title,omitempty"`
-	Class      string    `json:"class,omitempty" yaml:"class,omitempty"`
-	Route      string    `json:"route,omitempty" yaml:"route,omitempty"`
-	Initiative string    `json:"initiative,omitempty" yaml:"initiative,omitempty"`
-	Status     string    `json:"status" yaml:"status"`
-	Source     string    `json:"source,omitempty" yaml:"source,omitempty"`
-	Opened     time.Time `json:"opened,omitzero" yaml:"opened,omitempty"`
-	Branch     string    `json:"branch,omitempty" yaml:"branch,omitempty"`
+	Key        string `json:"key" yaml:"key"`
+	Title      string `json:"title,omitempty" yaml:"title,omitempty"`
+	Class      string `json:"class,omitempty" yaml:"class,omitempty"`
+	Route      string `json:"route,omitempty" yaml:"route,omitempty"`
+	Initiative string `json:"initiative,omitempty" yaml:"initiative,omitempty"`
+	Status     string `json:"status" yaml:"status"`
+	// Card is the repository path given to the latest work runner.
+	Card   string    `json:"card,omitempty" yaml:"-"`
+	Source string    `json:"source,omitempty" yaml:"source,omitempty"`
+	Opened time.Time `json:"opened,omitzero" yaml:"opened,omitempty"`
+	Branch string    `json:"branch,omitempty" yaml:"branch,omitempty"`
 	// Release is the release that shipped the request, as release notes
 	// recorded it; nil for a request not released, or released before the
 	// kit recorded it.
@@ -184,49 +186,6 @@ func (l RequestLayout) originalDir() string { return l.Dir() + "/original" }
 
 // RequestBriefDir is the git-ignored folder of key's original brief.
 func (l RequestLayout) RequestBriefDir(key string) string { return l.originalDir() + "/" + key }
-
-// committedCard checks refs in order, preferring the configured path
-// within a ref. An existing default card stays put after a layout change.
-// When no ref has a card, it returns the path for a new card and no ref.
-func (l RequestLayout) committedCard(ctx context.Context, root, key string, refs ...string) (rel, ref string) {
-	rel = l.RequestCardPath(key)
-	legacy := (RequestLayout{}).RequestCardPath(key)
-	for _, ref := range refs {
-		if ref == "" {
-			continue
-		}
-		if refHolding(ctx, root, rel, ref) != "" {
-			return rel, ref
-		}
-		if legacy != rel && refHolding(ctx, root, legacy, ref) != "" {
-			return legacy, ref
-		}
-	}
-	return rel, ""
-}
-
-// checkCardAt refuses a destination the runner cannot safely write in
-// the branch its worktree starts from.
-func checkCardAt(ctx context.Context, root, ref, rel string) error {
-	if err := checkRequestFolderAt(ctx, root, ref, path.Dir(rel)); err != nil {
-		return err
-	}
-	_, _, err := readCommittedAt(ctx, root, ref, rel)
-	return err
-}
-
-func checkRequestFolderAt(ctx context.Context, root, ref, dir string) error {
-	for ; dir != "."; dir = path.Dir(dir) {
-		kind, err := git(ctx, root, "cat-file", "-t", ref+":"+dir)
-		if err == nil {
-			if kind != "tree" {
-				return fmt.Errorf("%s: %s must be a directory on %s", RequestsKey, dir, ref)
-			}
-			break
-		}
-	}
-	return nil
-}
 
 // requestOpen reports whether a request still waits on work or a decision.
 func requestOpen(status string) bool {
@@ -1043,7 +1002,8 @@ func RequestStageData(ctx context.Context, d *StageData, root string, rec Record
 		return err
 	}
 	d.Request, d.RequestBrief = q.Key, path.Dir(brief)
-	d.RequestCard, _ = layout.committedCard(ctx, root, q.Key, "HEAD")
+	base, _ := liveBase(ctx, root, rec.Name, values)
+	d.RequestCard = newRequestCards(ctx, root, layout, base).find(ctx, q, true).rel
 	d.CardTemplate = fenced("markdown", strings.TrimSpace(string(card)))
 	facts := []string{
 		"key: " + q.Key, "title: " + orDash(q.Title), "source: " + orDash(q.Source),
@@ -1057,8 +1017,8 @@ func RequestStageData(ctx context.Context, d *StageData, root string, rec Record
 	if v := strings.TrimSpace(values["review.paths"]); v != "" && checkGlobList(it, v) == nil {
 		d.ReviewPaths = v
 	}
-	if b, err := liveBase(ctx, root, rec.Name, values); err == nil {
-		d.DefaultBranch = b
+	if base != "" {
+		d.DefaultBranch = base
 	}
 	var done []string
 	for _, r := range rec.Requests {

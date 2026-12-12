@@ -49,6 +49,9 @@ func newProjectRequestSyncCommand() *cobra.Command {
 			for _, card := range synced.Copied {
 				fmt.Fprintf(out, "%s: copied the draft card of its request runner to %s\n", strings.TrimSuffix(path.Base(card), ".md"), card)
 			}
+			for _, line := range synced.Reused {
+				fmt.Fprintln(out, line)
+			}
 			for _, line := range synced.Skipped {
 				fmt.Fprintf(out, "skipped %s\n", line)
 			}
@@ -138,6 +141,9 @@ func newProjectReleaseNotesCommand() *cobra.Command {
 			} else {
 				fmt.Fprintf(out, "%s: wrote %d line(s) under ## %s — %s at the top of %s and committed it with the records as %s\n",
 					p.Name, len(n.Lines), n.Version, n.Date, n.Changelog, shortCommit(n.Commit))
+			}
+			for _, line := range n.Reused {
+				fmt.Fprintln(out, line)
 			}
 			for _, l := range n.Lines {
 				fmt.Fprintf(out, "- %s\n", l)

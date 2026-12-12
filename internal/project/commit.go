@@ -108,7 +108,11 @@ func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, me
 			return "", err
 		}
 	}
-	paths, err = committedKitPaths(ctx, p.Path, paths, rec.Live())
+	values, err := committedRenderValues(ctx, p.Path)
+	if err != nil {
+		return "", err
+	}
+	paths, err = kitPaths(values, paths, rec.Live())
 	if err != nil {
 		return "", err
 	}
@@ -117,25 +121,10 @@ func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, me
 		return "", err
 	}
 	var cards map[string]string
-	if len(rec.Requests) > 0 && slices.Contains(paths, BacklogPath) {
-		values, err := CommittedProcess(ctx, p.Path)
+	if slices.Contains(paths, BacklogPath) {
+		cards, err = requestCardLinks(ctx, p.Path, rec, values)
 		if err != nil {
 			return "", err
-		}
-		layout, err := requestLayout(values)
-		if err != nil {
-			return "", err
-		}
-		if layout.Dir() != RequestsDir {
-			base, _ := liveBase(ctx, p.Path, rec.Name, values)
-			cards = make(map[string]string, len(rec.Requests))
-			for _, q := range rec.Requests {
-				card := layout.RequestCardPath(q.Key)
-				if !slices.Contains(extra, card) {
-					card, _ = layout.committedCard(ctx, p.Path, q.Key, "HEAD", base)
-				}
-				cards[q.Key] = card
-			}
 		}
 	}
 	for _, rel := range paths {
@@ -161,7 +150,7 @@ func commitRenderedWith(ctx context.Context, s *state.Store, p state.Project, me
 	// An empty path list would stage the entire checkout.
 	if len(paths) > 0 {
 		if out, err := gitLocked(ctx, p.Path, append([]string{"add", "-A", "--"}, paths...)...); err != nil {
-			return "", fmt.Errorf("git add: %s", firstLine(out, err))
+			return "", stageError(firstLine(out, err))
 		}
 	}
 	all := append(slices.Clone(paths), extra...)
@@ -254,6 +243,10 @@ func commitPaths(ctx context.Context, root, message string, paths []string) (str
 
 // commitError is a commit of rendered files that git refused, such as by
 // a failing hook. The rendered files stay written.
+type stageError string
+
+func (e stageError) Error() string { return "git add: " + string(e) }
+
 type commitError struct {
 	// reason is the first line git or the hook printed; command commits
 	// the rendered files by hand.

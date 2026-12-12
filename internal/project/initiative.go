@@ -457,7 +457,8 @@ func DeltaPackStageData(ctx context.Context, s *state.Store, d *StageData, root 
 	if opened.Version > 1 {
 		d.PreviousPack = layout.File(opened.Version - 1)
 	}
-	d.RequestCard, _ = requests.committedCard(ctx, root, q.Key, "HEAD")
+	base, _ := liveBase(ctx, root, d.Project, values)
+	d.RequestCard = newRequestCards(ctx, root, requests, base).find(ctx, q, false).rel
 	d.DraftCard = ""
 	if t, err := s.Get(q.LastTask()); err == nil && t.Stage == RequestStage {
 		for _, o := range t.Outputs {
@@ -471,8 +472,8 @@ func DeltaPackStageData(ctx context.Context, s *state.Store, d *StageData, root 
 	if v := strings.TrimSpace(values["review.paths"]); v != "" && checkGlobList(it, v) == nil {
 		d.ReviewPaths = v
 	}
-	if b, err := liveBase(ctx, root, d.Project, values); err == nil {
-		d.DefaultBranch = b
+	if base != "" {
+		d.DefaultBranch = base
 	}
 	facts := []string{
 		"request: " + q.Key, "title: " + orDash(q.Title), "source: " + orDash(q.Source), "class: " + orDash(q.Class),
