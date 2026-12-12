@@ -130,10 +130,17 @@ func codexHooksQuestion(id, screen string, limit int) string {
 		tail = fmt.Sprintf(" %d changed since they were trusted.", n) + tail
 	}
 	if len(hooks) == 0 {
-		return head + tail
+		return clipRunes(head+tail, limit)
 	}
 	intro := " New in " + home + " (no trust entry): "
-	room := limit - len([]rune(head+intro+tail)) - 1
+	budget := limit - len([]rune(head+tail)) - 1
+	if budget <= len([]rune(intro)) {
+		intro = " New hooks without a trust entry: "
+	}
+	room := budget - len([]rune(intro))
+	if room < 1 {
+		return clipRunes(head+tail, limit)
+	}
 	var list []string
 	for _, h := range hooks {
 		list = append(list, h.event+": "+h.command)

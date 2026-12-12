@@ -414,7 +414,10 @@ func TestCodexStartupDialogScreens(t *testing.T) {
 }
 
 func TestCodexHooksQuestion(t *testing.T) {
-	home := t.TempDir()
+	home := filepath.Join(t.TempDir(), strings.Repeat("long-", 16))
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("CODEX_HOME", home)
 	hooks := `{"hooks":{
 		"SessionStart":[{"hooks":[{"type":"command","command":"gh-axi"},{"type":"command","command":"node  '/opt/hooks/session-init.cjs'"}]}],
@@ -442,6 +445,9 @@ func TestCodexHooksQuestion(t *testing.T) {
 	}
 	if strings.Contains(q, "gh-axi") {
 		t.Errorf("a trusted hook is listed: %s", q)
+	}
+	if !strings.Contains(q, "New in "+tildeHome(home)) {
+		t.Errorf("question lacks the config path: %s", q)
 	}
 	short := d.Question("t7", string(screen), 300)
 	if n := len([]rune(short)); n > 300 || !strings.Contains(short, "…") || !strings.HasSuffix(short, "unless you know these hooks).") {
