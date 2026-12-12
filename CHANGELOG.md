@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.24.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.23.0...v0.24.0) (2026-12-12)
+
+
+### Features
+
+* per-phase agents in initiative run and a stop cascade warning ([#157](https://github.com/khuebt/herdr-runner-kit/issues/157)) ([2dcf713](https://github.com/khuebt/herdr-runner-kit/commit/2dcf7132f8c0a0da7bfdf178b628118fefa9377a))
+
+
+### Bug Fixes
+
+* a waiting heavy command reads heavySlots again on each pass ([#158](https://github.com/khuebt/herdr-runner-kit/issues/158)) ([03112c3](https://github.com/khuebt/herdr-runner-kit/commit/03112c3388d632f03ad4ed5483065a5dd0971d16))
+* the news hook only serves the main it really runs in ([#154](https://github.com/khuebt/herdr-runner-kit/issues/154)) ([173a89f](https://github.com/khuebt/herdr-runner-kit/commit/173a89f3229bc095fc947b5538fefa9cbd8d322f))
+
 ## [0.23.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.22.0...v0.23.0) (2026-12-11)
 
 
