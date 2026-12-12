@@ -1328,7 +1328,7 @@ func newProjectDepSetCommand() *cobra.Command {
 func newProjectMilestoneCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "milestone",
-		Short: "Start, chain, finish, reopen and close milestones",
+		Short: "Edit, run and release project milestones",
 		Long: "A milestone starts after the pack is approved (or waived on the lite track). M0 " +
 			"builds the repository standard and an empty app; every later milestone starts with a " +
 			"plan runner whose plan becomes a chain of feature runners, integrate runners and a close " +
@@ -1338,7 +1338,60 @@ func newProjectMilestoneCommand() *cobra.Command {
 		Args: cobra.NoArgs,
 	}
 	cmd.AddCommand(newMilestoneStartCommand(), newMilestoneChainCommand(), newMilestoneDoneCommand(),
-		newMilestoneReopenCommand(), newMilestoneCloseCommand())
+		newMilestoneReopenCommand(), newMilestoneCloseCommand(),
+		newMilestoneEditCommand("add", "Add a planned milestone after an existing one"),
+		newMilestoneEditCommand("move", "Move a planned milestone after another milestone"),
+		newMilestoneEditCommand("patch", "Record a patch release of a done milestone"))
+	return cmd
+}
+
+func newMilestoneEditCommand(action, short string) *cobra.Command {
+	var name string
+	e := project.MilestoneEdit{Action: action}
+	cmd := &cobra.Command{
+		Use:   action + " <M>",
+		Short: short,
+		Long: short + ". The edit and its decision are recorded with a records commit in the main checkout. " +
+			"Live projects have no milestones.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+				return err
+			}
+			s, p, err := openProject(name)
+			if err != nil {
+				return err
+			}
+			e.ID = args[0]
+			sha, err := project.EditMilestone(cmd.Context(), s, p, e)
+			if err != nil {
+				return err
+			}
+			if sha == "" {
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), "no changes to commit in kit-owned record files")
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "committed milestone %s records in %s\n", e.ID, sha[:min(12, len(sha))])
+			return err
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&name, "project", "", projectFlagHelp)
+	if action == "patch" {
+		cmd.Use += " --tag TAG"
+		cmd.Long += " Give the tag of a patch already released. The command only records it."
+		f.StringVar(&e.Tag, "tag", "", "released patch tag, such as v0.6.1")
+		return cmd
+	}
+	if action == "add" {
+		cmd.Use += " --title TITLE"
+		f.StringVar(&e.Title, "title", "", "title of the new milestone")
+	} else {
+		cmd.Long += " The new order must keep completed and active milestones in place and feature dependencies before their dependents."
+	}
+	cmd.Use += " --after M [--tag TAG]"
+	f.StringVar(&e.After, "after", "", "insert immediately after this milestone")
+	f.StringVar(&e.Tag, "tag", "", "planned release tag, overriding the project's tag format")
 	return cmd
 }
 

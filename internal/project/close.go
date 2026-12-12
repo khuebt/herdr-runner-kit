@@ -242,8 +242,13 @@ func FinishMilestone(ctx context.Context, s *state.Store, p state.Project, id st
 		return Finished{}, fmt.Errorf("the close runner %s of %s has no release branch", closer.ID, id)
 	}
 	d := Finished{Branch: taskBranch(closer)}
-	if d.Tag, err = TagName(rec.TagFormat, id, i); err != nil {
-		return Finished{}, err
+	d.Tag = m.PlannedTag
+	if d.Tag == "" {
+		if d.Tag, err = TagName(rec.TagFormat, id, i); err != nil {
+			return Finished{}, err
+		}
+	} else if !validBranch(d.Tag) {
+		return Finished{}, fmt.Errorf("milestone %s has an invalid planned tag", id)
 	}
 	if _, err := git(ctx, p.Path, "rev-parse", "--verify", "--quiet", "refs/tags/"+d.Tag); err == nil {
 		return Finished{}, fmt.Errorf("tag %s exists already in %s; set another tagFormat or remove the tag", d.Tag, p.Path)
@@ -563,13 +568,26 @@ func checkMainCheckout(ctx context.Context, s *state.Store, p state.Project, def
 	if err != nil || len(paths) == 0 {
 		return err
 	}
+	return checkRenderedChanges(ctx, p.Path, paths)
+}
+
+// checkRenderedChanges prevents a records commit or its rollback from
+// taking local changes to the files it will write.
+func checkRenderedChanges(ctx context.Context, root string, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
 	var changed []string
-	for _, args := range [][]string{{"diff", "--name-only", "HEAD"}, {"ls-files", "--others"}} {
-		out, err := git(ctx, p.Path, append(append(args, "--"), paths...)...)
+	for _, args := range [][]string{{"diff", "--name-only", "HEAD"}, {"diff", "--cached", "--name-only", "HEAD"}, {"ls-files", "--others"}} {
+		out, err := git(ctx, root, append(append(args, "--"), paths...)...)
 		if err != nil {
 			return err
 		}
-		changed = append(changed, strings.Fields(out)...)
+		for _, rel := range strings.Fields(out) {
+			if !slices.Contains(changed, rel) {
+				changed = append(changed, rel)
+			}
+		}
 	}
 	if len(changed) > 0 {
 		return fmt.Errorf("files the kit renders have changes not committed: %s; the records commit rewrites them: commit or discard the changes first",

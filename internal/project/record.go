@@ -28,8 +28,9 @@ import (
 // mode and the adoption of an already-live repository, version 6 the gaps
 // the adoption audit found and the user's decision on each, version 7 the
 // requests of a live project, version 8 its initiatives and their gates,
-// version 9 the day an initiative was closed.
-const ManifestVersion = 9
+// version 9 the day an initiative was closed, and version 10 milestone
+// release targets and patch tags.
+const ManifestVersion = 10
 
 // Record defaults.
 const (
@@ -128,15 +129,18 @@ type Reapproval struct {
 
 // Milestone is one release-sized step of the roadmap.
 type Milestone struct {
-	ID       string    `json:"id" yaml:"id"`
-	Title    string    `json:"title" yaml:"title"`
-	Status   string    `json:"status,omitempty" yaml:"status,omitempty"`
-	Planned  time.Time `json:"planned,omitzero" yaml:"planned,omitempty"`
-	Started  time.Time `json:"started,omitzero" yaml:"started,omitempty"`
-	Closed   time.Time `json:"closed,omitzero" yaml:"closed,omitempty"`
-	Tag      string    `json:"tag,omitempty" yaml:"tag,omitempty"`
-	Branch   string    `json:"branch,omitempty" yaml:"branch,omitempty"`
-	Features []Feature `json:"features,omitempty" yaml:"features,omitempty"`
+	ID      string    `json:"id" yaml:"id"`
+	Title   string    `json:"title" yaml:"title"`
+	Status  string    `json:"status,omitempty" yaml:"status,omitempty"`
+	Planned time.Time `json:"planned,omitzero" yaml:"planned,omitempty"`
+	Started time.Time `json:"started,omitzero" yaml:"started,omitempty"`
+	Closed  time.Time `json:"closed,omitzero" yaml:"closed,omitempty"`
+	Tag     string    `json:"tag,omitempty" yaml:"tag,omitempty"`
+	// PlannedTag overrides TagFormat when this milestone is finished.
+	PlannedTag string    `json:"plannedTag,omitempty" yaml:"plannedTag,omitempty"`
+	Patches    []string  `json:"patches,omitempty" yaml:"patches,omitempty"`
+	Branch     string    `json:"branch,omitempty" yaml:"branch,omitempty"`
+	Features   []Feature `json:"features,omitempty" yaml:"features,omitempty"`
 	// Released holds the git blob id of the release notes each done of
 	// the milestone found merged, oldest first, so the release merged
 	// before a reopen is never taken for a new one.
@@ -355,6 +359,14 @@ func checkMilestoneList(ms []Milestone) error {
 	last, running := -1, ""
 	where := map[string]string{}
 	for i, m := range ms {
+		if m.PlannedTag != "" && !validBranch(m.PlannedTag) {
+			return fmt.Errorf("milestone %s has an invalid planned tag", m.ID)
+		}
+		for _, patch := range m.Patches {
+			if !validBranch(patch) {
+				return fmt.Errorf("milestone %s has an invalid patch tag", m.ID)
+			}
+		}
 		switch m.Status {
 		case MilestoneInProgress:
 			if running != "" {

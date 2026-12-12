@@ -330,6 +330,11 @@ func renderRoadmap(rec Record) []byte {
 		}
 		if m.Tag != "" {
 			fmt.Fprintf(&b, "- Tag: %s\n", m.Tag)
+		} else if m.PlannedTag != "" {
+			fmt.Fprintf(&b, "- Planned tag: %s\n", m.PlannedTag)
+		}
+		for _, tag := range m.Patches {
+			fmt.Fprintf(&b, "- Patch: %s\n", tag)
 		}
 		if len(m.Features) > 0 {
 			b.WriteString("\nFeatures:\n\n")

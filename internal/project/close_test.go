@@ -82,6 +82,21 @@ func tagExists(t *testing.T, dir, tag string) bool {
 	return run(t, dir, "tag", "-l", tag) == tag
 }
 
+func TestDoneUsesTheMilestonesPlannedTag(t *testing.T) {
+	s, p, tasks := closingProject(t, "")
+	if _, err := Update(s, p.Name, func(rec *Record) error {
+		rec.Milestones[0].PlannedTag = "v0.7.0"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run(t, p.Path, "merge", "-q", "--no-ff", "--no-edit", "release/M0")
+	d, err := finish(s, p, tasks, "")
+	if err != nil || d.Tag != "v0.7.0" || !tagExists(t, p.Path, d.Tag) || tagExists(t, p.Path, "v0.0.0") {
+		t.Fatalf("done did not use the planned tag: %+v %v", d, err)
+	}
+}
+
 func TestDoneRefusesUntilMergedAndClean(t *testing.T) {
 	s, p, tasks := closingProject(t, "")
 	if _, err := finish(s, p, tasks, ""); err == nil || !strings.Contains(err.Error(), "release/M0 is not merged into main: merge release/M0 through your pull request, then pull") {
