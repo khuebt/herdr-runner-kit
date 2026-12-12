@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,6 +43,8 @@ const telegramChannel = "plugin:" + telegramPlugin
 // mainSettings enables the plugin for the main session only. It stays
 // disabled in settings.json, so no other session starts its bot poller.
 const mainSettings = `{"enabledPlugins":{"` + telegramPlugin + `":true}}`
+
+var claudeSessionUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 func newMainCommand() *cobra.Command {
 	var run, resume, noProjects bool
@@ -96,12 +99,28 @@ func newMainCommand() *cobra.Command {
 			} else {
 				fmt.Fprintf(cmd.ErrOrStderr(), "note: no skill at %s, so the session starts without the routing rules; run hrk setup, or set CLAUDE_CONFIG_DIR\n", skillFile)
 			}
+			var sessionID string
 			if resume {
 				id, err := resumeID(args, func() string { return paneSession(cmd.Context()) })
 				if err != nil {
 					return err
 				}
 				argv = append(argv, "--resume", id)
+				// Claude also accepts names and an absolute transcript path.
+				// Names have no known ID until Claude resolves them.
+				if filepath.IsAbs(id) && filepath.Ext(id) == ".jsonl" {
+					id = strings.TrimSuffix(filepath.Base(id), ".jsonl")
+				}
+				if claudeSessionUUID.MatchString(id) {
+					sessionID = strings.ToLower(id)
+				}
+			} else {
+				var id [16]byte
+				_, _ = rand.Read(id[:])
+				id[6] = (id[6] & 0x0f) | 0x40 // version 4
+				id[8] = (id[8] & 0x3f) | 0x80 // RFC variant
+				sessionID = fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+				argv = append(argv, "--session-id", sessionID)
 			}
 			cwd, err := os.Getwd()
 			if err != nil {
@@ -109,11 +128,13 @@ func newMainCommand() *cobra.Command {
 			}
 			owner := runner.CallerOwner(cmd.Context(), cwd)
 			if !run {
-				shown := slices.Clone(argv)
+				shown := append([]string{"sh", "-c", `export HRK_MAIN=$$; exec "$@"`, "hrk-main"}, argv...)
 				for i := range shown {
 					shown[i] = harness.ShellQuote(shown[i])
 				}
-				_, err := fmt.Fprintln(cmd.OutOrStdout(), "HRK_MAIN=1 "+runner.MainOwnerEnv+"="+harness.ShellQuote(owner)+" "+mainNewsHarnessEnv+"="+string(spec.Harness)+" "+strings.Join(shown, " "))
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s=%s %s=%s %s=%s %s\n",
+					runner.MainOwnerEnv, harness.ShellQuote(owner), mainNewsHarnessEnv, spec.Harness,
+					runner.MainSessionIDEnv, harness.ShellQuote(sessionID), strings.Join(shown, " "))
 				return err
 			}
 			path, err := exec.LookPath(argv[0])
@@ -127,6 +148,7 @@ func newMainCommand() *cobra.Command {
 			// here even from another folder, before the hook records it.
 			env = withEnv(env, runner.MainOwnerEnv, owner)
 			env = withEnv(env, mainNewsHarnessEnv, string(spec.Harness))
+			env = withEnv(env, runner.MainSessionIDEnv, sessionID)
 			if os.Getenv("TELEGRAM_BOT_TOKEN") == "" {
 				if cfg, err := loadConfig(); err == nil {
 					if creds, err := telegram.Resolve(cfg.Telegram, os.Getenv); err == nil {
@@ -149,7 +171,7 @@ func newMainCommand() *cobra.Command {
 
 // The shell gives printed launches their actual runtime PID, even when pasted
 // into an interactive shell that forks commands. No credential is serialized.
-const mainInteractiveShell = `case "$0" in /*) trap 'if [ -f "$0" ] && [ ! -L "$0" ] && [ ! -s "$0" ]; then /bin/rm -f -- "$0"; fi' EXIT;; esac; test -t 0 && test -t 1 || { echo 'main requires an interactive terminal on stdin and stdout' >&2; exit 1; }; unset CLAUDE_CODE_SESSION_ID; umask 077; export HRK_MAIN=$$; exec "$@"`
+const mainInteractiveShell = `case "$0" in /*) trap 'if [ -f "$0" ] && [ ! -L "$0" ] && [ ! -s "$0" ]; then /bin/rm -f -- "$0"; fi' EXIT;; esac; test -t 0 && test -t 1 || { echo 'main requires an interactive terminal on stdin and stdout' >&2; exit 1; }; unset CLAUDE_CODE_SESSION_ID HRK_MAIN_SESSION_ID; umask 077; export HRK_MAIN=$$; exec "$@"`
 
 func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, run, resume bool, projects []string, none bool) error {
 	cwd, err := os.Getwd()
@@ -160,12 +182,7 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 	if err != nil {
 		return err
 	}
-	owner := os.Getenv(runner.MainOwnerEnv)
-	if os.Getenv("HRK_TASK") != "" {
-		owner = runner.CallerOwner(cmd.Context(), cwd)
-	} else if owner == "" {
-		owner = currentOwner(cmd)
-	}
+	owner := currentOwner(cmd)
 	if err := attachProjects(cmd, owner, projects, none); err != nil {
 		return err
 	}
@@ -227,7 +244,10 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		}
 		return err
 	}
-	env := slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, "CLAUDE_CODE_SESSION_ID=") })
+	env := slices.DeleteFunc(os.Environ(), func(e string) bool {
+		key, _, _ := strings.Cut(e, "=")
+		return key == "CLAUDE_CODE_SESSION_ID" || key == runner.MainSessionIDEnv
+	})
 	env = withEnv(env, "HRK_MAIN", strconv.Itoa(os.Getpid()))
 	env = withEnv(env, runner.MainOwnerEnv, owner)
 	env = withEnv(env, mainNewsHarnessEnv, string(spec.Harness))
@@ -480,12 +500,17 @@ func newAutoarmCommand() *cobra.Command {
 				SessionID      string `json:"session_id"`
 				TranscriptPath string `json:"transcript_path"`
 			}
-			_ = json.NewDecoder(io.LimitReader(cmd.InOrStdin(), 1<<20)).Decode(&payload)
-			main := os.Getenv("HRK_MAIN")
-			if os.Getenv("HRK_TASK") != "" {
-				return nil // a runner has its own turn-end hook
+			if err := json.NewDecoder(io.LimitReader(cmd.InOrStdin(), 1<<20)).Decode(&payload); err != nil || payload.SessionID == "" {
+				return nil
 			}
-			if !startedByMain(main, hookAncestors) {
+			if os.Getenv("HRK_TASK") != "" || harness.MainUsesExtension(task.Harness(os.Getenv(mainNewsHarnessEnv))) {
+				return nil
+			}
+			pid := runner.MainProcessPID(os.Getenv, payload.SessionID)
+			if pid == 0 {
+				if os.Getenv("HRK_MAIN") != "" {
+					return nil
+				}
 				// Every Claude session runs this hook, so ask the session list
 				// before opening the state, which may migrate it.
 				dir, err := stateDir()
@@ -505,7 +530,7 @@ func newAutoarmCommand() *cobra.Command {
 			// would push its id out of the list. Its owner lets spawn, run from
 			// any folder of the session, report to the owner this hook watches.
 			owner := r.Store.MainSessionOwner(payload.SessionID)
-			if owner == "" {
+			if owner == "" && pid != 0 {
 				owner = os.Getenv(runner.MainOwnerEnv)
 			}
 			if owner == "" {
@@ -514,7 +539,10 @@ func newAutoarmCommand() *cobra.Command {
 			_ = r.Store.RecordMainTranscript(payload.SessionID, payload.TranscriptPath, owner)
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 			defer stop()
-			ctx = whileAlive(ctx, mainPID(main))
+			if pid == 0 {
+				pid = hookClaude()
+			}
+			ctx = whileAlive(ctx, pid)
 			if code := autoarm(ctx, r, owner, cmd.ErrOrStderr()); code != 0 {
 				os.Exit(code)
 			}
@@ -525,71 +553,6 @@ func newAutoarmCommand() *cobra.Command {
 
 // autoarmHolder names the hook in the cursor lock.
 const autoarmHolder = "hook"
-
-// startedByMain reports whether the hook runs in the session hrk main
-// started. Only that session consumes news here: another Claude session in
-// the same folder would take the cursor and hide news from main. Its session
-// id is recorded too, because a resume (herdr restoring it, or claude
-// --resume) loses the environment but keeps the id. HRK_MAIN holds the pid
-// hrk main ran as, which is the main Claude or, under a wrapper that does
-// not exec, one of its ancestors; a claude started from the main session's
-// shell inherits HRK_MAIN but descends from no such process. The printed
-// command's HRK_MAIN=1 names no process and counts as is.
-func startedByMain(env string, ancestors func() []int) bool {
-	if env == "" {
-		return false
-	}
-	pid, err := strconv.Atoi(env)
-	return err != nil || pid <= 1 || slices.Contains(ancestors(), pid)
-}
-
-// ancestorLevels is how far up from the hook hookAncestors looks: the
-// hook's shell, Claude, and a few wrappers above it.
-const ancestorLevels = 6
-
-// hookAncestors returns the pids above the hook process, nearest first.
-func hookAncestors() []int {
-	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=").Output()
-	if err != nil {
-		return nil
-	}
-	return ancestors(string(out), os.Getpid(), ancestorLevels)
-}
-
-// ancestors walks `ps -o pid=,ppid=` output up from pid, at most levels
-// steps.
-func ancestors(ps string, pid, levels int) []int {
-	parent := map[int]int{}
-	for line := range strings.SplitSeq(ps, "\n") {
-		if f := strings.Fields(line); len(f) == 2 {
-			p, err1 := strconv.Atoi(f[0])
-			pp, err2 := strconv.Atoi(f[1])
-			if err1 == nil && err2 == nil {
-				parent[p] = pp
-			}
-		}
-	}
-	var out []int
-	for range levels {
-		pp, ok := parent[pid]
-		if !ok || pp <= 1 {
-			break
-		}
-		out = append(out, pp)
-		pid = pp
-	}
-	return out
-}
-
-// mainPID is the PID of the main session's Claude process: HRK_MAIN when it
-// holds one, else the hook's Claude. It returns 0 when neither is known, and
-// then whileAlive watches only the shell.
-func mainPID(env string) int {
-	if pid, err := strconv.Atoi(env); err == nil && pid > 1 {
-		return pid
-	}
-	return hookClaude()
-}
 
 // hookClaude is the PID of the Claude process that runs the hook: the
 // parent of the hook's shell, or 0 when it is not known.

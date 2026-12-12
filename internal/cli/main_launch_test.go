@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +28,7 @@ func mainLaunchEnv(t *testing.T) *state.Store {
 	t.Chdir(root)
 	for key, value := range map[string]string{
 		"HRK_STATE_DIR": filepath.Join(root, "state"), "XDG_CONFIG_HOME": filepath.Join(root, "config"),
-		"HOME": root, "HRK_TASK": "", "HRK_MAIN": "", runner.MainOwnerEnv: "", "HERDR_PANE_ID": "", "HRK_TELEGRAM": "off",
+		"HOME": root, "HRK_TASK": "", "HRK_MAIN": "", runner.MainOwnerEnv: "", runner.MainSessionIDEnv: "", mainNewsHarnessEnv: "", "HERDR_PANE_ID": "", "HRK_TELEGRAM": "off",
 		"CLAUDE_CONFIG_DIR": filepath.Join(root, "absent-claude"), "CLAUDE_CODE_SESSION_ID": "inherited-claude",
 	} {
 		t.Setenv(key, value)
@@ -48,6 +49,55 @@ func printMain(t *testing.T, args ...string) (string, error) {
 	cmd.SetErr(&strings.Builder{})
 	err := cmd.Execute()
 	return out.String(), err
+}
+
+func TestClaudeMainLaunchIdentity(t *testing.T) {
+	mainLaunchEnv(t)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	claude := `#!/bin/sh
+test "$HRK_MAIN" = "$$" && test -n "$HRK_MAIN_OWNER" && test "$HRK_MAIN_HARNESS" = claude || exit 1
+while [ $# -gt 1 ]; do
+  case "$1" in
+    --session-id|--resume) test "$2" = "$HRK_MAIN_SESSION_ID" || exit 1; printf '%s\n' "$2"; exit 0 ;;
+  esac
+  shift
+done
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(claude), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const id = "3e0ab2cc-bece-42d3-bfb5-96161bb56ee1"
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		printed bool
+	}{
+		{name: "printed", printed: true},
+		{name: "exec", args: []string{"--exec"}},
+		{name: "resume", args: []string{"--exec", "--resume", id}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cmd *exec.Cmd
+			if tc.printed {
+				out, err := printMain(t, tc.args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd = exec.CommandContext(t.Context(), "sh", "-c", out)
+			} else {
+				t.Setenv("HRK_TEST_NEWS_COMMAND", "main")
+				args := append([]string{"-test.run=^TestMainNewsHookProcess$", "--"}, tc.args...)
+				cmd = exec.CommandContext(t.Context(), os.Args[0], args...)
+			}
+			out, err := cmd.Output()
+			got := strings.TrimSpace(string(out))
+			if err != nil || !claudeSessionUUID.MatchString(got) || tc.name == "resume" && got != id {
+				t.Fatalf("Claude did not receive the launch identity: %q (%v)", out, err)
+			}
+		})
+	}
 }
 
 func TestMainExtensionPrint(t *testing.T) {
@@ -227,6 +277,8 @@ func TestMainResumeRebuildsAssetsAndKeepsOwner(t *testing.T) {
 	cwd, _ := os.Getwd()
 	owner := t.TempDir()
 	t.Setenv(runner.MainOwnerEnv, owner)
+	t.Setenv("HRK_MAIN", strconv.Itoa(os.Getpid()))
+	t.Setenv(mainNewsHarnessEnv, "omp")
 	if err := s.RecordMainTranscript("inherited-claude", "", t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +316,7 @@ func TestMainResumeRebuildsAssetsAndKeepsOwner(t *testing.T) {
 	if _, err := os.Stat(assets[0]); err != nil {
 		t.Fatal("resume did not restore asset", err)
 	}
-	if got := runner.MainOwner(s, func(key string) string {
+	if got, _ := runner.MainOwner(s, func(key string) string {
 		if key == "CLAUDE_CODE_SESSION_ID" {
 			return ""
 		}

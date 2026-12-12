@@ -448,7 +448,7 @@ func (r *Runner) newTask(ctx context.Context, o SpawnOptions) (*task.Task, strin
 	if err := config.CheckLanguage(language); err != nil {
 		return nil, "", fmt.Errorf("--language: %w", err)
 	}
-	caller := MainOwner(r.Store, r.Getenv)
+	caller, _ := MainOwner(r.Store, r.Getenv)
 	if caller == "" {
 		caller = CallerOwner(ctx, wd)
 	}
@@ -591,19 +591,27 @@ func (r *Runner) fail(id, reason string) (*task.Task, bool) {
 // main session it starts.
 const MainOwnerEnv = "HRK_MAIN_OWNER"
 
-// MainOwner returns the owner of the main session a command runs in, or ""
-// outside one: the owner its auto re-arm hook recorded for Claude's session
-// id, else the one hrk main --exec started it with. A main session's shell
-// may stand in a scratchpad or another repository, and its news must still
-// reach the owner its hook watches.
-func MainOwner(s *state.Store, getenv func(string) string) string {
+// MainHarnessEnv names the harness selected by hrk main.
+const MainHarnessEnv = "HRK_MAIN_HARNESS"
+
+// MainOwner resolves the fixed owner of a verified main session, including
+// when its shell runs in another folder. The bool reports whether it is a main.
+func MainOwner(s *state.Store, getenv func(string) string) (string, bool) {
 	if getenv("HRK_TASK") != "" {
-		return ""
+		return "", false
 	}
-	if owner := s.MainSessionOwner(getenv("CLAUDE_CODE_SESSION_ID")); owner != "" {
-		return owner
+	sessionID := getenv("CLAUDE_CODE_SESSION_ID")
+	if getenv("HRK_MAIN") == "" {
+		owner := s.MainSessionOwner(sessionID)
+		return owner, owner != "" || s.IsMainSession(sessionID)
 	}
-	return getenv(MainOwnerEnv)
+	if MainProcessPID(getenv, sessionID) == 0 {
+		return "", false
+	}
+	if harness.MainUsesExtension(task.Harness(getenv(MainHarnessEnv))) {
+		return getenv(MainOwnerEnv), true
+	}
+	return cmp.Or(s.MainSessionOwner(sessionID), getenv(MainOwnerEnv)), true
 }
 
 // checkOwner returns the owner an explicit --owner names: a registered

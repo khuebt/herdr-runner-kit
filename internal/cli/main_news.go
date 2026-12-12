@@ -27,7 +27,7 @@ import (
 const (
 	mainNewsVersion    = 1
 	mainNewsNonceEnv   = "HRK_MAIN_NONCE"
-	mainNewsHarnessEnv = "HRK_MAIN_HARNESS"
+	mainNewsHarnessEnv = runner.MainHarnessEnv
 )
 
 // Receipts request verification; all ACK fields come from durable child state.

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1768,12 +1769,14 @@ func TestSpawnFromAScratchpadReportsToTheMainSession(t *testing.T) {
 	t.Chdir(plainDir(t)) // the main session's shell stands in its scratchpad
 	// Started by hrk main --exec, before its hook recorded the session.
 	e[MainOwnerEnv] = repo
+	e["HRK_MAIN"] = strconv.Itoa(os.Getpid())
 	if tk := spawnStarting(t, r, SpawnOptions{Kind: "research", Prompt: "x"}); tk.Owner != repo {
 		t.Fatalf("owner = %q, want the started main session's %q", tk.Owner, repo)
 	}
 	// Restored by herdr without the environment: the hook's record of the
 	// session id wins.
 	delete(e, MainOwnerEnv)
+	delete(e, "HRK_MAIN")
 	other := gitRepo(t)
 	if err := r.Store.RecordMainTranscript("main-id", "", other); err != nil {
 		t.Fatal(err)
@@ -1784,6 +1787,8 @@ func TestSpawnFromAScratchpadReportsToTheMainSession(t *testing.T) {
 	}
 	// Another Claude session's id is not a main session's.
 	e["CLAUDE_CODE_SESSION_ID"] = "not-main"
+	e[MainOwnerEnv] = repo
+	e["HRK_MAIN"] = "1"
 	wd, _ := os.Getwd()
 	if tk := spawnStarting(t, r, SpawnOptions{Kind: "research", Prompt: "x"}); tk.Owner != wd {
 		t.Fatalf("owner = %q, want the folder %q", tk.Owner, wd)

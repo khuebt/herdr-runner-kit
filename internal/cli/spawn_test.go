@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -77,6 +79,9 @@ func TestSpawnFromScratchpadShowsMainOwner(t *testing.T) {
 	r.Getenv = func(key string) string {
 		if key == runner.MainOwnerEnv {
 			return owner
+		}
+		if key == "HRK_MAIN" {
+			return strconv.Itoa(os.Getpid())
 		}
 		if key == "HRK_TASK" {
 			return ""

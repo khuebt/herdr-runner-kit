@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/khuebt/herdr-runner-kit/internal/runner"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 	"github.com/khuebt/herdr-runner-kit/internal/wait"
@@ -46,8 +47,16 @@ func newWaitCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			owner, main := runner.MainOwner(r.Store, os.Getenv)
+			if !main && len(o.Tasks) == 0 && o.Cursor == "" && os.Getenv("HRK_TASK") == "" &&
+				(os.Getenv("HRK_MAIN") != "" || os.Getenv(runner.MainOwnerEnv) != "") {
+				return nil
+			}
 			if o.Owner == "" {
-				o.Owner = currentOwner(cmd)
+				o.Owner = owner
+				if o.Owner == "" {
+					o.Owner = folderOwner(cmd)
+				}
 			}
 			if o.Projects, err = resolveProjects(r.Store, projects); err != nil {
 				return err
