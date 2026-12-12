@@ -48,8 +48,8 @@ func newWaitCommand() *cobra.Command {
 				return err
 			}
 			owner, main := runner.MainOwner(r.Store, os.Getenv)
-			if !main && len(o.Tasks) == 0 && o.Cursor == "" && os.Getenv("HRK_TASK") == "" &&
-				(os.Getenv("HRK_MAIN") != "" || os.Getenv(runner.MainOwnerEnv) != "") {
+			if !main && len(o.Tasks) == 0 && o.Cursor == "" &&
+				(os.Getenv("HRK_TASK") != "" || os.Getenv("HRK_MAIN") != "" || os.Getenv(runner.MainOwnerEnv) != "") {
 				return nil
 			}
 			if o.Owner == "" {
@@ -65,8 +65,11 @@ func newWaitCommand() *cobra.Command {
 			_ = wait.MarkActive(r.Store, o)
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			res, err := wait.Run(ctx, r, o)
 			out := cmd.OutOrStdout()
+			res, err := wait.RunWithOutput(ctx, r, o, func(lines []string) error {
+				_, err := fmt.Fprintln(out, strings.Join(lines, "\n"))
+				return err
+			})
 			var held *state.HeldError
 			switch {
 			case errors.As(err, &held):
@@ -80,8 +83,6 @@ func newWaitCommand() *cobra.Command {
 				_, err = fmt.Fprintf(out, "timeout: no news in %s; rerun wait\n", o.Timeout)
 			case res.Idle != "":
 				_, err = fmt.Fprintln(out, res.Idle)
-			default:
-				_, err = fmt.Fprintln(out, strings.Join(res.Lines, "\n"))
 			}
 			return err
 		},

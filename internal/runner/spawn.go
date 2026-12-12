@@ -601,12 +601,12 @@ func MainOwner(s *state.Store, getenv func(string) string) (string, bool) {
 		return "", false
 	}
 	sessionID := getenv("CLAUDE_CODE_SESSION_ID")
-	if getenv("HRK_MAIN") == "" {
+	if MainProcessPID(getenv, sessionID) == 0 {
+		if harness.MainUsesExtension(task.Harness(getenv(MainHarnessEnv))) || !CanUseRecordedMain(getenv, sessionID) {
+			return "", false
+		}
 		owner := s.MainSessionOwner(sessionID)
 		return owner, owner != "" || s.IsMainSession(sessionID)
-	}
-	if MainProcessPID(getenv, sessionID) == 0 {
-		return "", false
 	}
 	if harness.MainUsesExtension(task.Harness(getenv(MainHarnessEnv))) {
 		return getenv(MainOwnerEnv), true

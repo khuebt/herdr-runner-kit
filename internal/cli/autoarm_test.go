@@ -50,8 +50,8 @@ func testRunner(t *testing.T) *runner.Runner {
 func TestAutoarm(t *testing.T) {
 	r := testRunner(t)
 	var stderr strings.Builder
-	if code := autoarm(context.Background(), r, "/repo", &stderr); code != 0 || stderr.Len() != 0 {
-		t.Fatalf("nothing running: code %d, %q", code, stderr.String())
+	if reason := autoarm(context.Background(), r, "/repo", &stderr); reason != "no-news" || stderr.Len() != 0 {
+		t.Fatalf("nothing running: reason %s, %q", reason, stderr.String())
 	}
 	if _, found, _ := r.Store.Cursor(state.CursorName("/repo")); found {
 		t.Fatal("a folder without tasks must not get a cursor")
@@ -66,10 +66,10 @@ func TestAutoarm(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		_, _ = r.Report(tk.ID, runner.ReportOptions{Status: task.Done, Summary: "Login fixed"})
 	}()
-	code := autoarm(context.Background(), r, "/repo", &stderr)
-	if code != install.NewsExit || !strings.Contains(stderr.String(), tk.ID+" done · fix login · tab closes ") ||
+	reason := autoarm(context.Background(), r, "/repo", &stderr)
+	if reason != "wake-requested" || !strings.Contains(stderr.String(), tk.ID+" done · fix login · tab closes ") ||
 		!strings.Contains(stderr.String(), " · Login fixed\n") {
-		t.Fatalf("news: code %d, %q", code, stderr.String())
+		t.Fatalf("news: reason %s, %q", reason, stderr.String())
 	}
 
 	// While another wait holds the cursor, the hook stays quiet even with
@@ -92,8 +92,8 @@ func TestAutoarm(t *testing.T) {
 		t.Fatal(err)
 	}
 	stderr.Reset()
-	if code := autoarm(context.Background(), r, "/repo", &stderr); code != 0 || stderr.Len() != 0 {
-		t.Fatalf("cursor held: code %d, %q", code, stderr.String())
+	if reason := autoarm(context.Background(), r, "/repo", &stderr); reason != "locked" || stderr.Len() != 0 {
+		t.Fatalf("cursor held: reason %s, %q", reason, stderr.String())
 	}
 	if info, err := os.Stat(marker); err != nil || time.Since(info.ModTime()) > time.Minute {
 		t.Errorf("activity marker not touched: %v", err)
@@ -110,18 +110,18 @@ func TestAutoarmClosesFinishedRunnersOnTime(t *testing.T) {
 	}
 	// Nothing runs, so wait is idle; the first hook stays until the runner
 	// is due, closes it, and only then exits.
-	first := make(chan int)
+	first := make(chan string)
 	go func() { first <- autoarm(context.Background(), r, "/repo", &strings.Builder{}) }()
 	time.Sleep(1300 * time.Millisecond)
 	// A later turn's hook leaves at once instead of piling up.
-	if code := autoarm(context.Background(), r, "/repo", &strings.Builder{}); code != 0 {
-		t.Fatalf("second hook: code %d", code)
+	if reason := autoarm(context.Background(), r, "/repo", &strings.Builder{}); reason != "locked" {
+		t.Fatalf("second hook: reason %s", reason)
 	}
 	if got, _ := r.Store.Get(tk.ID); got.Herdr.Closed {
 		t.Fatal("closed before it was due")
 	}
-	if code := <-first; code != 0 {
-		t.Fatalf("first hook: code %d", code)
+	if reason := <-first; reason != "no-news" {
+		t.Fatalf("first hook: reason %s", reason)
 	}
 	if got, _ := r.Store.Get(tk.ID); !got.Herdr.Closed {
 		t.Fatal("not closed")
@@ -171,6 +171,9 @@ func TestWhileAliveEndsWithTheProcess(t *testing.T) {
 	_ = proc.Wait()
 	select {
 	case <-ctx.Done():
+		if reason := autoarmContextReason(ctx); reason != "parent-gone" {
+			t.Errorf("exit reason = %s", reason)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("not cancelled after the process died")
 	}
@@ -259,15 +262,24 @@ func TestMainNewsHookTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
+	former := exec.CommandContext(t.Context(), "true")
+	if err := former.Run(); err != nil {
+		t.Fatal(err)
+	}
+	const mainID = "66882a45-a8a3-4922-b6ab-645154164000"
+	const otherID = "66882a45-a8a3-4922-b6ab-645154164001"
 	for _, tc := range []struct {
-		name, pid, id      string
-		restored, delivers bool
+		name, pid, id                  string
+		recorded, delivers, background bool
+		runner                         bool
 	}{
-		{name: "main", pid: strconv.Itoa(os.Getpid()), id: "main-id", delivers: true},
-		{name: "unrelated process with matching ID", pid: strconv.Itoa(other.Process.Pid), id: "main-id"},
-		{name: "wrong session under main", pid: strconv.Itoa(os.Getpid()), id: "other-id"},
-		{name: "old printed marker", pid: "1", id: "other-id"},
-		{name: "restored", id: "main-id", restored: true, delivers: true},
+		{name: "main", pid: strconv.Itoa(os.Getpid()), id: mainID, delivers: true},
+		{name: "unrelated process with matching recorded ID", pid: strconv.Itoa(other.Process.Pid), id: mainID, recorded: true},
+		{name: "wrong session under main", pid: strconv.Itoa(os.Getpid()), id: otherID, recorded: true},
+		{name: "runner under main", pid: strconv.Itoa(os.Getpid()), id: mainID, recorded: true, runner: true},
+		{name: "old printed marker", pid: "1", id: otherID},
+		{name: "restored without launch variables", id: mainID, recorded: true, delivers: true},
+		{name: "recorded ID with exited launch process", pid: strconv.Itoa(former.Process.Pid), id: mainID, recorded: true, delivers: true, background: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := mainLaunchEnv(t)
@@ -280,16 +292,24 @@ func TestMainNewsHookTrust(t *testing.T) {
 			}
 			owner := t.TempDir()
 			t.Setenv(runner.MainSessionIDEnv, "")
-			if tc.restored {
+			if tc.recorded {
 				if err := s.RecordMainTranscript(tc.id, "", owner); err != nil {
 					t.Fatal(err)
 				}
-			} else {
-				t.Setenv(runner.MainSessionIDEnv, "main-id")
 			}
-			t.Setenv("HRK_MAIN", tc.pid)
-			t.Setenv(runner.MainOwnerEnv, owner)
+			if tc.pid != "" {
+				t.Setenv("HRK_MAIN", tc.pid)
+				t.Setenv(runner.MainSessionIDEnv, mainID)
+				t.Setenv(runner.MainOwnerEnv, owner)
+			}
 			t.Setenv("CLAUDE_CODE_SESSION_ID", tc.id)
+			if tc.runner {
+				t.Setenv("HRK_TASK", "t999")
+			}
+			t.Setenv("CLAUDE_JOB_DIR", "")
+			if tc.background {
+				t.Setenv("CLAUDE_JOB_DIR", t.TempDir())
+			}
 			for _, folder := range []string{owner, cwd} {
 				tk := &task.Task{Kind: "fix", Agent: "claude", Title: "scratch news", Owner: folder, Status: task.Done, FinishedAt: time.Now()}
 				if err := s.Create(tk); err != nil {
@@ -298,23 +318,33 @@ func TestMainNewsHookTrust(t *testing.T) {
 				if err := s.SaveCursor(state.CursorName(folder), 0); err != nil {
 					t.Fatal(err)
 				}
-				if err := s.Append(state.Event{Owner: folder, Task: tk.ID, Type: "done", Summary: "scratch news arrived"}); err != nil {
-					t.Fatal(err)
+				for _, typ := range []string{"held", "done"} {
+					if err := s.Append(state.Event{Owner: folder, Task: tk.ID, Type: typ, Summary: "scratch news arrived"}); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			body, err := json.Marshal(map[string]string{"session_id": tc.id, "cwd": cwd})
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, "sh", "-c", install.HookCommand(shim))
-			cmd.Stdin = strings.NewReader(string(body))
-			out, err := cmd.CombinedOutput()
+			hook := func() ([]byte, error) {
+				cmd := exec.CommandContext(ctx, "sh", "-c", install.HookCommand(shim))
+				cmd.Stdin = strings.NewReader(string(body))
+				return cmd.CombinedOutput()
+			}
+			out, err := hook()
+			wantReason := "not-main"
 			if tc.delivers {
+				wantReason = "wake-requested"
+				if tc.background {
+					wantReason = "wake-requested-background"
+				}
 				var exit *exec.ExitError
-				if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "scratch news arrived") {
-					t.Fatalf("Stop hook did not deliver news: %q (%v), sessions: %+v", out, err, s.MainSessions())
+				if !errors.As(err, &exit) || exit.ExitCode() != 2 || strings.Count(string(out), "scratch news arrived") != 2 {
+					t.Fatalf("Stop hook did not offer news: %q (%v)", out, err)
 				}
 			} else {
 				if err != nil || len(out) != 0 {
@@ -323,7 +353,7 @@ func TestMainNewsHookTrust(t *testing.T) {
 				if out, err := exec.CommandContext(ctx, shim, "wait", "--timeout=1s").CombinedOutput(); err != nil || len(out) != 0 {
 					t.Errorf("untrusted wait ran: %q (%v)", out, err)
 				}
-				if s.IsMainSession(tc.id) {
+				if s.IsMainSession(tc.id) != tc.recorded {
 					t.Error("untrusted session registered itself as a main")
 				}
 				for _, folder := range []string{owner, cwd} {
@@ -333,12 +363,100 @@ func TestMainNewsHookTrust(t *testing.T) {
 					}
 				}
 			}
+			checkEvents := func(exits, wakes int) {
+				t.Helper()
+				events, _, err := s.ReadEventsSince(0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, ev := range events {
+					switch ev.Type {
+					case "autoarm-exit":
+						exits--
+						if ev.Summary != wantReason || ev.SessionID != tc.id {
+							t.Errorf("unexpected exit event: %+v", ev)
+						}
+					case "woke":
+						wakes--
+					}
+				}
+				if exits != 0 || wakes != 0 {
+					t.Errorf("event counts differ by %d exits and %d wakes", exits, wakes)
+				}
+			}
+			checkEvents(1, 0)
 			for _, folder := range []string{owner, cwd} {
-				if off, found, err := s.Cursor(state.CursorName(folder)); err != nil || !found || (off > 0) != (tc.delivers && folder == owner) {
+				if off, found, err := s.Cursor(state.CursorName(folder)); err != nil || !found || off != 0 {
 					t.Errorf("cursor for %s: offset=%d found=%t err=%v", folder, off, found, err)
 				}
 			}
+			if tc.delivers {
+				// Discard the first wake output, as if Claude failed to start a turn.
+				var exit *exec.ExitError
+				if again, err := hook(); !errors.As(err, &exit) || exit.ExitCode() != 2 || string(again) != string(out) {
+					t.Fatalf("pending news was not offered again: %q (%v)", again, err)
+				}
+				checkEvents(2, 0)
+				for attempt := range 2 {
+					got, err := exec.CommandContext(ctx, shim, "wait", "--all-news", "--timeout=1s").CombinedOutput()
+					wantLines := 0
+					if attempt == 0 {
+						wantLines = 2
+					}
+					if err != nil || strings.Count(string(got), "scratch news arrived") != wantLines {
+						t.Fatalf("foreground wait: %q (%v)", got, err)
+					}
+				}
+				if off, _, err := s.Cursor(state.CursorName(owner)); err != nil || off <= 0 {
+					t.Errorf("foreground wait did not advance its cursor: offset=%d err=%v", off, err)
+				}
+				checkEvents(2, 1)
+			}
 		})
+	}
+}
+
+func TestAutoarmLogsQuietExits(t *testing.T) {
+	s := mainLaunchEnv(t)
+	t.Setenv("HRK_MAIN", strconv.Itoa(os.Getpid()))
+	if err := exec.CommandContext(t.Context(), "git", "init", "-q").Run(); err != nil {
+		t.Fatal(err)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const session = "66882a45-a8a3-4922-b6ab-645154164000"
+	payload := `{"session_id":"` + session + `"}`
+	for _, body := range []string{`{`, payload} {
+		cmd := newAutoarmCommand()
+		cmd.SetIn(strings.NewReader(body))
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Create(&task.Task{Owner: cwd, Status: task.Done, FinishedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	cmd := newAutoarmCommand()
+	cmd.SetIn(strings.NewReader(payload))
+	if err := cmd.ExecuteContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	events, _, err := s.ReadEventsSince(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasons []string
+	for _, ev := range events {
+		if ev.Type == "autoarm-exit" {
+			reasons = append(reasons, ev.Summary)
+		}
+	}
+	if want := []string{"error", "no-news", "timeout"}; !slices.Equal(reasons, want) {
+		t.Errorf("exit reasons = %v, want %v", reasons, want)
 	}
 }
 

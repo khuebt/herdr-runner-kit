@@ -494,61 +494,78 @@ func newAutoarmCommand() *cobra.Command {
 		Use:    "__autoarm",
 		Hidden: true,
 		Args:   cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			var payload struct {
-				Cwd            string `json:"cwd"`
-				SessionID      string `json:"session_id"`
-				TranscriptPath string `json:"transcript_path"`
+		Run: func(cmd *cobra.Command, _ []string) {
+			if runAutoarmHook(cmd) == "wake-requested" {
+				os.Exit(install.NewsExit)
 			}
-			if err := json.NewDecoder(io.LimitReader(cmd.InOrStdin(), 1<<20)).Decode(&payload); err != nil || payload.SessionID == "" {
-				return nil
-			}
-			if os.Getenv("HRK_TASK") != "" || harness.MainUsesExtension(task.Harness(os.Getenv(mainNewsHarnessEnv))) {
-				return nil
-			}
-			pid := runner.MainProcessPID(os.Getenv, payload.SessionID)
-			if pid == 0 {
-				if os.Getenv("HRK_MAIN") != "" {
-					return nil
-				}
-				// Every Claude session runs this hook, so ask the session list
-				// before opening the state, which may migrate it.
-				dir, err := stateDir()
-				if err != nil || !state.MainSessionListed(dir, payload.SessionID) {
-					return nil
-				}
-			}
-			if payload.Cwd == "" {
-				payload.Cwd, _ = os.Getwd()
-			}
-			r, err := openRunner()
-			if err != nil {
-				return nil
-			}
-			// A listed session refreshes its place too: herdr restores a main
-			// session without HRK_MAIN, and main sessions of other folders
-			// would push its id out of the list. Its owner lets spawn, run from
-			// any folder of the session, report to the owner this hook watches.
-			owner := r.Store.MainSessionOwner(payload.SessionID)
-			if owner == "" && pid != 0 {
-				owner = os.Getenv(runner.MainOwnerEnv)
-			}
-			if owner == "" {
-				owner = runner.CallerOwner(cmd.Context(), payload.Cwd)
-			}
-			_ = r.Store.RecordMainTranscript(payload.SessionID, payload.TranscriptPath, owner)
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-			defer stop()
-			if pid == 0 {
-				pid = hookClaude()
-			}
-			ctx = whileAlive(ctx, pid)
-			if code := autoarm(ctx, r, owner, cmd.ErrOrStderr()); code != 0 {
-				os.Exit(code)
-			}
-			return nil
 		},
 	}
+}
+
+func runAutoarmHook(cmd *cobra.Command) (reason string) {
+	dir, err := stateDir()
+	if err != nil {
+		return "error"
+	}
+	event := state.Event{Type: "autoarm-exit"}
+	defer func() {
+		event.Summary = reason
+		if reason == "wake-requested" && os.Getenv("CLAUDE_JOB_DIR") != "" {
+			event.Summary = "wake-requested-background"
+		}
+		// Stop hooks run in every session. Diagnostics may append to existing
+		// state without creating a state directory or triggering migration.
+		_ = state.OpenForRead(dir).Append(event)
+	}()
+	var payload struct {
+		Cwd            string `json:"cwd"`
+		SessionID      string `json:"session_id"`
+		TranscriptPath string `json:"transcript_path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(cmd.InOrStdin(), 1<<20)).Decode(&payload); err != nil || payload.SessionID == "" {
+		return "error"
+	}
+	if claudeSessionUUID.MatchString(payload.SessionID) {
+		event.SessionID = payload.SessionID
+	}
+	if os.Getenv("HRK_TASK") != "" || harness.MainUsesExtension(task.Harness(os.Getenv(mainNewsHarnessEnv))) {
+		return "not-main"
+	}
+	pid := runner.MainProcessPID(os.Getenv, payload.SessionID)
+	if pid == 0 && (!runner.CanUseRecordedMain(os.Getenv, payload.SessionID) || !state.MainSessionListed(dir, payload.SessionID)) {
+		return "not-main"
+	}
+	if payload.Cwd == "" {
+		payload.Cwd, _ = os.Getwd()
+	}
+	r, err := openRunner()
+	if err != nil {
+		return "error"
+	}
+	// Refresh restored sessions, preserving the owner their tasks report to.
+	owner := r.Store.MainSessionOwner(payload.SessionID)
+	if owner == "" && pid != 0 {
+		owner = os.Getenv(runner.MainOwnerEnv)
+	}
+	if owner == "" {
+		owner = runner.CallerOwner(cmd.Context(), payload.Cwd)
+	}
+	if owner == "" {
+		return "no-owner"
+	}
+	event.Owner = owner
+	if err := r.Store.RecordMainTranscript(payload.SessionID, payload.TranscriptPath, owner); err != nil {
+		return "error"
+	}
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	// Give the hook time to record its own timeout before Claude kills it.
+	ctx, cancel := context.WithTimeout(ctx, install.HookTimeout*time.Second-time.Minute)
+	defer cancel()
+	if pid == 0 {
+		pid = hookClaude()
+	}
+	return autoarm(whileAlive(ctx, pid), r, owner, cmd.ErrOrStderr())
 }
 
 // autoarmHolder names the hook in the cursor lock.
@@ -571,16 +588,20 @@ func hookClaude() int {
 // aliveEvery is how often whileAlive looks for its process.
 var aliveEvery = 5 * time.Second
 
+var errHookParentGone = errors.New("hook parent gone")
+
 // whileAlive cancels ctx once process pid is gone, or once the hook's own
 // shell is, which happens when Claude kills only the shell on its timeout. A
 // hook that outlived either would otherwise hold the cursor lock, and swallow
 // the news it can no longer deliver. A pid of 1 or less watches only the
 // shell.
 func whileAlive(ctx context.Context, pid int) context.Context {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancelCause(ctx)
 	parent := os.Getppid()
+	interval := aliveEvery
 	go func() {
-		tick := time.NewTicker(aliveEvery)
+		defer cancel(nil)
+		tick := time.NewTicker(interval)
 		defer tick.Stop()
 		for {
 			select {
@@ -588,7 +609,7 @@ func whileAlive(ctx context.Context, pid int) context.Context {
 				return
 			case <-tick.C:
 				if os.Getppid() != parent || (pid > 1 && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)) {
-					cancel()
+					cancel(errHookParentGone)
 					return
 				}
 			}
@@ -597,13 +618,9 @@ func whileAlive(ctx context.Context, pid int) context.Context {
 	return ctx
 }
 
-// autoarm waits for the news of the owner and of its wait.AttachedProjects,
-// re-arming across wait's own timeout. It returns install.NewsExit after
-// printing news for Claude, and 0 when there is nothing to report. wait
-// reads the attached projects again as it watches, so a project attached
-// after the hook armed is watched, and a registry that cannot be read leaves
-// the attached ones.
-func autoarm(ctx context.Context, r *runner.Runner, owner string, stderr io.Writer) int {
+// autoarm waits across wait's own timeouts, offering news for a wake while
+// leaving it pending for a foreground wait. It returns the reason it stopped.
+func autoarm(ctx context.Context, r *runner.Runner, owner string, stderr io.Writer) string {
 	attached := wait.AttachedProjects(r.Store, owner)
 	watched := func(t *task.Task) bool {
 		return t.Owner == owner || slices.ContainsFunc(attached, func(name string) bool { return task.ProjectOwner(name) == t.Owner })
@@ -611,8 +628,11 @@ func autoarm(ctx context.Context, r *runner.Runner, owner string, stderr io.Writ
 	// A folder that never spawned a task, with no project task either, has
 	// no news, so skip wait and its cursor file.
 	tasks, err := r.Store.List()
-	if err != nil || !slices.ContainsFunc(tasks, watched) {
-		return 0
+	if err != nil {
+		return "error"
+	}
+	if !slices.ContainsFunc(tasks, watched) {
+		return "no-news"
 	}
 	opts := wait.Options{Owner: owner, Holder: autoarmHolder}
 	// Before the lock, so a turn end whose hook finds another wait holding
@@ -621,46 +641,66 @@ func autoarm(ctx context.Context, r *runner.Runner, owner string, stderr io.Writ
 	var gcLock func()
 	var retry time.Time
 	for {
-		res, err := wait.Run(ctx, r, opts)
+		res, err := wait.Offer(ctx, r, opts)
 		switch {
+		case ctx.Err() != nil:
+			return autoarmContextReason(ctx)
+		case res.TimedOut || errors.Is(err, context.DeadlineExceeded):
+			continue
+		case errors.Is(err, state.ErrAlreadyWaiting):
+			return "locked"
 		case err != nil:
-			return 0
+			return "error"
 		case res.Idle != "":
 			// wait closes finished runners while it watches. With nothing
 			// left to watch, one hook per owner stays to close them on
 			// time; every turn starts a hook, and the others leave.
 			if gcLock == nil {
-				if gcLock, err = r.Store.LockCursor(state.CursorName(owner)+"-gc", "gc"); err != nil {
-					return 0
+				if gcLock, err = r.Store.LockCursor(state.CursorName(owner)+"-gc", "gc"); errors.Is(err, state.ErrAlreadyWaiting) {
+					return "locked"
+				} else if err != nil {
+					return "error"
 				}
 				defer gcLock()
 			}
 			tasks, err := r.Store.List()
 			if err != nil {
-				return 0
+				return "error"
 			}
 			tasks = slices.DeleteFunc(tasks, func(t *task.Task) bool { return !watched(t) })
 			due, ok := runner.NextGC(tasks, "", r.Config.KeepFor)
 			if !ok {
-				return 0
+				return "no-news"
 			}
 			// A runner gc skipped or could not close stays due, so the next
 			// try waits at least GCRetry.
 			select {
 			case <-ctx.Done():
-				return 0
+				return autoarmContextReason(ctx)
 			case <-time.After(max(time.Until(due), time.Until(retry))):
 			}
 			retry = time.Now().Add(runner.GCRetry)
 			if _, err := r.GC(ctx, runner.Owners{Owner: owner, Projects: true}, runner.GCAge, false, false); err != nil {
-				return 0
+				return "error"
 			}
-		case res.TimedOut:
 		default:
-			fmt.Fprintf(stderr, "herdr-runner-kit news\n%s\nRelay this to the user as is. This hook re-arms wait when your turn ends.\n",
-				strings.Join(res.Lines, "\n"))
-			return install.NewsExit
+			if _, err := fmt.Fprintf(stderr, "herdr-runner-kit news\n%s\nRun hrk wait --all-news --timeout=2s in the foreground now. Relay the news lines returned by that command as is.\n",
+				strings.Join(res.Lines, "\n")); err != nil {
+				return "error"
+			}
+			return "wake-requested"
 		}
+	}
+}
+
+func autoarmContextReason(ctx context.Context) string {
+	switch context.Cause(ctx) {
+	case errHookParentGone:
+		return "parent-gone"
+	case context.DeadlineExceeded:
+		return "timeout"
+	default:
+		return "interrupted"
 	}
 }
 

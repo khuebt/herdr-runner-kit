@@ -112,6 +112,9 @@ func eventLine(ev state.Event) string {
 	if ev.Summary != "" {
 		parts = append(parts, ev.Summary)
 	}
+	if ev.SessionID != "" {
+		parts = append(parts, "session "+ev.SessionID)
+	}
 	if ev.Question != "" {
 		parts = append(parts, "Q: "+ev.Question)
 	}

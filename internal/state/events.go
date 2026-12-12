@@ -22,15 +22,16 @@ const EventVersion = 1
 // Event is one line of events.jsonl. Owner is copied from the task so that a
 // main session's wait can filter the log without reading every task file.
 type Event struct {
-	V        int         `json:"v"`
-	TS       time.Time   `json:"ts"`
-	Task     string      `json:"task,omitempty"`
-	Owner    string      `json:"owner,omitempty"`
-	Type     string      `json:"type"`
-	Status   task.Status `json:"status,omitempty"`
-	Summary  string      `json:"summary,omitempty"`
-	Outputs  []string    `json:"outputs,omitempty"`
-	Question string      `json:"question,omitempty"`
+	V         int         `json:"v"`
+	TS        time.Time   `json:"ts"`
+	Task      string      `json:"task,omitempty"`
+	Owner     string      `json:"owner,omitempty"`
+	Type      string      `json:"type"`
+	SessionID string      `json:"sessionId,omitempty"`
+	Status    task.Status `json:"status,omitempty"`
+	Summary   string      `json:"summary,omitempty"`
+	Outputs   []string    `json:"outputs,omitempty"`
+	Question  string      `json:"question,omitempty"`
 	// Decisions are the open questions a done runner settled itself.
 	Decisions []string `json:"decisions,omitempty"`
 	// Git describes the task's checkout when its runner reported, so a

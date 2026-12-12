@@ -8,8 +8,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 
 	"github.com/khuebt/herdr-runner-kit/internal/config"
 	"github.com/khuebt/herdr-runner-kit/internal/herdr"
@@ -127,6 +130,49 @@ func TestReportWakesWaitFast(t *testing.T) {
 	slices.Sort(spans)
 	if p95 := spans[18]; p95 > time.Second {
 		t.Errorf("p95 report→wake = %v, budget 1s (all: %v)", p95, spans)
+	}
+}
+
+func TestWaitPollsWhenFileWatchUnavailable(t *testing.T) {
+	original := newEventWatcher
+	newEventWatcher = func() (*fsnotify.Watcher, error) { return nil, syscall.EMFILE }
+	t.Cleanup(func() { newEventWatcher = original })
+	r, _ := newTestRunner(t)
+	tk := addTask(t, r, task.Running, owner)
+	if err := r.Store.InitCursor(state.CursorName(owner)); err != nil {
+		t.Fatal(err)
+	}
+	ch := start(r, Options{Owner: owner, Timeout: time.Second, Window: time.Millisecond})
+	waitBlocked()
+	report(t, r, tk.ID, "news while polling")
+	got := get(t, ch)
+	if got.err != nil || len(got.res.Lines) != 1 || !strings.Contains(got.res.Lines[0], "news while polling") {
+		t.Fatalf("wait did not receive the report: %+v %v", got.res, got.err)
+	}
+}
+
+func TestWaitKeepsNewsPendingWhenOutputFails(t *testing.T) {
+	r, _ := newTestRunner(t)
+	tk := addTask(t, r, task.Running, owner)
+	cursor := state.CursorName(owner)
+	if err := r.Store.InitCursor(cursor); err != nil {
+		t.Fatal(err)
+	}
+	report(t, r, tk.ID, "news to retry")
+	o := Options{Owner: owner, Window: time.Millisecond}
+	brokenPipe := errors.New("broken pipe")
+	if _, err := RunWithOutput(t.Context(), r, o, func([]string) error { return brokenPipe }); !errors.Is(err, brokenPipe) {
+		t.Fatalf("output error = %v", err)
+	}
+	if offset, _, err := r.Store.Cursor(cursor); err != nil || offset != 0 {
+		t.Fatalf("failed output advanced cursor to %d: %v", offset, err)
+	}
+	var lines []string
+	if _, err := RunWithOutput(t.Context(), r, o, func(news []string) error { lines = news; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "news to retry") {
+		t.Fatalf("retry output = %q", lines)
 	}
 }
 

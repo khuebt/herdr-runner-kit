@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/khuebt/herdr-runner-kit/internal/redact"
@@ -45,6 +47,20 @@ func MainProcessPID(getenv func(string) string, sessionID string) int {
 		return pid
 	}
 	return 0
+}
+
+// CanUseRecordedMain permits an already recorded Claude ID to survive a
+// missing launch environment or the disappearance of its old launch process.
+func CanUseRecordedMain(getenv func(string) string, sessionID string) bool {
+	if expected := getenv(MainSessionIDEnv); expected != "" && sessionID != expected {
+		return false
+	}
+	marker := getenv("HRK_MAIN")
+	if marker == "" {
+		return true
+	}
+	pid, err := strconv.Atoi(marker)
+	return err == nil && pid > 1 && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
 func hasAncestor(table string, pid, ancestor int) bool {
