@@ -2,6 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -87,8 +90,13 @@ func testProjectInitiativeRun(t *testing.T, folder string) {
 	t.Helper()
 	r, dir := approvedPhases(t, folder)
 	packFile := project.InitiativePackDir("ai-agent", 1) + "/pack.md"
+	cards := project.RequestsDir
 	if folder != "" {
 		packFile = folder + "/ai-agent-pack-v1.md"
+		cards = "handbook/requests"
+		if _, err := runCLI("project", "process", "set", "--project", "demo-app", "files.requests="+cards); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var out bytes.Buffer
 	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}
@@ -115,10 +123,10 @@ func testProjectInitiativeRun(t *testing.T, folder string) {
 	}
 	want := "initiative ai-agent of demo-app: approved pack " + packFile + ", phases cut from main\n" +
 		"wave 1:\n" +
-		"  P1 GCD-41 Shadow pipeline: starts on GCD-41-ai-shadow from main, reviewed (it has a migration)\n" +
-		"  P3 GCD-43 Agent dashboard: starts on GCD-43-ai-dashboard from main, no review\n" +
+		"  P1 GCD-41 Shadow pipeline: starts on GCD-41-ai-shadow from main, reviewed (it has a migration), commits card " + cards + "/GCD-41.md\n" +
+		"  P3 GCD-43 Agent dashboard: starts on GCD-43-ai-dashboard from main, no review, commits card " + cards + "/GCD-43.md\n" +
 		"wave 2:\n" +
-		"  P2 GCD-42 Replies behind the flag: starts on GCD-42-ai-replies from main after P1, no review\n" +
+		"  P2 GCD-42 Replies behind the flag: starts on GCD-42-ai-replies from main after P1, no review, commits card " + cards + "/GCD-42.md\n" +
 		"note: phase P2 (after P1) is cut from main like every phase and starts once the runner of the phase it follows is done, not merged, so its branch lacks that phase's code; " +
 		"when it builds on that code, merge the earlier phase into main, then have its runner merge main into its branch (hrk send <task> \"merge main\")\n" +
 		"dry run: nothing was started or recorded\n"
@@ -148,11 +156,12 @@ func testProjectInitiativeRun(t *testing.T, folder string) {
 	}
 	review := tasks[slices.IndexFunc(tasks, func(x *task.Task) bool { return x.Review != nil && x.Review.Of == p1.ID })]
 	if !strings.Contains(p1.Prompt, "This request is phase P1 of initiative ai-agent") || strings.Contains(p3.Prompt, "independent review") ||
+		!strings.Contains(p1.Prompt, "git add -- "+cards+"/GCD-41.md") ||
 		!strings.Contains(p2.Prompt, "You start once the runners of phases P1 are done, not once their work is merged: your branch is cut from main, so it does not hold their work until the user merges it into main.") {
 		t.Errorf("prompts:\n%s\n---\n%s\n---\n%s", p1.Prompt, p2.Prompt, p3.Prompt)
 	}
 	for _, line := range []string{
-		"phase P1 GCD-41 of ai-agent is in-progress: code runner " + p1.ID + " on branch GCD-41-ai-shadow from main, reviewed (it has a migration); it commits the card as handbook/product/requests/GCD-41.md first",
+		"phase P1 GCD-41 of ai-agent is in-progress: code runner " + p1.ID + " on branch GCD-41-ai-shadow from main, reviewed (it has a migration); it commits the card as " + cards + "/GCD-41.md first",
 		"phase P2 GCD-42 of ai-agent is in-progress: code runner " + p2.ID + " on branch GCD-42-ai-replies from main, after " + p1.ID + ", no review",
 		"initiative ai-agent of demo-app runs 3 phase runner(s)",
 	} {
@@ -242,7 +251,31 @@ func testProjectInitiativeRun(t *testing.T, folder string) {
 	head := gitIn(t, dir, "branch", "--show-current")
 	for _, tk := range again {
 		gitIn(t, dir, "switch", "-q", "-c", tk.Worktree.Branch, "main")
-		commitFiles(t, dir, map[string]string{project.RequestCardPath(tk.Ticket): "---\nkey: " + tk.Ticket + "\n---\n"})
+		rel := cards + "/" + tk.Ticket + ".md"
+		_, commands, found := strings.Cut(tk.Prompt, "Otherwise run: ")
+		copyCard, _, finished := strings.Cut(commands, ". The request layout")
+		if !found || !finished {
+			t.Fatalf("no card copy command in %s's prompt", tk.Ticket)
+		}
+		cmd := exec.Command("sh", "-c", copyCard)
+		cmd.Dir = dir
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("copy phase card: %s %v", output, err)
+		}
+		full := filepath.Join(dir, rel)
+		data, err := os.ReadFile(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		card := strings.Replace(string(data), "internal, unless this phase changes what users see: then one sentence for them.", "internal", 1)
+		if err := os.WriteFile(full, []byte(card), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, dir, "add", "--", rel)
+		if got := gitIn(t, dir, "diff", "--cached", "--name-only"); got != rel {
+			t.Fatalf("staged %q, want %s", got, rel)
+		}
+		gitIn(t, dir, "commit", "-qm", "docs: "+tk.Ticket+" card")
 		gitIn(t, dir, "switch", "-q", "main")
 		gitIn(t, dir, "merge", "-q", "--no-ff", "-m", "merge "+tk.Ticket, tk.Worktree.Branch)
 		if _, err := r.Store.Update(tk.ID, func(x *task.Task) error {
@@ -261,6 +294,9 @@ func testProjectInitiativeRun(t *testing.T, folder string) {
 	}
 	if branches := gitIn(t, dir, "branch", "--list", "release*"); branches != "" {
 		t.Errorf("close made a release branch: %s", branches)
+	}
+	if card := gitIn(t, dir, "show", "HEAD:"+cards+"/GCD-19.md"); !strings.Contains(card, "key: GCD-19") {
+		t.Errorf("close did not commit the epic card to %s", cards)
 	}
 	if files := gitIn(t, dir, "show", "--name-only", "--format=", "HEAD"); strings.Contains(files, "CHANGELOG") {
 		t.Errorf("close committed %s", files)
@@ -445,4 +481,23 @@ func by(t *testing.T, r *runner.Runner) map[string]*task.Task {
 	t.Helper()
 	m, _ := phaseTasks(t, r)
 	return m
+}
+
+func TestProjectInitiativeRunRefusesUnrelatedTrackedCard(t *testing.T) {
+	r, dir := approvedPhases(t)
+	if _, err := runCLI("project", "process", "set", "--project", "demo-app", "files.requests=tickets"); err != nil {
+		t.Fatal(err)
+	}
+	commitFiles(t, dir, map[string]string{"tickets/GCD-41.md": "---\nkey: GCD-99\n---\n# Another ticket\n"})
+	gitIn(t, dir, "branch", "-f", "main", "HEAD")
+	o := stageRun{Project: "demo-app", Cwd: t.TempDir(), Warn: func(string) {}}
+	for _, dryRun := range []bool{true, false} {
+		if err := runInitiative(t.Context(), &bytes.Buffer{}, r, o, nil, "ai-agent", "Lan", dryRun); err == nil ||
+			!strings.Contains(err.Error(), "tickets/GCD-41.md") || !strings.Contains(err.Error(), "names key") {
+			t.Errorf("initiative run (dry run %v) accepted an unrelated tracked file: %v", dryRun, err)
+		}
+	}
+	if by, _ := phaseTasks(t, r); len(by) != 0 {
+		t.Error("initiative run recorded a runner for the unsafe card")
+	}
 }

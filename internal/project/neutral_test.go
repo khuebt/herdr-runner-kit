@@ -390,3 +390,15 @@ func TestRecordsCommitRefreshesAnOldProcessHeader(t *testing.T) {
 		t.Errorf("handbook after the refresh: %v %v", found, err)
 	}
 }
+
+func TestToolNeutralityDocsNameTheScanScope(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "commands.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(data), "**Tool-neutral files.**")
+	section, _, _ = strings.Cut(section, "\n\n")
+	if !ok || !strings.Contains(section, "matching lines committed at HEAD in `handbook/` and in the request card folder configured by `files.requests`") {
+		t.Error("docs/commands.md should name both folders in the project check neutrality scan")
+	}
+}

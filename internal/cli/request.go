@@ -28,7 +28,8 @@ func newProjectRequestCommand() *cobra.Command {
 		Short: "Take in a request on a live project and draft its card",
 		Long: "request takes in a request on a live project by its ticket key, which must match the " +
 			"project's ticket pattern (jira.key, a dash and a number) and be new to the record. It keeps " +
-			"the original brief verbatim and git-ignored under " + project.RequestOriginalDir + "/<KEY>/, " +
+			"the original brief verbatim and git-ignored under original/<KEY>/ inside the request " +
+			"folder (files.requests, default " + project.RequestsDir + "), " +
 			"through the repository's info/exclude, and refuses before anything is written when git does " +
 			"not ignore it; the brief is never committed. It records the request as intake and starts the " +
 			"request runner in the main checkout, which drafts the request card into its out folder, " +
@@ -126,7 +127,7 @@ func takeRequest(ctx context.Context, out io.Writer, r *runner.Runner, o stageRu
 		}
 		return err
 	}
-	t, err := spawnRequest(ctx, r, o, p, stage, h, opened.Request)
+	t, err := spawnRequest(ctx, r, o, p, stage, h, opened)
 	if err != nil {
 		if derr := project.DropRequest(r.Store, p, opened); derr != nil {
 			return fmt.Errorf("%w; request %s stays in intake without a runner: %v", err, opened.Request.Key, derr)
@@ -147,8 +148,9 @@ func takeRequest(ctx context.Context, out io.Writer, r *runner.Runner, o stageRu
 	return nil
 }
 
-// spawnRequest starts the request runner of q, which carries q's ticket.
-func spawnRequest(ctx context.Context, r *runner.Runner, o stageRun, p state.Project, stage project.Stage, h task.Harness, q project.Request) (*task.Task, error) {
+// spawnRequest starts the request runner, which carries the request's ticket.
+func spawnRequest(ctx context.Context, r *runner.Runner, o stageRun, p state.Project, stage project.Stage, h task.Harness, opened project.RequestOpened) (*task.Task, error) {
+	q := opened.Request
 	rec, err := project.Load(r.Store, p.Name)
 	if err != nil {
 		return nil, err
@@ -157,7 +159,7 @@ func spawnRequest(ctx context.Context, r *runner.Runner, o stageRun, p state.Pro
 		return nil, err
 	}
 	data := project.NewStageData(rec, p.Path, o.Tools, "", time.Now())
-	if err := project.RequestStageData(ctx, &data, p.Path, rec, q); err != nil {
+	if err := project.RequestStageData(ctx, &data, p.Path, rec, q, opened.Brief); err != nil {
 		return nil, err
 	}
 	title := q.Title
@@ -178,7 +180,8 @@ func newProjectRequestStartCommand() *cobra.Command {
 		Long: "start spawns the runner of a small or medium request's work, once its request runner " +
 			"drafted the card: a fix or code runner carrying the ticket, in a worktree on a branch named " +
 			"from branch.pattern, cut from the base branch (branch.base, else origin's HEAD). Its first " +
-			"step copies the draft card to " + project.RequestsDir + "/<KEY>.md and commits it. The class " +
+			"step commits <KEY>.md in the request folder (files.requests, default " + project.RequestsDir +
+			"), keeping an existing default card at its path. The class " +
 			"and route come from the request runner's decisions, or from request set ready. The kind is " +
 			"the route's (fix, or code for code+review); an independent review runner follows when the " +
 			"request is medium, its route is code+review or its card names a path that matches " +
@@ -275,7 +278,7 @@ func startRequestWork(ctx context.Context, out io.Writer, r *runner.Runner, o st
 		review += " (" + st.ReviewWhy + ")"
 	}
 	fmt.Fprintf(out, "request %s of %s is in-progress (%s, %s): %s runner %s on branch %s from %s, %s; it commits the card as %s first\n",
-		q.Key, p.Name, q.Class, q.Route, st.Kind, t.ID, st.Branch, st.Base, review, project.RequestCardPath(q.Key))
+		q.Key, p.Name, q.Class, q.Route, st.Kind, t.ID, st.Branch, st.Base, review, st.Card)
 	for _, note := range st.Notes {
 		fmt.Fprintln(out, note)
 	}

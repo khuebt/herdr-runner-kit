@@ -261,6 +261,18 @@ func findDoc(root string, d HandbookDoc, values map[string]string) (string, bool
 		found, err := exists(root, d.Path)
 		return d.Path, found, err
 	}
+	if it.Key == RequestsKey {
+		layout, err := requestLayout(values)
+		if err != nil {
+			return "", false, err
+		}
+		folder := layout.Dir()
+		if err := checkRequestFolders(root, folder); err != nil {
+			return "", false, err
+		}
+		found, err := exists(root, folder)
+		return folder, found, err
+	}
 	recorded := strings.TrimSpace(values[it.Key])
 	if it.Paths[0] == d.Path {
 		paths := it.Paths

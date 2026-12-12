@@ -437,14 +437,15 @@ func newInitiativeRunCommand() *cobra.Command {
 			"runners of the phases it depends on (--after). An independent review runner follows a " +
 			"phase that has a migration or whose paths meet review.paths. Each phase's ticket gets a " +
 			"request, made or linked, recorded in-progress on the initiative's route; its runner first " +
-			"commits the card at " + project.RequestsDir + "/<KEY>.md (its request runner's draft, else " +
+			"commits <KEY>.md in the request folder (files.requests, default " + project.RequestsDir +
+			"), keeping an existing default card at its path (the draft comes from its request runner, else " +
 			"one the kit writes from the pack), and the request moves to in-review on done and to " +
 			"merged when cleanup finds its branch merged. Phases run alongside other requests. Run it " +
 			"again after a phase failed or was stopped: done and running phases are kept, failed and " +
 			"stopped ones run again on <branch>-r<k>, and the phases waiting on them wait on the new " +
 			"runners. It is refused on a project that is not live, while the gate is not approved or " +
 			"was reopened, on a closed initiative, and inside a runner; nothing is committed. --dry-run " +
-			"prints the waves of phases and what run would do, and starts nothing.",
+			"prints the waves of phases and the card paths new runners will commit, and starts nothing.",
 		Example: `  hrk project initiative run ai-agent --dry-run
   hrk project initiative run ai-agent`,
 		Args: cobra.ExactArgs(1),
@@ -699,7 +700,10 @@ func spawnPhase(ctx context.Context, out io.Writer, r *runner.Runner, o stageRun
 		after = ", after " + strings.Join(so.After, ", ")
 	}
 	fmt.Fprintf(out, "phase %s %s of %s is in-progress: code runner %s on branch %s from %s%s, %s; it commits the card as %s first\n",
-		st.Phase.ID, st.Phase.Ticket, run.Initiative.Slug, t.ID, ps.Branch, ps.Base, after, review, project.RequestCardPath(st.Phase.Ticket))
+		st.Phase.ID, st.Phase.Ticket, run.Initiative.Slug, t.ID, ps.Branch, ps.Base, after, review, ps.Card)
+	if st.CardNote != "" {
+		fmt.Fprintln(out, "note: "+st.CardNote)
+	}
 	return t, nil
 }
 
@@ -751,6 +755,10 @@ func printWaves(out io.Writer, p state.Project, run project.InitiativeRun, agent
 				}
 				if a := agents[ph.ID]; a != "" {
 					line += ", agent " + a
+				}
+				line += ", commits card " + st.Card
+				if st.CardNote != "" {
+					line += ", " + st.CardNote
 				}
 			}
 			fmt.Fprintln(out, line)

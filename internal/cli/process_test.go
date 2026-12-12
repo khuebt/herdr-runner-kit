@@ -158,6 +158,7 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 		"  recommended hooks:",
 		"  M0 writes   files.pr-template:",
 		"record: hrk project process set --project demo-app key=value ...\n",
+		"new request cards (files.requests): handbook/product/requests/<KEY>.md\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("check lacks %q:\n%s", want, out)
@@ -236,5 +237,78 @@ func TestProjectCheckProcessSetAndTeam(t *testing.T) {
 	}
 	if _, err := runCLI("new", filepath.Join(t.TempDir(), "app"), "--brief", brief, "--team", "medium"); err == nil || !strings.Contains(err.Error(), `team "medium"`) {
 		t.Errorf("new with a bad team: %v", err)
+	}
+}
+
+func TestProjectRequestFolderValidation(t *testing.T) {
+	_, dir := liveRunner(t)
+	head := gitIn(t, dir, "rev-parse", "HEAD")
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "escaped")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ folder, want string }{
+		{"/tmp/requests", "clean path"},
+		{"../requests", "clean path"},
+		{"docs/../requests", "clean path"},
+		{"docs/requests/", "clean path"},
+		{".git/requests", "plain folder path"},
+		{"docs/.git/requests", "plain folder path"},
+		{"docs/.GiT/requests", "plain folder path"},
+		{"escaped/requests", "symbolic link"},
+	} {
+		if _, err := runCLI("project", "process", "set", "--project", "demo-app", "files.requests="+c.folder); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("process set accepted %q or did not explain why it failed: %v", c.folder, err)
+		}
+	}
+	if gitIn(t, dir, "rev-parse", "HEAD") != head {
+		t.Fatal("a refused folder changed HEAD")
+	}
+	if _, err := runCLI("project", "process", "set", "--project", "demo-app", "files.requests=tickets", "files.changelog=tickets/GCD-30.md"); err == nil ||
+		!strings.Contains(err.Error(), "writes for another purpose") {
+		t.Fatalf("process set allowed the changelog to replace a card: %v", err)
+	}
+
+	data := gitIn(t, dir, "show", "HEAD:"+project.ProcessPath)
+	invalid := strings.Replace(data, "\nvalues:\n", "\nvalues:\n  files.requests: ../requests\n", 1)
+	commitFiles(t, dir, map[string]string{project.ProcessPath: invalid})
+	if _, err := runCLI("project", "check", "demo-app"); err == nil || !strings.Contains(err.Error(), "files.requests") {
+		t.Fatalf("project check accepted a hand-edited invalid folder: %v", err)
+	}
+	if _, err := runCLI("project", "request", "sync", "--project", "demo-app"); err == nil || !strings.Contains(err.Error(), "files.requests") {
+		t.Fatalf("request sync accepted a hand-edited invalid folder: %v", err)
+	}
+}
+
+func TestProjectRejectsIgnoredRequestFolder(t *testing.T) {
+	r, dir := approvedPhases(t)
+	draftedRequest(t, r, "GCD-25", nil, "class -> small", "route -> fix")
+	if _, err := runCLI("project", "request", "set", "GCD-25", "backlog", "--project", "demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	commitFiles(t, dir, map[string]string{".gitignore": "/tickets/\n"})
+	before := gitIn(t, dir, "rev-parse", "HEAD")
+	assertIgnore := func(command string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), ".gitignore:1:/tickets/") {
+			t.Errorf("%s should refuse and name the ignore rule: %v", command, err)
+		}
+	}
+	_, err := runCLI("project", "process", "set", "--project", "demo-app", "files.requests=tickets")
+	assertIgnore("process set", err)
+	if gitIn(t, dir, "rev-parse", "HEAD") != before {
+		t.Error("refused process set changed HEAD")
+	}
+	data := gitIn(t, dir, "show", before+":"+project.ProcessPath)
+	commitFiles(t, dir, map[string]string{project.ProcessPath: strings.Replace(data, "\nvalues:\n", "\nvalues:\n  files.requests: tickets\n", 1)})
+	for _, args := range [][]string{
+		{"check", "demo-app"},
+		{"initiative", "run", "ai-agent", "--dry-run", "--project", "demo-app"},
+		{"request", "sync", "--project", "demo-app"},
+	} {
+		_, err := runCLI(append([]string{"project"}, args...)...)
+		assertIgnore(strings.Join(args, " "), err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tickets", "GCD-25.md")); !os.IsNotExist(err) {
+		t.Errorf("refused sync left a draft behind: %v", err)
 	}
 }

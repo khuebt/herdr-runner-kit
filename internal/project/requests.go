@@ -81,9 +81,8 @@ const (
 // committed with its work; the original brief stays git-ignored on this
 // machine and is never committed.
 const (
+	RequestsKey         = "files.requests"
 	RequestsDir         = "handbook/product/requests"
-	RequestOriginalDir  = RequestsDir + "/original"
-	requestExcludeLine  = "/" + RequestOriginalDir + "/"
 	requestCardTemplate = skill.KitOnlyDir + "/request-card.md"
 	// requestStdinBrief names the brief read from stdin.
 	requestStdinBrief = "brief.md"
@@ -116,15 +115,17 @@ var (
 // Request is one request on a live project, named by its ticket key. The
 // kit never calls the ticket tracker: the user moves the ticket there.
 type Request struct {
-	Key        string    `json:"key" yaml:"key"`
-	Title      string    `json:"title,omitempty" yaml:"title,omitempty"`
-	Class      string    `json:"class,omitempty" yaml:"class,omitempty"`
-	Route      string    `json:"route,omitempty" yaml:"route,omitempty"`
-	Initiative string    `json:"initiative,omitempty" yaml:"initiative,omitempty"`
-	Status     string    `json:"status" yaml:"status"`
-	Source     string    `json:"source,omitempty" yaml:"source,omitempty"`
-	Opened     time.Time `json:"opened,omitzero" yaml:"opened,omitempty"`
-	Branch     string    `json:"branch,omitempty" yaml:"branch,omitempty"`
+	Key        string `json:"key" yaml:"key"`
+	Title      string `json:"title,omitempty" yaml:"title,omitempty"`
+	Class      string `json:"class,omitempty" yaml:"class,omitempty"`
+	Route      string `json:"route,omitempty" yaml:"route,omitempty"`
+	Initiative string `json:"initiative,omitempty" yaml:"initiative,omitempty"`
+	Status     string `json:"status" yaml:"status"`
+	// Card is the repository path given to the latest work runner.
+	Card   string    `json:"card,omitempty" yaml:"-"`
+	Source string    `json:"source,omitempty" yaml:"source,omitempty"`
+	Opened time.Time `json:"opened,omitzero" yaml:"opened,omitempty"`
+	Branch string    `json:"branch,omitempty" yaml:"branch,omitempty"`
 	// Release is the release that shipped the request, as release notes
 	// recorded it; nil for a request not released, or released before the
 	// kit recorded it.
@@ -162,11 +163,29 @@ func (q Request) LastTask() string {
 	return q.Tasks[len(q.Tasks)-1]
 }
 
-// RequestCardPath is where the card of request key is committed.
-func RequestCardPath(key string) string { return RequestsDir + "/" + key + ".md" }
+// RequestLayout is the request folder recorded in the process standard.
+// Its zero value uses the default folder.
+type RequestLayout struct{ dir string }
 
-// RequestBriefDir is the git-ignored folder of request key's original brief.
-func RequestBriefDir(key string) string { return RequestOriginalDir + "/" + key }
+func requestLayout(values map[string]string) (RequestLayout, error) {
+	v := values[RequestsKey]
+	it, _ := ProcessItemByKey(RequestsKey)
+	if err := checkProcessValue(it, v); err != nil {
+		return RequestLayout{}, err
+	}
+	return RequestLayout{dir: v}, nil
+}
+
+// Dir is where new request cards are committed.
+func (l RequestLayout) Dir() string { return firstOf(l.dir, RequestsDir) }
+
+// RequestCardPath is where a new card for key is committed.
+func (l RequestLayout) RequestCardPath(key string) string { return l.Dir() + "/" + key + ".md" }
+
+func (l RequestLayout) originalDir() string { return l.Dir() + "/original" }
+
+// RequestBriefDir is the git-ignored folder of key's original brief.
+func (l RequestLayout) RequestBriefDir(key string) string { return l.originalDir() + "/" + key }
 
 // requestOpen reports whether a request still waits on work or a decision.
 func requestOpen(status string) bool {
@@ -358,11 +377,20 @@ func OpenRequest(ctx context.Context, s *state.Store, p state.Project, o Request
 	if err := checkRequestOptions(&o); err != nil {
 		return RequestOpened{}, err
 	}
+	unlock, err := s.LockProject(p.Name, "checkout")
+	if err != nil {
+		return RequestOpened{}, err
+	}
+	defer unlock()
 	values, err := CommittedProcess(ctx, p.Path)
 	if err != nil {
 		return RequestOpened{}, fmt.Errorf("read %s for the project's ticket pattern: %w", ProcessPath, err)
 	}
 	if err := CheckRequestKey(values, o.Key); err != nil {
+		return RequestOpened{}, err
+	}
+	layout, err := requestLayout(values)
+	if err != nil {
 		return RequestOpened{}, err
 	}
 	if err := checkNewRequest(rec, o); err != nil {
@@ -376,11 +404,12 @@ func OpenRequest(ctx context.Context, s *state.Store, p state.Project, o Request
 	if err != nil {
 		return RequestOpened{}, err
 	}
-	if err := checkBriefFolder(p.Path, o.Key); err != nil {
+	dir := layout.RequestBriefDir(o.Key)
+	if err := checkBriefFolder(p.Path, dir, o.Key); err != nil {
 		return RequestOpened{}, err
 	}
-	rel := path.Join(RequestBriefDir(o.Key), name)
-	if err := keepIgnored(ctx, p.Path, rel); err != nil {
+	rel := path.Join(dir, name)
+	if err := keepIgnored(ctx, p.Path, layout.originalDir(), rel); err != nil {
 		return RequestOpened{}, err
 	}
 	if err := writeNew(p.Path, rel, brief, 0o600); err != nil {
@@ -511,26 +540,14 @@ func BriefName(file string) string {
 // a folder on its way is a symbolic link, which could lead the brief out
 // of the repository's ignore rules, or when an earlier attempt left files
 // in the brief's folder, naming them.
-func checkBriefFolder(root, key string) error {
-	dir := RequestBriefDir(key)
-	parts := strings.Split(dir, "/")
-	for i := range parts {
-		rel := strings.Join(parts[:i+1], "/")
-		info, err := os.Lstat(filepath.Join(root, rel))
-		if os.IsNotExist(err) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("check %s: %w", rel, err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%s in %s is a symbolic link; the kit keeps request briefs only in real folders of the repository, so replace the link with a folder, then run project request again", rel, root)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("%s in %s is a file, not a folder; move it away, then run project request again", rel, root)
-		}
+func checkBriefFolder(root, dir, key string) error {
+	if err := checkRequestFolders(root, dir); err != nil {
+		return err
 	}
 	entries, err := os.ReadDir(filepath.Join(root, dir))
+	if os.IsNotExist(err) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("read %s: %w", dir, err)
 	}
@@ -545,11 +562,34 @@ func checkBriefFolder(root, key string) error {
 		strings.Join(left, ", "), key, "rm "+shellCommand(left))
 }
 
+// checkRequestFolders refuses existing files and symbolic links along dir.
+func checkRequestFolders(root, dir string) error {
+	parts := strings.Split(dir, "/")
+	for i := range parts {
+		rel := strings.Join(parts[:i+1], "/")
+		info, err := os.Lstat(filepath.Join(root, rel))
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("check %s: %w", rel, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s in %s is a symbolic link; requests need real folders of the repository, so replace the link with a folder, then retry", rel, root)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s in %s is a file, not a folder; move it away, then retry", rel, root)
+		}
+	}
+	return nil
+}
+
 // keepIgnored makes git ignore the original briefs of root's requests
 // through the repository's info/exclude, which no commit carries, then
 // checks that git ignores rel, before the brief is written. A rule of the
 // repository that lets the folder in is refused, not overridden.
-func keepIgnored(ctx context.Context, root, rel string) error {
+func keepIgnored(ctx context.Context, root, original, rel string) error {
+	excludeLine := "/" + original + "/"
 	exclude, err := git(ctx, root, "rev-parse", "--git-path", "info/exclude")
 	if err != nil {
 		return err
@@ -563,11 +603,11 @@ func keepIgnored(ctx context.Context, root, rel string) error {
 		return fmt.Errorf("read %s: %w", exclude, err)
 	}
 	added := false
-	if !slices.Contains(strings.Split(string(data), "\n"), requestExcludeLine) {
+	if !slices.Contains(strings.Split(string(data), "\n"), excludeLine) {
 		if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
 			return fmt.Errorf("create %s: %w", filepath.Dir(exclude), err)
 		}
-		if err := appendLine(exclude, data, requestExcludeLine); err != nil {
+		if err := appendLine(exclude, data, excludeLine); err != nil {
 			return err
 		}
 		added = true
@@ -948,12 +988,22 @@ func firstOf(values ...string) string {
 // reads: the request, where its brief and card are, the card template,
 // the project's review.paths, its base branch and the requests whose work
 // was merged or released, which the runner checks for a patch storm.
-func RequestStageData(ctx context.Context, d *StageData, root string, rec Record, q Request) error {
+func RequestStageData(ctx context.Context, d *StageData, root string, rec Record, q Request, brief string) error {
 	card, err := skill.Files.ReadFile(requestCardTemplate)
 	if err != nil {
 		return fmt.Errorf("read the request card template: %w", err)
 	}
-	d.Request, d.RequestBrief, d.RequestCard = q.Key, RequestBriefDir(q.Key), RequestCardPath(q.Key)
+	values, err := CommittedProcess(ctx, root)
+	if err != nil {
+		return err
+	}
+	layout, err := requestLayout(values)
+	if err != nil {
+		return err
+	}
+	d.Request, d.RequestBrief = q.Key, path.Dir(brief)
+	base, _ := liveBase(ctx, root, rec.Name, values)
+	d.RequestCard = newRequestCards(ctx, root, layout, base).find(ctx, q, true).rel
 	d.CardTemplate = fenced("markdown", strings.TrimSpace(string(card)))
 	facts := []string{
 		"key: " + q.Key, "title: " + orDash(q.Title), "source: " + orDash(q.Source),
@@ -963,14 +1013,12 @@ func RequestStageData(ctx context.Context, d *StageData, root string, rec Record
 		redact.Secrets(strings.Join(facts, "\n")))
 	d.ReviewPaths = "none recorded"
 	d.DefaultBranch = "origin/HEAD"
-	if values, err := CommittedProcess(ctx, root); err == nil {
-		it, _ := ProcessItemByKey("review.paths")
-		if v := strings.TrimSpace(values["review.paths"]); v != "" && checkGlobList(it, v) == nil {
-			d.ReviewPaths = v
-		}
-		if b, err := liveBase(ctx, root, rec.Name, values); err == nil {
-			d.DefaultBranch = b
-		}
+	it, _ := ProcessItemByKey("review.paths")
+	if v := strings.TrimSpace(values["review.paths"]); v != "" && checkGlobList(it, v) == nil {
+		d.ReviewPaths = v
+	}
+	if base != "" {
+		d.DefaultBranch = base
 	}
 	var done []string
 	for _, r := range rec.Requests {

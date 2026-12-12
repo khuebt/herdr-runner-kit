@@ -467,6 +467,13 @@ var kitWrittenFiles = []string{"files.backlog", "files.changelog"}
 // shows.
 func liveWriteRules(ctx context.Context, root string, values map[string]string) writeRules {
 	w := writeRules{Dirs: []string{"handbook/"}}
+	legacy := (RequestLayout{}).originalDir() + "/"
+	w.Never = append(w.Never, legacy)
+	layout, _ := requestLayout(values)
+	original := layout.originalDir() + "/"
+	if original != legacy {
+		w.Never = append(w.Never, original)
+	}
 	var recorded []string
 	for _, it := range Checklist {
 		if it.Kind != KindFile {
@@ -477,7 +484,7 @@ func liveWriteRules(ctx context.Context, root string, values map[string]string) 
 			continue
 		}
 		v := strings.TrimSpace(values[it.Key])
-		safe := safeRecordedPath(it, v)
+		safe := safeRecordedPath(it, v) && !underDir(v, original)
 		if safe && !slices.Contains(recorded, v) {
 			recorded = append(recorded, v)
 		}
@@ -511,7 +518,7 @@ func liveWriteRules(ctx context.Context, root string, values map[string]string) 
 // guardedFolders are folders a recorded path never opens to a runner: git's
 // own, the agent folders and the original briefs of the project and of
 // its requests, which stay on this machine.
-var guardedFolders = []string{".git/", ".claude/", ".codex/", ".agents/", BriefDir + "/", "handbook/product/requests/original/"}
+var guardedFolders = []string{".git/", ".claude/", ".codex/", ".agents/", BriefDir + "/", (RequestLayout{}).originalDir() + "/"}
 
 // safeRecordedPath reports whether v, the value of file item it, is a plain
 // path the process standard accepts, fit to be put into the rules: a
@@ -528,6 +535,7 @@ func plainRecordedPath(v string) bool {
 		return !unicode.IsPrint(r) || unicode.IsSpace(r) || strings.ContainsRune("`*?[]{}:", r)
 	})
 	return v != "" && plain &&
+		!slices.ContainsFunc(strings.Split(v, "/"), func(part string) bool { return strings.EqualFold(part, ".git") }) &&
 		!slices.ContainsFunc(guardedFolders, func(dir string) bool { return underDir(v, dir) })
 }
 

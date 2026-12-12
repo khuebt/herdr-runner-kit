@@ -180,7 +180,8 @@ func (r *Runner) requestMerged(ctx context.Context, it CleanupItem) {
 	if !project.RequestWorkTask(t) || t.Status != task.Done {
 		return
 	}
-	base, at := it.base, ""
+	base := it.base
+	var checked []string
 	if b := t.Worktree.Base; b != "" && b != it.base && "origin/"+b != it.base {
 		base = b
 		if gitOut(ctx, t.RepoRoot, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+b) != "" {
@@ -192,14 +193,16 @@ func (r *Runner) requestMerged(ctx context.Context, it CleanupItem) {
 		}
 		if c := gitOut(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); c != "" {
 			if ok, _ := merged(ctx, dir, c, base); ok {
-				at = c
+				checked = []string{c}
 			}
 		}
-	} else if checked := it.checked(); it.Verdict == Merged && len(checked) > 0 {
-		at = checked[0]
+	} else if it.Verdict == Merged {
+		checked = it.checked()
 	}
-	if at != "" {
-		project.RequestWorkMerged(ctx, r.Store, t, base, at, time.Now())
+	for _, at := range checked {
+		if project.RequestWorkMerged(ctx, r.Store, t, base, at, time.Now()) {
+			break
+		}
 	}
 }
 

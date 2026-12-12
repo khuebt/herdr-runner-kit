@@ -426,7 +426,7 @@ func TestLiveCommitsCarryTheBranchTicket(t *testing.T) {
 	writeFile(t, dir, ProcessPath, string(data))
 	run(t, dir, "commit", "-q", "-am", "docs: branch pattern")
 	addRequests(t, s, Request{Key: "GCD-31", Title: "Later", Status: RequestBacklog, Opened: requestAt})
-	writeFile(t, dir, RequestCardPath("GCD-31"), cardText("GCD-31", "internal"))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-31"), cardText("GCD-31", "internal"))
 
 	// A branch the pattern names gives its ticket, never the discovery one.
 	run(t, dir, "switch", "-q", "-c", "GCD-25-release-notes")
@@ -446,7 +446,7 @@ func TestLiveCommitsCarryTheBranchTicket(t *testing.T) {
 	// format places a key.
 	run(t, dir, "switch", "-q", "-c", "chore/backlog")
 	addRequests(t, s, Request{Key: "GCD-32", Title: "Later too", Status: RequestBacklog, Opened: requestAt})
-	writeFile(t, dir, RequestCardPath("GCD-32"), cardText("GCD-32", "internal"))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-32"), cardText("GCD-32", "internal"))
 	if _, err := SyncRequests(context.Background(), s, "demo-app"); err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +495,7 @@ func TestLiveCommitCarriesTheKeyOfAnAnnotatedBranchPattern(t *testing.T) {
 	writeFile(t, dir, ProcessPath, string(data))
 	run(t, dir, "commit", "-q", "-am", "docs: branch pattern")
 	addRequests(t, s, Request{Key: "GCD-31", Title: "Later", Status: RequestBacklog, Opened: requestAt})
-	writeFile(t, dir, RequestCardPath("GCD-31"), cardText("GCD-31", "internal"))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-31"), cardText("GCD-31", "internal"))
 	run(t, dir, "switch", "-q", "-c", "GCD-25-release-notes")
 	if _, err := SyncRequests(context.Background(), s, "demo-app"); err != nil {
 		t.Fatal(err)

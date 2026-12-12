@@ -81,7 +81,7 @@ func TestOpenRequestKeepsTheBriefIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := RequestOriginalDir + "/GCD-25/brief.md"
+	want := (RequestLayout{}).originalDir() + "/GCD-25/brief.md"
 	if opened.Brief != want {
 		t.Fatalf("brief at %s, want %s", opened.Brief, want)
 	}
@@ -91,7 +91,7 @@ func TestOpenRequestKeepsTheBriefIgnored(t *testing.T) {
 	}
 	run(t, dir, "check-ignore", "-q", want)
 	exclude := run(t, dir, "rev-parse", "--git-path", "info/exclude")
-	if ex, _ := os.ReadFile(filepath.Join(dir, exclude)); !strings.Contains(string(ex), "/"+RequestOriginalDir+"/\n") {
+	if ex, _ := os.ReadFile(filepath.Join(dir, exclude)); !strings.Contains(string(ex), "/"+(RequestLayout{}).originalDir()+"/\n") {
 		t.Errorf("info/exclude lacks the request briefs:\n%s", ex)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".gitignore")); !os.IsNotExist(err) {
@@ -117,10 +117,10 @@ func TestOpenRequestKeepsTheBriefIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 	opened, err = openRequest(s, p, "GCD-26", func(o *RequestOptions) { o.BriefText, o.BriefFile = "", brief })
-	if err != nil || opened.Brief != RequestOriginalDir+"/GCD-26/brief.docx" {
+	if err != nil || opened.Brief != (RequestLayout{}).originalDir()+"/GCD-26/brief.docx" {
 		t.Fatalf("brief file: %+v %v", opened, err)
 	}
-	if ex, _ := os.ReadFile(filepath.Join(dir, exclude)); strings.Count(string(ex), RequestOriginalDir) != 1 {
+	if ex, _ := os.ReadFile(filepath.Join(dir, exclude)); strings.Count(string(ex), (RequestLayout{}).originalDir()) != 1 {
 		t.Errorf("info/exclude holds the request briefs more than once:\n%s", ex)
 	}
 	run(t, dir, "add", "-A")
@@ -164,7 +164,7 @@ func TestOpenRequestRefusals(t *testing.T) {
 	if recordJSON(t, s) != before {
 		t.Error("a refused request changed the record")
 	}
-	if _, err := os.Stat(filepath.Join(dir, RequestBriefDir("GCD-7"))); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, (RequestLayout{}).RequestBriefDir("GCD-7"))); !os.IsNotExist(err) {
 		t.Errorf("a refused request left its brief folder: %v", err)
 	}
 }
@@ -201,11 +201,11 @@ func TestOpenRequestBriefFolderChecks(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, RequestsDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(dir, RequestOriginalDir)); err != nil {
+	if err := os.Symlink(outside, filepath.Join(dir, (RequestLayout{}).originalDir())); err != nil {
 		t.Fatal(err)
 	}
 	_, err := openRequest(s, p, "GCD-25")
-	if err == nil || !strings.Contains(err.Error(), RequestOriginalDir+" in "+dir+" is a symbolic link") {
+	if err == nil || !strings.Contains(err.Error(), (RequestLayout{}).originalDir()+" in "+dir+" is a symbolic link") {
 		t.Errorf("symlinked brief folder: %v", err)
 	}
 	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
@@ -214,14 +214,14 @@ func TestOpenRequestBriefFolderChecks(t *testing.T) {
 	if got, _ := os.ReadFile(exclude); string(got) != string(excluded) {
 		t.Errorf("info/exclude changed by a refused request:\n%s", got)
 	}
-	if err := os.Remove(filepath.Join(dir, RequestOriginalDir)); err != nil {
+	if err := os.Remove(filepath.Join(dir, (RequestLayout{}).originalDir())); err != nil {
 		t.Fatal(err)
 	}
 
 	// A brief left by an earlier attempt is named with the command that
 	// deletes it.
-	left := filepath.Join(dir, RequestBriefDir("GCD-25"), "brief.pdf")
-	writeFile(t, dir, RequestBriefDir("GCD-25")+"/brief.pdf", "old")
+	left := filepath.Join(dir, (RequestLayout{}).RequestBriefDir("GCD-25"), "brief.pdf")
+	writeFile(t, dir, (RequestLayout{}).RequestBriefDir("GCD-25")+"/brief.pdf", "old")
 	_, err = openRequest(s, p, "GCD-25")
 	if err == nil || !strings.Contains(err.Error(), "an earlier attempt left "+left+" behind, and the record holds no request GCD-25; delete it (rm "+left+")") {
 		t.Errorf("leftover brief: %v", err)
@@ -240,7 +240,7 @@ func TestOpenRequestBriefFolderChecks(t *testing.T) {
 func TestOpenRequestRefusesABriefGitWouldTrack(t *testing.T) {
 	s, p, dir := requestProject(t)
 	// The repository's own rule outranks info/exclude.
-	writeFile(t, dir, ".gitignore", "!/"+RequestOriginalDir+"/\n")
+	writeFile(t, dir, ".gitignore", "!/"+(RequestLayout{}).originalDir()+"/\n")
 	run(t, dir, "add", ".gitignore")
 	run(t, dir, "commit", "-q", "-m", "chore: track briefs")
 	before := recordJSON(t, s)
@@ -252,10 +252,10 @@ func TestOpenRequestRefusesABriefGitWouldTrack(t *testing.T) {
 		t.Error("the refused request changed the record")
 	}
 	exclude := filepath.Join(dir, run(t, dir, "rev-parse", "--git-path", "info/exclude"))
-	if got, _ := os.ReadFile(exclude); strings.Contains(string(got), RequestOriginalDir) {
+	if got, _ := os.ReadFile(exclude); strings.Contains(string(got), (RequestLayout{}).originalDir()) {
 		t.Errorf("the refused request left its line in info/exclude:\n%s", got)
 	}
-	if _, err := os.Stat(filepath.Join(dir, RequestBriefDir("GCD-25"), "brief.md")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, (RequestLayout{}).RequestBriefDir("GCD-25"), "brief.md")); !os.IsNotExist(err) {
 		t.Errorf("the brief was written though git would track it: %v", err)
 	}
 	if st := run(t, dir, "status", "--porcelain"); st != "" {
@@ -285,7 +285,7 @@ func TestOpenRequestFromBacklogAndDrop(t *testing.T) {
 	if len(rec.Requests) != 0 || rec.Backlog[0].Status != BacklogOpen || rec.Backlog[0].To != "" {
 		t.Fatalf("after the drop: %+v %+v", rec.Requests, rec.Backlog)
 	}
-	if _, err := os.Stat(filepath.Join(dir, RequestBriefDir("GCD-30"))); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, (RequestLayout{}).RequestBriefDir("GCD-30"))); !os.IsNotExist(err) {
 		t.Errorf("the dropped request kept its brief: %v", err)
 	}
 	// Taken in again after the drop, the request starts a runner this time.
@@ -600,7 +600,7 @@ func TestRequestStageRender(t *testing.T) {
 	}
 	rec := load(t, s)
 	data := NewStageData(rec, dir, Tools{}, "", requestAt)
-	if err := RequestStageData(context.Background(), &data, dir, rec, rec.Requests[0]); err != nil {
+	if err := RequestStageData(context.Background(), &data, dir, rec, rec.Requests[0], (RequestLayout{}).RequestBriefDir("GCD-25")+"/brief.md"); err != nil {
 		t.Fatal(err)
 	}
 	stage := mustStage(t, RequestStage)
@@ -613,7 +613,7 @@ func TestRequestStageRender(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Request GCD-25 for live project demo-app",
-		RequestOriginalDir + "/GCD-25/",
+		(RequestLayout{}).originalDir() + "/GCD-25/",
 		"/ak:scout",
 		"review.paths: migrations/**, src/auth/**",
 		"merged or released so far are GCD-20.",
@@ -784,7 +784,7 @@ func TestRequestBriefNeverReachesACommitPoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := run(t, dir, "log", "--name-only", "--format=", "-1")
-	if strings.Contains(files, RequestOriginalDir) {
+	if strings.Contains(files, (RequestLayout{}).originalDir()) {
 		t.Errorf("the records commit holds a brief:\n%s", files)
 	}
 	out, err := exec.Command("git", "-C", dir, "ls-files", "--", RequestsDir).Output()

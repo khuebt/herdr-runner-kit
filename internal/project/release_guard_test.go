@@ -61,7 +61,7 @@ func TestReleaseNotesRecordsTheReleaseOfEveryRequest(t *testing.T) {
 	for i := 100; i < 140; i++ {
 		key := fmt.Sprintf("GCD-%d", i)
 		reqs = append(reqs, Request{Key: key, Title: "Change " + key, Status: RequestMerged, Opened: requestAt})
-		writeFile(t, dir, RequestCardPath(key), cardText(key, fmt.Sprintf("Change number %d.", i)))
+		writeFile(t, dir, (RequestLayout{}).RequestCardPath(key), cardText(key, fmt.Sprintf("Change number %d.", i)))
 	}
 	addRequests(t, s, reqs...)
 	run(t, dir, "add", RequestsDir)
@@ -252,13 +252,13 @@ func TestReleaseNotesRefusesBeforeWriting(t *testing.T) {
 	run(t, dir, "commit", "-q", "-m", "docs: linked changelog")
 	refused("changelog through a link", "CHANGELOG.md is not a regular file")
 
-	run(t, dir, "rm", "-q", RequestCardPath("GCD-9"))
-	if err := os.Symlink("GCD-10.md", filepath.Join(dir, RequestCardPath("GCD-9"))); err != nil {
+	run(t, dir, "rm", "-q", (RequestLayout{}).RequestCardPath("GCD-9"))
+	if err := os.Symlink("GCD-10.md", filepath.Join(dir, (RequestLayout{}).RequestCardPath("GCD-9"))); err != nil {
 		t.Fatal(err)
 	}
-	run(t, dir, "add", RequestCardPath("GCD-9"))
+	run(t, dir, "add", (RequestLayout{}).RequestCardPath("GCD-9"))
 	run(t, dir, "commit", "-q", "-m", "docs: linked card")
-	refused("card through a link", RequestCardPath("GCD-9")+" is committed as something other than a regular file")
+	refused("card through a link", (RequestLayout{}).RequestCardPath("GCD-9")+" is committed as something other than a regular file")
 
 	commitCard(t, dir, "GCD-9", "Call +84 912 345 678 for the new search.")
 	refused("contact details in a line", "the changelog line of GCD-9 looks like it holds personal contact details")
@@ -276,7 +276,7 @@ func TestReleaseNotesRefusesBeforeWriting(t *testing.T) {
 		t.Error("an ignored changelog was written")
 	}
 
-	for _, bad := range []string{"package.json", BacklogPath, ProcessPath, RequestCardPath("GCD-9")} {
+	for _, bad := range []string{"package.json", BacklogPath, ProcessPath, (RequestLayout{}).RequestCardPath("GCD-9")} {
 		setProcessValue(t, dir, "files.changelog", bad)
 		refused("changelog "+bad, "release notes writes no such changelog")
 	}
@@ -288,7 +288,7 @@ func TestChangelogPathMustBeAChangelog(t *testing.T) {
 		"CHANGELOG.md": "", "docs/changes.markdown": "", "HISTORY.MD": "",
 		"package.json": "want a markdown file", ".github/workflows/ci.yml": "want a markdown file",
 		BacklogPath: "for another purpose", SnapshotPath: "for another purpose", ProcessPath: "for another purpose",
-		RequestCardPath("GCD-1"): "for another purpose",
+		(RequestLayout{}).RequestCardPath("GCD-1"): "for another purpose",
 	} {
 		err := checkProcessValue(it, v)
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
@@ -330,8 +330,8 @@ func TestSyncRequestsRefusals(t *testing.T) {
 			t.Errorf("%s changed the record, the checkout or HEAD", what)
 		}
 	}
-	card := filepath.Join(dir, RequestCardPath("GCD-31"))
-	writeFile(t, dir, RequestCardPath("GCD-31"), cardText("GCD-31", "internal"))
+	card := filepath.Join(dir, (RequestLayout{}).RequestCardPath("GCD-31"))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-31"), cardText("GCD-31", "internal"))
 
 	run(t, dir, "switch", "-q", "--detach", "HEAD")
 	refused("detached HEAD", "detached HEAD")
@@ -349,9 +349,9 @@ func TestSyncRequestsRefusals(t *testing.T) {
 	}
 
 	// A card already in the checkout is checked as a draft is.
-	writeFile(t, dir, RequestCardPath("GCD-31"), cardText("GCD-35", "internal"))
-	refused("card of another key", `the card `+RequestCardPath("GCD-31")+` names key "GCD-35", not GCD-31`)
-	writeFile(t, dir, RequestCardPath("GCD-31"), cardText("GCD-31", "Write to lan@example.com."))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-31"), cardText("GCD-35", "internal"))
+	refused("card of another key", `the card `+(RequestLayout{}).RequestCardPath("GCD-31")+` names key "GCD-35", not GCD-31`)
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-31"), cardText("GCD-31", "Write to lan@example.com."))
 	refused("card with contact details", "looks like it holds personal contact details")
 	if err := os.Remove(card); err != nil {
 		t.Fatal(err)

@@ -73,6 +73,9 @@ type RequestStart struct {
 	Branch, Base string
 	// Draft is the absolute path of the card the request runner drafted.
 	Draft string
+	// Card is where the runner will commit its card.
+	Card     string
+	cardWork workCard
 	// Notes are for the main session.
 	Notes []string
 	By    string
@@ -154,17 +157,6 @@ func StartRequest(ctx context.Context, s *state.Store, p state.Project, o Reques
 	if err := checkReady(*nq); err != nil {
 		return RequestStart{}, fmt.Errorf("%w; or record them first: hrk project request set %s ready --class <class> --route <route> --project %s", err, q.Key, p.Name)
 	}
-	if st.Draft, err = draftCard(s, drafter, q.Key); err != nil {
-		return RequestStart{}, err
-	}
-	card, err := os.ReadFile(st.Draft)
-	if err != nil {
-		return RequestStart{}, fmt.Errorf("read the draft card of %s: %w", q.Key, err)
-	}
-	// The card is committed by the work's first step.
-	if err := checkNoSecrets(map[string]string{"the draft card " + st.Draft: string(card)}); err != nil {
-		return RequestStart{}, fmt.Errorf("%w; ask the request runner %s to rewrite the card without it (hrk send %s), then start again", err, drafter.ID, drafter.ID)
-	}
 	values, err := CommittedProcess(ctx, p.Path)
 	if err != nil {
 		return RequestStart{}, fmt.Errorf("read %s for the branch pattern, base branch and review paths: %w", ProcessPath, err)
@@ -172,10 +164,44 @@ func StartRequest(ctx context.Context, s *state.Store, p state.Project, o Reques
 	if st.Base, err = liveBase(ctx, p.Path, p.Name, values); err != nil {
 		return RequestStart{}, err
 	}
+	layout, err := requestLayout(values)
+	if err != nil {
+		return RequestStart{}, err
+	}
+	if err := layout.checkIgnored(ctx, p.Path); err != nil {
+		return RequestStart{}, err
+	}
+	lookup := newRequestCards(ctx, p.Path, layout, st.Base)
+	existing := lookup.find(ctx, *q, true)
+	st.Card = existing.rel
+	var card []byte
+	st.cardWork, card, err = lookup.forWork(ctx, existing, q.Key, st.Base)
+	if err != nil {
+		return RequestStart{}, err
+	}
+	if existing.ref == workingCard && !st.cardWork.keep {
+		st.Draft = filepath.Join(p.Path, st.Card)
+	}
+	if existing.ref == "" && !st.cardWork.keep {
+		if st.Draft, err = draftCard(s, drafter, q.Key); err != nil {
+			return RequestStart{}, err
+		}
+		card, err = os.ReadFile(st.Draft)
+		if err != nil {
+			return RequestStart{}, fmt.Errorf("read the draft card of %s: %w", q.Key, err)
+		}
+		// The card is committed by the work's first step.
+		if err := checkNoSecrets(map[string]string{"the draft card " + st.Draft: string(card)}); err != nil {
+			return RequestStart{}, fmt.Errorf("%w; ask the request runner %s to rewrite the card without it (hrk send %s), then start again", err, drafter.ID, drafter.ID)
+		}
+	}
+	if existing.ref != "" && existing.rel != layout.RequestCardPath(q.Key) {
+		st.Notes = append(st.Notes, fmt.Sprintf("note: reusing %s's existing card at %s from %s", q.Key, st.Card, existing.ref))
+	}
 	if st.Branch, err = requestBranch(values, o, *nq); err != nil {
 		return RequestStart{}, err
 	}
-	if w := unmergedCard(ctx, p.Path, st.Base, q.Key); w != "" {
+	if w := unmergedCard(ctx, p.Path, st.Base, st.Card); w != "" {
 		st.Notes = append(st.Notes, w)
 	}
 	if localBranch(ctx, p.Path, st.Branch) {
@@ -219,8 +245,7 @@ func StartRequest(ctx context.Context, s *state.Store, p state.Project, o Reques
 // request's card on a side branch: the runner, cut from base, commits the
 // card too, so the two branches meet in an add/add conflict on it. It is
 // "" when base holds the card or no local branch commits it.
-func unmergedCard(ctx context.Context, root, base, key string) string {
-	rel := RequestCardPath(key)
+func unmergedCard(ctx context.Context, root, base, rel string) string {
 	if refHolding(ctx, root, rel, base) != "" {
 		return ""
 	}
@@ -232,8 +257,9 @@ func unmergedCard(ctx context.Context, root, base, key string) string {
 	if out, err := git(ctx, root, "branch", "--format=%(refname:short)", "--contains", sha); err == nil && out != "" {
 		branch = "branch " + strings.Fields(out)[0]
 	}
-	return fmt.Sprintf("warning: %s commits %s, as request sync does, and %s does not hold it yet; this runner, cut from %s, commits the card too, so the two meet in an add/add conflict on it. To avoid it, merge that branch into %s before starting a synced request; now, once this runner's branch is merged into %s, resolve the conflict where git reports it with the base's card: git checkout %s -- %s, then git add %s and finish the merge",
-		branch, rel, base, base, base, base, base, rel, rel)
+	arg := shellCommand([]string{rel})
+	return fmt.Sprintf("warning: %s commits %s, as request sync does, and %s does not hold it yet; this runner, cut from %s, commits the card too, so the two meet in an add/add conflict on it. To avoid it, merge that branch into %s before starting a synced request; now, once this runner's branch is merged into %s, resolve the conflict where git reports it with the base's card: git checkout %s -- %s, then git add -- %s and finish the merge",
+		branch, rel, base, base, base, base, base, arg, arg)
 }
 
 // startReport checks that request q may start and returns its request
@@ -523,6 +549,7 @@ func SetRequestWork(s *state.Store, name string, st RequestStart, taskID, review
 			return err
 		}
 		q.Tasks = append(q.Tasks, taskID)
+		q.Card = st.Card
 		if q.Starting == st.token {
 			q.Starting = ""
 		}
@@ -534,11 +561,13 @@ func SetRequestWork(s *state.Store, name string, st RequestStart, taskID, review
 
 // requestWork is what the prompt of a request's work runner reads.
 type requestWork struct {
-	Key, Project, Class, Route     string
-	Kind, Branch, Base             string
-	Draft, DraftArg, Card, CardDir string
-	Review                         bool
-	Notes                          string
+	Key, Project, Class, Route              string
+	Kind, Branch, Base                      string
+	Draft, DraftArg, Card, CardArg, CardDir string
+	CardSource                              string
+	KeepCard                                bool
+	Review                                  bool
+	Notes                                   string
 	// PhaseID, Initiative, Epic, Pack and PhaseAfter describe the phase of
 	// an initiative the work is, when it is one.
 	PhaseID, Initiative, Epic, Pack, PhaseAfter string
@@ -557,7 +586,9 @@ func RequestWorkPrompt(h task.Harness, project string, st RequestStart, notes st
 	data := requestWork{
 		Key: q.Key, Project: project, Class: q.Class, Route: q.Route,
 		Kind: st.Kind, Branch: st.Branch, Base: st.Base, Review: st.Review,
-		Draft: st.Draft, DraftArg: shellCommand([]string{st.Draft}), Card: RequestCardPath(q.Key), CardDir: RequestsDir,
+		Draft: st.Draft, DraftArg: shellCommand([]string{st.Draft}), Card: st.Card,
+		CardSource: st.cardWork.source, KeepCard: st.cardWork.keep,
+		CardArg: shellCommand([]string{st.Card}), CardDir: shellCommand([]string{path.Dir(st.Card)}),
 	}
 	if ph := st.Phase; ph != nil {
 		data.PhaseID, data.Initiative, data.Epic, data.Pack, data.PhaseAfter = ph.ID, ph.Initiative, ph.Epic, ph.Pack, strings.Join(ph.After, ", ")
@@ -613,26 +644,54 @@ func RequestWorkDone(s *state.Store, t *task.Task) (string, error) {
 // RequestWorkMerged moves the request whose work runner t is done to
 // merged, once cleanup found commit at of t's branch merged into base, and
 // reports whether it did. A commit without the request's card at
-// handbook/product/requests/<KEY>.md holds none of the work, as a branch
+// its configured or legacy path holds none of the work, as a branch
 // with no commit of its own, which counts as merged, so it moves nothing.
 func RequestWorkMerged(ctx context.Context, s *state.Store, t *task.Task, base, at string, now time.Time) bool {
 	if !RequestWorkTask(t) || t.Status != task.Done || at == "" {
 		return false
 	}
-	if _, err := git(ctx, t.RepoRoot, "cat-file", "-e", at+":"+RequestCardPath(t.Ticket)); err != nil {
-		return false
-	}
+	lookup := newRequestCards(ctx, t.RepoRoot, RequestLayout{}, "")
+	lookup.addLayoutAt(ctx, "HEAD")
+	lookup.addLayoutAt(ctx, at)
+	lookup.addLayoutAt(ctx, base)
 	moved := false
 	_, err := Update(s, t.Project, func(rec *Record) error {
 		q, err := findRequest(rec, t.Ticket)
 		if err != nil || q.Status != RequestInReview || q.LastTask() != t.ID {
 			return errUnchangedRecord
 		}
+		paths := lookup.paths(*q)
+		if i := slices.Index(paths, q.Card); i > 0 {
+			paths[0], paths[i] = paths[i], paths[0]
+		}
+		card := lookup.at(ctx, q.Key, at, paths)
+		if card.ref == "" && t.Worktree != nil && t.Worktree.Path != "" {
+			// Older tasks recorded the card only in their done report.
+			for _, output := range t.Outputs {
+				rel, err := filepath.Rel(t.Worktree.Path, output)
+				if err != nil || !filepath.IsLocal(rel) || filepath.Base(rel) != q.Key+".md" {
+					continue
+				}
+				rel = filepath.ToSlash(rel)
+				if _, err := requestLayout(map[string]string{RequestsKey: path.Dir(rel)}); err != nil {
+					continue
+				}
+				card = lookup.at(ctx, q.Key, at, []string{rel})
+				if card.ref != "" {
+					break
+				}
+			}
+		}
+		if card.ref == "" {
+			return errUnchangedRecord
+		}
+		q.Card = card.rel
 		q.Status, moved = RequestMerged, true
-		rec.Decisions = append(rec.Decisions, Decision{
-			At:   stamp(now),
-			Text: fmt.Sprintf("request %s merged: cleanup found branch %s merged into %s", q.Key, branchOf(t), base),
-		})
+		text := fmt.Sprintf("request %s merged: cleanup found branch %s merged into %s", q.Key, branchOf(t), base)
+		if card.rel != (RequestLayout{}).RequestCardPath(q.Key) {
+			text += ", with its card at " + card.rel
+		}
+		rec.Decisions = append(rec.Decisions, Decision{At: stamp(now), Text: text})
 		return nil
 	})
 	return err == nil && moved

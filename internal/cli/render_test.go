@@ -119,3 +119,47 @@ func TestProjectRenderCheckDoesNotCreateState(t *testing.T) {
 		t.Fatalf("render check created the state directory: %v", err)
 	}
 }
+
+func TestProjectRequestSyncRespectsBacklogOwnership(t *testing.T) {
+	r, dir := liveRunner(t)
+	args := []string{"project", "process", "set", "--project", "demo-app"}
+	if _, err := runCLI(append(args, "files.requests=tickets")...); err != nil {
+		t.Fatal(err)
+	}
+	const hand = "<!-- Generated from the project record. Do not edit by hand. -->\n\n# Team backlog\n\n- GCD-25\n- GCD-26\n- GCD-27\n"
+	for _, tc := range []struct{ owner, key string }{{"kit", "GCD-25"}, {"hand", "GCD-26"}, {"off", "GCD-27"}} {
+		t.Run(tc.owner, func(t *testing.T) {
+			if tc.owner != "kit" {
+				if _, err := runCLI(append(args, "render.backlog="+tc.owner)...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.owner == "hand" {
+				commitFiles(t, dir, map[string]string{project.BacklogPath: hand})
+			}
+
+			draftedRequest(t, r, tc.key, nil, "class -> small", "route -> fix")
+			if _, err := runCLI("project", "request", "set", tc.key, "backlog", "--project", "demo-app"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := runCLI("project", "request", "sync", "--project", "demo-app"); err != nil {
+				t.Fatal(err)
+			}
+			backlog := gitIn(t, dir, "show", "HEAD:"+project.BacklogPath)
+			if tc.owner == "kit" {
+				if !strings.Contains(backlog, "[GCD-25](../../tickets/GCD-25.md)") {
+					t.Errorf("kit-owned backlog did not link to the configured card: %s", backlog)
+				}
+			} else if backlog != strings.TrimSpace(hand) {
+				t.Errorf("sync rewrote the %s backlog: %s", tc.owner, backlog)
+			}
+			card := gitIn(t, dir, "show", "HEAD:tickets/"+tc.key+".md")
+			if !strings.Contains(card, "key: "+tc.key) {
+				t.Errorf("wrong card: %s", card)
+			}
+			if out, err := runCLI("project", "render", "--check", "demo-app"); err != nil || !strings.Contains(out, "record files are up to date") {
+				t.Errorf("render check: %s %v", out, err)
+			}
+		})
+	}
+}

@@ -185,8 +185,8 @@ func cardText(key, line string) string {
 
 func commitCard(t *testing.T, dir, key, line string) {
 	t.Helper()
-	writeFile(t, dir, RequestCardPath(key), cardText(key, line))
-	run(t, dir, "add", RequestCardPath(key))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath(key), cardText(key, line))
+	run(t, dir, "add", (RequestLayout{}).RequestCardPath(key))
 	run(t, dir, "commit", "-q", "-m", "docs: card of "+key)
 }
 
@@ -283,9 +283,9 @@ func TestReleaseNotesRefusals(t *testing.T) {
 	// a line in the working tree, or whose committed card has no line, is
 	// named.
 	addRequests(t, s, Request{Key: "GCD-20", Status: RequestMerged})
-	writeFile(t, dir, RequestCardPath("GCD-20"), cardText("GCD-20", "Not committed yet."))
-	writeFile(t, dir, RequestCardPath("GCD-21"), "---\nkey: GCD-21\n---\n## Request\nNo line.\n")
-	run(t, dir, "add", RequestCardPath("GCD-21"))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-20"), cardText("GCD-20", "Not committed yet."))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-21"), "---\nkey: GCD-21\n---\n## Request\nNo line.\n")
+	run(t, dir, "add", (RequestLayout{}).RequestCardPath("GCD-21"))
 	run(t, dir, "commit", "-q", "-m", "docs: card of GCD-21")
 	addRequests(t, s, Request{Key: "GCD-21", Status: RequestMerged})
 	refused("a card without the section", "the committed card of merged request(s) GCD-21 has no \"## Changelog line\" section")
@@ -363,8 +363,8 @@ func TestSyncRequests(t *testing.T) {
 	// in the checkout already, as the user wrote it.
 	tk := requestRunner(t, s, "GCD-31")
 	writeFile(t, filepath.Join(s.TaskDir(tk.ID), "out"), "GCD-31.md", cardText("GCD-31", "internal"))
-	writeFile(t, dir, RequestCardPath("GCD-30"), cardText("GCD-30", "internal"))
-	writeFile(t, dir, RequestCardPath("GCD-33"), cardText("GCD-33", "internal"))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-30"), cardText("GCD-30", "internal"))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-33"), cardText("GCD-33", "internal"))
 
 	before := recordJSON(t, s)
 	head := run(t, dir, "rev-parse", "HEAD")
@@ -374,7 +374,7 @@ func TestSyncRequests(t *testing.T) {
 	if run(t, dir, "rev-parse", "HEAD") != head || recordJSON(t, s) != before {
 		t.Error("a refused sync changed HEAD or the record")
 	}
-	if _, err := os.Stat(filepath.Join(dir, RequestCardPath("GCD-31"))); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, (RequestLayout{}).RequestCardPath("GCD-31"))); err == nil {
 		t.Error("a refused sync copied a draft card")
 	}
 
@@ -386,20 +386,20 @@ func TestSyncRequests(t *testing.T) {
 	if run(t, dir, "rev-parse", "HEAD") != head || recordJSON(t, s) != before {
 		t.Error("a sync refused for a missing card changed HEAD or the record")
 	}
-	if _, err := os.Stat(filepath.Join(dir, RequestCardPath("GCD-31"))); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, (RequestLayout{}).RequestCardPath("GCD-31"))); err == nil {
 		t.Error("a sync refused for a missing card copied a draft card")
 	}
-	writeFile(t, dir, RequestCardPath("GCD-32"), cardText("GCD-32", "internal"))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-32"), cardText("GCD-32", "internal"))
 	synced, err := SyncRequests(ctx, s, "demo-app")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(synced.Cards, []string{RequestCardPath("GCD-30"), RequestCardPath("GCD-31"), RequestCardPath("GCD-32")}) ||
-		!slices.Equal(synced.Copied, []string{"GCD-31"}) || synced.Commit == "" {
+	if !slices.Equal(synced.Cards, []string{(RequestLayout{}).RequestCardPath("GCD-30"), (RequestLayout{}).RequestCardPath("GCD-31"), (RequestLayout{}).RequestCardPath("GCD-32")}) ||
+		!slices.Equal(synced.Copied, []string{(RequestLayout{}).RequestCardPath("GCD-31")}) || synced.Commit == "" {
 		t.Fatalf("synced %+v", synced)
 	}
 	files := run(t, dir, "show", "--name-only", "--format=%s", "HEAD")
-	for _, want := range []string{"docs(project): sync requests", RequestCardPath("GCD-30"), RequestCardPath("GCD-31"), RequestCardPath("GCD-32"), BacklogPath, SnapshotPath} {
+	for _, want := range []string{"docs(project): sync requests", (RequestLayout{}).RequestCardPath("GCD-30"), (RequestLayout{}).RequestCardPath("GCD-31"), (RequestLayout{}).RequestCardPath("GCD-32"), BacklogPath, SnapshotPath} {
 		if !strings.Contains(files, want) {
 			t.Errorf("sync commit lacks %s:\n%s", want, files)
 		}
@@ -422,12 +422,12 @@ func TestSyncRequestsRefusesADraftCardItCannotCommit(t *testing.T) {
 	tk := requestRunner(t, s, "GCD-31")
 	writeFile(t, filepath.Join(s.TaskDir(tk.ID), "out"), "GCD-31.md", cardText("GCD-31", "Call +84 912 345 678 for access."))
 	if _, err := SyncRequests(context.Background(), s, "demo-app"); err == nil || !strings.Contains(err.Error(), "contact details") ||
-		!strings.Contains(err.Error(), RequestCardPath("GCD-31")) {
+		!strings.Contains(err.Error(), (RequestLayout{}).RequestCardPath("GCD-31")) {
 		t.Errorf("draft with a phone: %v", err)
 	}
 	tk = requestRunner(t, s, "GCD-34")
 	writeFile(t, filepath.Join(s.TaskDir(tk.ID), "out"), "GCD-34.md", cardText("GCD-35", "internal"))
-	writeFile(t, dir, RequestCardPath("GCD-31"), cardText("GCD-31", "internal"))
+	writeFile(t, dir, (RequestLayout{}).RequestCardPath("GCD-31"), cardText("GCD-31", "internal"))
 	if _, err := SyncRequests(context.Background(), s, "demo-app"); err == nil || !strings.Contains(err.Error(), `names key "GCD-35"`) {
 		t.Errorf("draft of another key: %v", err)
 	}
@@ -472,7 +472,7 @@ func TestSyncRequestsAndStartAvoidAnAddAddConflictOnTheCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(synced.Copied, []string{"GCD-40"}) || !slices.Equal(synced.Skipped, []string{
+	if !slices.Equal(synced.Copied, []string{(RequestLayout{}).RequestCardPath("GCD-40")}) || !slices.Equal(synced.Skipped, []string{
 		"GCD-41: main holds its card already; merge main into this branch to get it",
 		"GCD-42: being started, so its runner commits its card",
 	}) {
@@ -495,7 +495,7 @@ func TestSyncRequestsAndStartAvoidAnAddAddConflictOnTheCard(t *testing.T) {
 		t.Errorf("notes %q", st.Notes)
 	}
 	// Once main holds the card, nothing is said.
-	if w := unmergedCard(ctx, dir, "main", "GCD-41"); w != "" {
+	if w := unmergedCard(ctx, dir, "main", (RequestLayout{}).RequestCardPath("GCD-41")); w != "" {
 		t.Errorf("card on main: %q", w)
 	}
 }
@@ -509,16 +509,16 @@ func TestEpicCardNote(t *testing.T) {
 		Initiatives: []Initiative{{Slug: "ai-agent", Epic: "GCD-19"}},
 		Requests:    []Request{{Key: "GCD-19", Tasks: []string{"t7"}}},
 	}
-	if got := epicCardNote(s, rec, "GCD-31"); got != "" {
+	if got := epicCardNote(s, rec, "GCD-31", (RequestLayout{}).RequestCardPath("GCD-31")); got != "" {
 		t.Errorf("not an epic: %q", got)
 	}
-	if got := epicCardNote(s, rec, "GCD-19"); got != " (it is the epic of initiative ai-agent: initiative close commits its card, from this checkout or from the draft its request runner left)" {
+	if got := epicCardNote(s, rec, "GCD-19", (RequestLayout{}).RequestCardPath("GCD-19")); got != " (it is the epic of initiative ai-agent: initiative close commits its card, from this checkout or from the draft its request runner left)" {
 		t.Errorf("open: %q", got)
 	}
 	rec.Initiatives[0].Closed = initiativeAt
-	want := " (it is the epic of initiative ai-agent, closed already, so no kit command commits its card: commit " + RequestCardPath("GCD-19") +
+	want := " (it is the epic of initiative ai-agent, closed already, so no kit command commits its card: commit " + (RequestLayout{}).RequestCardPath("GCD-19") +
 		" by hand, or copy it from the request runner's out folder: " + filepath.Join(s.TaskDir("t7"), "out", "GCD-19.md") + ")"
-	if got := epicCardNote(s, rec, "GCD-19"); got != want {
+	if got := epicCardNote(s, rec, "GCD-19", (RequestLayout{}).RequestCardPath("GCD-19")); got != want {
 		t.Errorf("closed: %q", got)
 	}
 }

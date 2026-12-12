@@ -253,8 +253,18 @@ func checksError(runs []CheckRun, base, ref string) error {
 // of each files.* key, so a mistyped or invented path is caught before it
 // steers a review or a runner. A target value is left out, and so is the
 // key of a gap of rec decided move: the adoption put the file off, with a
-// backlog item, so it is not in place yet.
+// backlog item, so it is not in place yet. The folders for new packs and
+// cards can start empty.
 func PathMismatches(ctx context.Context, root string, values map[string]string, rec Record) ([]string, error) {
+	layout, err := requestLayout(values)
+	if err != nil {
+		return nil, err
+	}
+	if values[RequestsKey] != "" {
+		if err := checkRequestFolderAt(ctx, root, "HEAD", layout.Dir()); err != nil {
+			return nil, err
+		}
+	}
 	later := map[string]bool{}
 	if rec.Adoption != nil {
 		for _, g := range rec.Adoption.Gaps {
@@ -281,8 +291,7 @@ func PathMismatches(ctx context.Context, root string, values map[string]string, 
 	}
 	for _, it := range Checklist {
 		v := strings.TrimSpace(values[it.Key])
-		// The initiatives folder stays empty until the first pack is written.
-		if it.Kind != KindFile || v == "" || hasTarget(v) || later[it.Key] || it.Key == InitiativesKey {
+		if it.Kind != KindFile || v == "" || hasTarget(v) || later[it.Key] || it.Key == InitiativesKey || it.Key == RequestsKey {
 			continue
 		}
 		if p, ok := evidencePath(v); ok && !held[p] {

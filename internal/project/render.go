@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,6 +65,10 @@ func writable(root string, paths []string) ([]string, error) {
 // Render returns the content of the rendered file at path, one of
 // RenderedPaths.
 func Render(rec Record, path string) ([]byte, error) {
+	return renderRecordFile(rec, path, nil)
+}
+
+func renderRecordFile(rec Record, path string, cards map[string]string) ([]byte, error) {
 	rec = neutralRecord(rec)
 	switch path {
 	case SnapshotPath:
@@ -71,7 +76,7 @@ func Render(rec Record, path string) ([]byte, error) {
 	case DecisionsPath:
 		return renderDecisions(rec), nil
 	case BacklogPath:
-		return renderBacklog(rec), nil
+		return renderBacklog(rec, cards), nil
 	case RoadmapPath:
 		return renderRoadmap(rec), nil
 	}
@@ -183,12 +188,12 @@ func renderDecisions(rec Record) []byte {
 // renderBacklog lists the backlog's ideas. A live project, or one with
 // requests, first gets a table of its requests, sorted by key, with each
 // key linking to its card, and its ideas under their own heading.
-func renderBacklog(rec Record) []byte {
+func renderBacklog(rec Record, cards map[string]string) []byte {
 	var b bytes.Buffer
 	b.WriteString(header)
 	b.WriteString("\n# Backlog\n\n")
 	if rec.Live() || len(rec.Requests) > 0 {
-		writeRequests(&b, rec)
+		writeRequests(&b, rec, cards)
 		b.WriteString("\n## Ideas\n\n")
 	}
 	if len(rec.Backlog) == 0 {
@@ -206,7 +211,7 @@ func renderBacklog(rec Record) []byte {
 
 // writeRequests writes the table of rec's requests. Released names the
 // version and day release notes released a request in.
-func writeRequests(b *bytes.Buffer, rec Record) {
+func writeRequests(b *bytes.Buffer, rec Record, cards map[string]string) {
 	b.WriteString("## Requests\n\n")
 	if len(rec.Requests) == 0 {
 		b.WriteString("None yet.\n")
@@ -223,7 +228,14 @@ func writeRequests(b *bytes.Buffer, rec Record) {
 		if !q.Opened.IsZero() {
 			opened = day(q.Opened)
 		}
-		fmt.Fprintf(b, "| [%s](requests/%s.md) | %s | %s | %s | %s | %s | %s |\n", q.Key, q.Key,
+		card := firstOf(cards[q.Key], (RequestLayout{}).RequestCardPath(q.Key))
+		link, _ := filepath.Rel(filepath.Dir(BacklogPath), card)
+		parts := strings.Split(filepath.ToSlash(link), "/")
+		for i, part := range parts {
+			parts[i] = strings.ReplaceAll(url.PathEscape(part), "&", "%26")
+		}
+		target := strings.Join(parts, "/")
+		fmt.Fprintf(b, "| [%s](%s) | %s | %s | %s | %s | %s | %s |\n", q.Key, target,
 			cell(orDash(q.Title)), orDash(q.Class), q.Status, cell(orDash(q.Source)), opened, rel)
 	}
 }
