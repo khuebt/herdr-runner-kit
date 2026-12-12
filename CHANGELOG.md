@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.1](https://github.com/khuebt/herdr-runner-kit/compare/v0.25.0...v0.25.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* news is not marked delivered until a turn received it ([#165](https://github.com/khuebt/herdr-runner-kit/issues/165)) ([edbbd89](https://github.com/khuebt/herdr-runner-kit/commit/edbbd89294f9d918d1b184282c2a74cb6a9afb9e))
+
 ## [0.25.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.24.0...v0.25.0) (2026-12-12)
 
 
