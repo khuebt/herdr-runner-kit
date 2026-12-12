@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.25.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.24.0...v0.25.0) (2026-12-12)
+
+
+### Features
+
+* choose who owns each rendered record file and edit milestones in the record ([#161](https://github.com/khuebt/herdr-runner-kit/issues/161)) ([32b570e](https://github.com/khuebt/herdr-runner-kit/commit/32b570ee9a4f354c87b91c396acd1a85d5d81d0b))
+
+
+### Bug Fixes
+
+* request cards follow files.requests ([#163](https://github.com/khuebt/herdr-runner-kit/issues/163)) ([1ebc464](https://github.com/khuebt/herdr-runner-kit/commit/1ebc464625ccfe0d2c60acc1c06a9a1b8f72fdc5))
+
 ## [0.24.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.23.0...v0.24.0) (2026-12-12)
 
 
