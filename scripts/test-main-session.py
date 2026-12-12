@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import shlex
 import shutil
@@ -1046,7 +1047,8 @@ def run_tui(args):
                 ready, _, _ = select.select([competing_master], [], [], 0)
                 if ready:
                     competing_screen.extend(os.read(competing_master, 65536))
-                return conflict_text in competing_screen[conflict_offset:]
+                visible = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", competing_screen[conflict_offset:])
+                return conflict_text in b" ".join(visible.split())
 
             wait_for(conflict, "competing main lease conflict")
             assert state()["lease"]["pid"] == process.pid and not entries(batch), "competing main stole delivery"
