@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/khuebt/herdr-runner-kit/internal/config"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
 )
 
@@ -38,7 +39,7 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
-		code, err := runHeavy(context.Background(), store, 1,
+		code, err := runHeavy(context.Background(), store, 1, nil,
 			[]string{"sh", "-c", `echo $$ > "$0"; exec sleep 30`, pidFile}, nil, nil, os.Stderr)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -130,11 +131,11 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 func TestHeavyExitsWithTheCommandsCode(t *testing.T) {
 	store := heavyState(t, "2")
 	var out, errOut bytes.Buffer
-	code, err := runHeavy(context.Background(), store, 2, []string{"sh", "-c", "echo hi; exit 3"}, nil, &out, &errOut)
+	code, err := runHeavy(context.Background(), store, 2, nil, []string{"sh", "-c", "echo hi; exit 3"}, nil, &out, &errOut)
 	if err != nil || code != 3 || out.String() != "hi\n" {
 		t.Errorf("code %d, out %q, %v", code, out.String(), err)
 	}
-	code, err = runHeavy(context.Background(), store, 2, []string{"no-such-command-hrk"}, nil, &out, &errOut)
+	code, err = runHeavy(context.Background(), store, 2, nil, []string{"no-such-command-hrk"}, nil, &out, &errOut)
 	if err != nil || code != 127 || !strings.Contains(errOut.String(), "no-such-command-hrk") {
 		t.Errorf("missing command: code %d, stderr %q, %v", code, errOut.String(), err)
 	}
@@ -149,7 +150,7 @@ func TestHeavyForwardsSIGTERM(t *testing.T) {
 	done := make(chan int, 1)
 	// No output pipes: the orphaned sleep would hold them open.
 	go func() {
-		code, _ := runHeavy(context.Background(), store, 1,
+		code, _ := runHeavy(context.Background(), store, 1, nil,
 			[]string{"sh", "-c", `trap 'exit 7' TERM; touch "$0"; sleep 10 & wait`, marker}, nil, nil, nil)
 		done <- code
 	}()
@@ -169,7 +170,7 @@ func TestHeavyForwardsSIGTERM(t *testing.T) {
 
 func TestHeavyWaitsAndSaysWho(t *testing.T) {
 	store := heavyState(t, "1")
-	release, _, err := store.AcquireHeavy(context.Background(), 1, state.HeavyRecord{Task: "t105", Command: "npm test"}, nil)
+	release, _, err := store.AcquireHeavy(context.Background(), 1, nil, state.HeavyRecord{Task: "t105", Command: "npm test"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +178,7 @@ func TestHeavyWaitsAndSaysWho(t *testing.T) {
 	done := make(chan int, 1)
 	// No output pipes: the orphaned sleep would hold them open.
 	go func() {
-		code, _ := runHeavy(context.Background(), store, 1, []string{"true"}, nil, &bytes.Buffer{}, &errOut)
+		code, _ := runHeavy(context.Background(), store, 1, nil, []string{"true"}, nil, &bytes.Buffer{}, &errOut)
 		done <- code
 	}()
 	waitUntil(t, "the waiting line", func() bool { return store.HeavyWaiting("main") && errOut.String() != "" })
@@ -233,7 +234,7 @@ func TestHeavyHidesSecretsInTheRecord(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = runHeavy(context.Background(), store, 1, []string{"sh", "-c", `touch "$0"; sleep 0.3`, marker, token, strings.Repeat("x", 100)}, nil, &bytes.Buffer{}, &bytes.Buffer{})
+		_, _ = runHeavy(context.Background(), store, 1, nil, []string{"sh", "-c", `touch "$0"; sleep 0.3`, marker, token, strings.Repeat("x", 100)}, nil, &bytes.Buffer{}, &bytes.Buffer{})
 	}()
 	waitUntil(t, "the command to start", func() bool { _, err := os.Stat(marker); return err == nil })
 	st, _ := store.HeavyStatus(1)
@@ -269,7 +270,7 @@ func TestHeavySlotStaysHeldWhileTheCommandOutlivesHrk(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	if _, _, err := store.AcquireHeavy(ctx, 1, state.HeavyRecord{Task: "t2"}, nil); err == nil {
+	if _, _, err := store.AcquireHeavy(ctx, 1, nil, state.HeavyRecord{Task: "t2"}, nil); err == nil {
 		t.Fatal("took the slot of a command that still runs")
 	}
 	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
@@ -300,7 +301,7 @@ func TestHeavyRecordsTheCommandPidBeforeItRuns(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out")
 	// The command copies the slot's record as its first act.
 	script := `echo $$ > "$0.pid"; cat "$1" > "$0.record"`
-	code, err := runHeavy(context.Background(), store, 1, []string{"sh", "-c", script, out, filepath.Join(store.Dir(), "heavy", "slot-1.json")}, nil, &bytes.Buffer{}, &bytes.Buffer{})
+	code, err := runHeavy(context.Background(), store, 1, nil, []string{"sh", "-c", script, out, filepath.Join(store.Dir(), "heavy", "slot-1.json")}, nil, &bytes.Buffer{}, &bytes.Buffer{})
 	if err != nil || code != 0 {
 		t.Fatalf("runHeavy = %d, %v", code, err)
 	}
@@ -309,5 +310,93 @@ func TestHeavyRecordsTheCommandPidBeforeItRuns(t *testing.T) {
 	data, _ := os.ReadFile(out + ".record")
 	if err := json.Unmarshal(data, &rec); err != nil || strconv.Itoa(rec.CommandPID) != strings.TrimSpace(string(pid)) || rec.CommandPID == 0 {
 		t.Errorf("the record the command saw = %s (%v), command pid %s", data, err, pid)
+	}
+}
+
+func writeHeavyConfig(t *testing.T, slots string) {
+	t.Helper()
+	path, err := config.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("heavySlots: "+slots+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHeavyWaiterReadsTheRaisedConfig(t *testing.T) {
+	store := heavyState(t, "1")
+	release, _, err := store.AcquireHeavy(context.Background(), 1, nil, state.HeavyRecord{Task: "t1", Command: "npm test"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	old := state.HeavyPoll
+	state.HeavyPoll = 10 * time.Millisecond
+	t.Cleanup(func() { state.HeavyPoll = old })
+	done := make(chan int, 1)
+	go func() {
+		code, _ := runHeavy(context.Background(), store, 1, reloadHeavySlots, []string{"true"}, nil, &bytes.Buffer{}, &bytes.Buffer{})
+		done <- code
+	}()
+	waitUntil(t, "the waiter", func() bool { return store.HeavyWaiting("main") })
+	writeHeavyConfig(t, "not: [valid") // unreadable: the waiter keeps waiting
+	select {
+	case <-done:
+		t.Fatal("the waiter ran on an unreadable config")
+	case <-time.After(100 * time.Millisecond):
+	}
+	writeHeavyConfig(t, "2")
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("code = %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("raising heavySlots never freed the waiter")
+	}
+}
+
+func TestHeavyShowsAHeldSlotAboveTheLoweredLimit(t *testing.T) {
+	store := heavyState(t, "2")
+	for _, task := range []string{"t1", "t2"} {
+		release, _, err := store.AcquireHeavy(context.Background(), 2, nil, state.HeavyRecord{Task: task, Command: "go test"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+	}
+	writeHeavyConfig(t, "1")
+	out, err := runCLI("heavy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"heavySlots: 1\nslot 1: t1 · go test · ", "\nslot 2: t2 · go test · "} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Count(out, "over limit") != 1 || !strings.Contains(strings.SplitN(out, "slot 2:", 2)[1], "over limit") {
+		t.Errorf("only slot 2 is over the limit:\n%s", out)
+	}
+	out, _ = runCLI("heavy", "--json")
+	var st state.HeavyStatus
+	if json.Unmarshal([]byte(out), &st) != nil || len(st.Holders) != 2 || st.Holders[0].OverLimit || !st.Holders[1].OverLimit {
+		t.Errorf("json = %s", out)
+	}
+}
+
+func TestHeavyFlagsALongHeldSlot(t *testing.T) {
+	long := heavyLine(state.HeavyRecord{Slot: 1, Task: "t1", Command: "vitest run", Since: time.Now().Add(-state.HeavyLongHeld - time.Minute)})
+	if !strings.Contains(long, "held for over 30m0s: check that its command is not stuck") || !strings.Contains(long, "· 31m ·") {
+		t.Errorf("long-held line = %q", long)
+	}
+	short := heavyLine(state.HeavyRecord{Slot: 1, Task: "t1", Since: time.Now().Add(-5 * time.Minute)})
+	if strings.Contains(short, "held for over") || !strings.Contains(short, "· 5m ·") {
+		t.Errorf("short line = %q", short)
+	}
+	// A waiter has no slot, so it is never flagged.
+	if line := heavyLine(state.HeavyRecord{Task: "t2", Since: time.Now().Add(-2 * time.Hour)}); strings.Contains(line, "held for over") {
+		t.Errorf("waiter line = %q", line)
 	}
 }

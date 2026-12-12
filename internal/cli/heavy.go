@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -33,8 +34,11 @@ func newHeavyCommand() *cobra.Command {
 		Short: "Run a test, lint, typecheck or build in a slot shared by every runner, or show the slots",
 		Long: "heavy -- <command> waits for one of heavySlots slots shared by every runner and the main " +
 			"session of this state folder, then runs the command and exits with its code. While it " +
-			"waits it prints who holds the slots, at once and every minute. Without a command, heavy " +
-			"shows who holds each slot and who waits. With heavySlots 0 the command runs at once.",
+			"waits it prints who holds the slots, at once and every minute, and reads heavySlots again on " +
+			"each pass, so raising it frees the queue; lowering it never takes a held slot away. Without a " +
+			"command, heavy shows who holds each slot, how long, and who waits; a holder in a slot above a " +
+			"lowered heavySlots is marked over limit, and one held more than 30 minutes is flagged. With " +
+			"heavySlots 0 the command runs at once.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if asJSON && len(args) > 0 {
@@ -55,7 +59,7 @@ func newHeavyCommand() *cobra.Command {
 			if len(args) == 0 {
 				return printHeavy(cmd.OutOrStdout(), store, cfg.HeavySlots, asJSON)
 			}
-			code, err := runHeavy(cmd.Context(), store, cfg.HeavySlots, args, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+			code, err := runHeavy(cmd.Context(), store, cfg.HeavySlots, reloadHeavySlots, args, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -71,9 +75,16 @@ func newHeavyCommand() *cobra.Command {
 	return cmd
 }
 
+// reloadHeavySlots reads heavySlots from the config again.
+func reloadHeavySlots() (int, error) {
+	cfg, err := loadConfig()
+	return cfg.HeavySlots, err
+}
+
 // runHeavy runs args in a heavy slot and returns its exit code. SIGINT and
 // SIGTERM go to the command while it runs, and end the wait before it.
-func runHeavy(ctx context.Context, store *state.Store, slots int, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+// While it waits it asks reload, when given, for heavySlots on each pass.
+func runHeavy(ctx context.Context, store *state.Store, slots int, reload func() (int, error), args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	child := exec.Command(args[0], args[1:]...)
 	if child.Err != nil {
 		fmt.Fprintf(stderr, "hrk heavy: %v\n", child.Err)
@@ -113,7 +124,7 @@ func runHeavy(ctx context.Context, store *state.Store, slots int, args []string,
 	}
 	cwd, _ := os.Getwd()
 	rec := state.HeavyRecord{Task: task, Cwd: cwd, Command: truncate(redact.Secrets(strings.Join(args, " ")), heavyCommandRunes)}
-	release, lock, err := store.AcquireHeavy(ctx, slots, rec, func(st state.HeavyStatus) {
+	release, lock, err := store.AcquireHeavy(ctx, slots, reload, rec, func(st state.HeavyStatus) {
 		fmt.Fprintln(stderr, waitingLine(st))
 	})
 	if err != nil {
@@ -186,6 +197,9 @@ func waitingLine(st state.HeavyStatus) string {
 		if h.Orphaned {
 			holders[i] += " (orphaned)"
 		}
+		if h.OverLimit {
+			holders[i] += " (over limit)"
+		}
 	}
 	return fmt.Sprintf("hrk heavy: waiting for a slot (%d in use: %s)", len(st.Holders), strings.Join(holders, ", "))
 }
@@ -218,6 +232,12 @@ func printHeavy(w io.Writer, store *state.Store, slots int, asJSON bool) error {
 			fmt.Fprintf(&b, "slot %d: free\n", n)
 		}
 	}
+	// Holders above a lowered heavySlots keep their slot until they end.
+	for _, h := range st.Holders {
+		if h.OverLimit {
+			fmt.Fprintf(&b, "slot %d: %s\n", h.Slot, heavyLine(h))
+		}
+	}
 	if len(st.Waiting) == 0 {
 		b.WriteString("waiting: none\n")
 	} else {
@@ -234,6 +254,12 @@ func heavyLine(h state.HeavyRecord) string {
 	line := fmt.Sprintf("%s · %s · %s · pid %d · %s", h.Task, h.Command, age(h.Since), h.PID, h.Cwd)
 	if h.Orphaned {
 		line += fmt.Sprintf(" · orphaned: pid %d and command pid %d are gone, a leftover process still holds the lock", h.PID, h.CommandPID)
+	}
+	if h.OverLimit {
+		line += " · over limit: heavySlots was lowered, it keeps this slot until it ends and counts against the new limit"
+	}
+	if h.Slot > 0 && time.Since(h.Since) > state.HeavyLongHeld {
+		line += fmt.Sprintf(" · held for over %s: check that its command is not stuck", state.HeavyLongHeld)
 	}
 	return line
 }
