@@ -270,11 +270,7 @@ func (d *Delivery) Prepare(ctx context.Context) (*state.MainNewsBatch, error) {
 				if err := d.checkLog(ctx); err != nil {
 					return Result{}, err
 				}
-				lines := make([]string, 0, len(events))
-				for _, ev := range events {
-					tk, _ := d.r.Store.Get(ev.Task)
-					lines = append(lines, Line(ev, tk, d.r.Config.KeepFor))
-				}
+				lines := newsLines(d.r, events)
 				checkpoint, err := logCheckpoint(ctx, d.r.Store, to)
 				if err != nil {
 					return Result{}, err

@@ -103,7 +103,7 @@ Stages, gates, change control, milestones, graduation (suggest it once after M1)
 
 **Pi/omp (`HRK_MAIN_HARNESS=pi|omp`):** the main extension owns news delivery. Never start a background `hrk wait`, use Claude Stop hooks or expect a Claude Telegram channel. Relay custom `hrk-news` messages. Keep the fixed `HRK_MAIN_OWNER` when changing folders. After a restart, exit and use `hrk main --agent pi --exec --resume` (use `omp` for an omp main). Details: [main lifecycle](references/commands.md#pi-and-omp-main-lifecycle).
 
-**Claude (default):** the auto re-arm hook waits after every turn in `hrk main`; never start your own wait there. After a reboot, exit the restored session and run `hrk main --exec --resume` to restore routing and Telegram. Elsewhere, after spawn, answer, send or release, run `hrk wait` with Bash `run_in_background` and rerun after every wake.
+**Claude (default):** the auto re-arm hook handles background waiting in `hrk main`. After a reboot, exit the restored session and run `hrk main --exec --resume` to restore routing and Telegram. Elsewhere, after spawn, answer, send or release, run `hrk wait` with Bash `run_in_background` and rerun after every wake.
 
 - News lines like `t3 done · fix login · Login fixed; tests pass` or `t4 needs-human · … · Q: …`: relay them as they are, in one or two sentences.
 - `tN needs-human · … · 3 questions` with numbered lines is one round: ask all of them in one message and send the replies as one answer, such as `1a 2b 3c`. `decided: …` on a `done` line lists what the runner settled itself: relay it first; the user may veto, and you `send` the change. Do not read runner logs, panes or the tasks folder unless the user asks; `show <id>` has the full detail and `peek <id>` the screen.
@@ -115,7 +115,7 @@ Stages, gates, change control, milestones, graduation (suggest it once after M1)
 - Quiet lines (a chain step's or plan phase's `done` without decisions, `stopped`, `cleanable`, `processes-left`) come with other news, not alone; relay them the same way. `processes-left`: name the surviving pids and commands; never kill them yourself.
 - `timeout`: rerun `wait` silently. `already waiting`: if the auto re-arm hook holds the cursor, do nothing; if another `hrk wait` does and none of your own background waits runs, tell the user which pid holds the news. `idle:`: every task finished; do not rerun until you start something.
 
-In a Claude main session, news can also arrive as Stop hook feedback starting with `herdr-runner-kit news`. Handle it like a `wait` wake; the hook re-arms itself.
+When Claude Stop hook feedback starts with `herdr-runner-kit news`, run `hrk wait --all-news --timeout=2s` in the foreground before acting. Relay the news from that command once. If it returns idle, timeout or already waiting, let the hook re-arm.
 
 ## Answer and steer
 

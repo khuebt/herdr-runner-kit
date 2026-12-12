@@ -35,6 +35,8 @@ const (
 	MaxLine = 300
 	// scanEvery is how often wait checks launches and new runners.
 	scanEvery = 2 * time.Second
+	// pollEvery keeps report latency low when the OS cannot supply a watcher.
+	pollEvery = 250 * time.Millisecond
 	// statusSettle is how long a status change may go without its event.
 	// Writers save the task first and append the event right after, so a
 	// task that just went idle may still have news on the way.
@@ -79,6 +81,9 @@ type Options struct {
 	// FlushOnTimeout delivers waiting quiet news when the timeout passes,
 	// instead of leaving it for the next wait.
 	FlushOnTimeout bool
+	// offerOnly leaves selected news pending until a foreground wait fetches it.
+	offerOnly bool
+	publish   func([]string) error
 	// since holds when each project hrk main --project attached was
 	// attached; its news from before then belongs to other sessions.
 	since map[string]time.Time
@@ -162,6 +167,19 @@ func Run(ctx context.Context, r *runner.Runner, o Options) (Result, error) {
 	return runLocked(ctx, r, o, derived, nil)
 }
 
+// Offer selects news for a wake request without committing the selection.
+// A later Run still sees it, even if the wake request never reaches a turn.
+func Offer(ctx context.Context, r *runner.Runner, o Options) (Result, error) {
+	o.offerOnly = true
+	return Run(ctx, r, o)
+}
+
+// RunWithOutput publishes selected news under the cursor lock before committing it.
+func RunWithOutput(ctx context.Context, r *runner.Runner, o Options, publish func([]string) error) (Result, error) {
+	o.publish = publish
+	return Run(ctx, r, o)
+}
+
 func waitOptions(o Options) Options {
 	o.Cursor = o.cursor()
 	if o.Timeout <= 0 {
@@ -184,16 +202,27 @@ type lockedDelivery struct {
 	activeSince  time.Time
 }
 
+var (
+	newEventWatcher          = fsnotify.NewWatcher
+	errEventWatchUnavailable = errors.New("event watch unavailable")
+)
+
 func runLocked(ctx context.Context, r *runner.Runner, o Options, derived bool, delivery *lockedDelivery) (Result, error) {
 	// Watch before reading, so an event written in between is never missed.
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		return Result{}, fmt.Errorf("watch events: %w", err)
+	watcher, err := newEventWatcher()
+	interval := scanEvery
+	if err == nil && watcher.Add(r.Store.Dir()) != nil {
+		_ = watcher.Close()
+		watcher = nil
 	}
-	defer func() { _ = watcher.Close() }()
-	if err := watcher.Add(r.Store.Dir()); err != nil {
-		return Result{}, fmt.Errorf("watch events: %w", err)
+	if watcher == nil {
+		interval = pollEvery
 	}
+	defer func() {
+		if watcher != nil {
+			_ = watcher.Close()
+		}
+	}()
 	if derived {
 		// The first wait on these tasks sees what the main session has not
 		// been woken for.
@@ -233,10 +262,20 @@ func runLocked(ctx context.Context, r *runner.Runner, o Options, derived bool, d
 		if delivery != nil {
 			return delivery.deliver(saved, cursor, news)
 		}
+		lines := newsLines(r, news)
+		if o.offerOnly {
+			return Result{Lines: lines}, nil
+		}
+		if o.publish != nil {
+			if err := o.publish(lines); err != nil {
+				return Result{}, err
+			}
+		}
 		if err := r.Store.SaveCursor(o.Cursor, cursor); err != nil {
 			return Result{}, err
 		}
-		return Result{Lines: wake(r, o.Owner, news)}, nil
+		recordWake(r.Store, o.Owner, news)
+		return Result{Lines: lines}, nil
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
@@ -244,7 +283,7 @@ func runLocked(ctx context.Context, r *runner.Runner, o Options, derived bool, d
 	b := backstop{r: r, watched: map[string]bool{}, sampled: map[string]bool{}, held: map[string]bool{}}
 	timeout := time.NewTimer(o.Timeout)
 	defer timeout.Stop()
-	scan := time.NewTicker(scanEvery)
+	scan := time.NewTicker(interval)
 	defer scan.Stop()
 	eventsPath := r.Store.EventsPath()
 	var gcAfter time.Time
@@ -344,6 +383,12 @@ func runLocked(ctx context.Context, r *runner.Runner, o Options, derived bool, d
 			}(o.owners(tasks))
 		}
 		res, done, err := next(ctx, watcher, scan.C, timeout.C, eventsPath)
+		if errors.Is(err, errEventWatchUnavailable) {
+			_ = watcher.Close()
+			watcher = nil
+			scan.Reset(pollEvery)
+			continue
+		}
 		if res.TimedOut && o.FlushOnTimeout && len(held) > 0 {
 			return deliver(nil)
 		}
@@ -355,18 +400,23 @@ func runLocked(ctx context.Context, r *runner.Runner, o Options, derived bool, d
 
 // next blocks until the event log changes or the periodic scan is due. Other
 // files in the state directory, such as the cursor itself, are ignored.
-func next(ctx context.Context, w *fsnotify.Watcher, scan, timeout <-chan time.Time, eventsPath string) (Result, bool, error) {
+func next(ctx context.Context, watcher *fsnotify.Watcher, scan, timeout <-chan time.Time, eventsPath string) (Result, bool, error) {
+	var changes <-chan fsnotify.Event
+	var watchErrors <-chan error
+	if watcher != nil {
+		changes, watchErrors = watcher.Events, watcher.Errors
+	}
 	for {
 		select {
-		case ev, ok := <-w.Events:
+		case ev, ok := <-changes:
 			if !ok {
-				return Result{}, true, errors.New("event watch closed")
+				return Result{}, false, errEventWatchUnavailable
 			}
 			if filepath.Clean(ev.Name) == eventsPath {
 				return Result{}, false, nil
 			}
-		case err := <-w.Errors:
-			return Result{}, true, fmt.Errorf("watch events: %w", err)
+		case <-watchErrors:
+			return Result{}, false, errEventWatchUnavailable
 		case <-scan:
 			return Result{}, false, nil
 		case <-timeout:
@@ -497,20 +547,24 @@ func sinceLastChange(tasks []*task.Task) time.Duration {
 	return time.Since(last)
 }
 
-// wake formats the news and records the wake-up, the measurement point for
-// report-to-main latency.
-func wake(r *runner.Runner, owner string, news []state.Event) []string {
+func newsLines(r *runner.Runner, news []state.Event) []string {
 	lines := make([]string, 0, len(news))
-	ids := make([]string, 0, len(news))
 	for _, ev := range news {
 		t, _ := r.Store.Get(ev.Task) // nil when unreadable: the line goes without task details
 		lines = append(lines, Line(ev, t, r.Config.KeepFor))
+	}
+	return lines
+}
+
+// recordWake marks the measurement point for report-to-main latency.
+func recordWake(s *state.Store, owner string, news []state.Event) {
+	ids := make([]string, 0, len(news))
+	for _, ev := range news {
 		if !slices.Contains(ids, ev.Task) {
 			ids = append(ids, ev.Task)
 		}
 	}
-	_ = r.Store.Append(state.Event{Owner: owner, Type: "woke", Summary: strings.Join(ids, ",")})
-	return lines
+	_ = s.Append(state.Event{Owner: owner, Type: "woke", Summary: strings.Join(ids, ",")})
 }
 
 // Line formats one news event of task t for the main session, at most

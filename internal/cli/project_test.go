@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/khuebt/herdr-runner-kit/internal/install"
 	"github.com/khuebt/herdr-runner-kit/internal/project"
 	"github.com/khuebt/herdr-runner-kit/internal/runner"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
@@ -230,8 +229,8 @@ func TestAutoarmWakesForProjectNews(t *testing.T) {
 	// of hanging; a deadline would read as wait's timeout and re-arm.
 	quick, cancelQuick := context.WithCancel(context.Background())
 	defer time.AfterFunc(2*time.Second, cancelQuick).Stop()
-	if code := autoarm(quick, r, "/main", &stderr); code != 0 || stderr.Len() != 0 || quick.Err() != nil {
-		t.Fatalf("unattached folder: code %d, %q", code, stderr.String())
+	if reason := autoarm(quick, r, "/main", &stderr); reason != "no-news" || stderr.Len() != 0 || quick.Err() != nil {
+		t.Fatalf("unattached folder: reason %s, %q", reason, stderr.String())
 	}
 	mainTask := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: "fix login", Owner: "/main", Gate: task.GateAuto, Status: task.Running}
 	mainTask.Herdr.PaneID = "w1:p0"
@@ -246,8 +245,8 @@ func TestAutoarmWakesForProjectNews(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 		cancel()
 	}()
-	if code := autoarm(ctx, r, "/main", &stderr); code != 0 || stderr.Len() != 0 {
-		t.Fatalf("unattached folder with a running task: code %d, %q", code, stderr.String())
+	if reason := autoarm(ctx, r, "/main", &stderr); reason != "interrupted" || stderr.Len() != 0 {
+		t.Fatalf("unattached folder with a running task: reason %s, %q", reason, stderr.String())
 	}
 	// One in the project's repository has it, and so does one the project
 	// is attached to.
@@ -261,9 +260,9 @@ func TestAutoarmWakesForProjectNews(t *testing.T) {
 			_, _ = r.Report(tk.ID, runner.ReportOptions{Status: task.Done, Summary: "Spec written"})
 		}()
 		stderr.Reset()
-		if code := autoarm(context.Background(), r, owner, &stderr); code != install.NewsExit ||
+		if reason := autoarm(context.Background(), r, owner, &stderr); reason != "wake-requested" ||
 			!strings.Contains(stderr.String(), tk.ID+" done · write spec") {
-			t.Fatalf("%s: code %d, %q", owner, code, stderr.String())
+			t.Fatalf("%s: reason %s, %q", owner, reason, stderr.String())
 		}
 	}
 }
@@ -342,14 +341,14 @@ func TestAutoarmWakesForAProjectStartedAfterIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	type armed struct {
-		code   int
+		reason string
 		stderr string
 	}
 	ch := make(chan armed, 1)
 	go func() {
 		var stderr strings.Builder
-		code := autoarm(context.Background(), r, "/main", &stderr)
-		ch <- armed{code, stderr.String()}
+		reason := autoarm(context.Background(), r, "/main", &stderr)
+		ch <- armed{reason, stderr.String()}
 	}()
 	time.Sleep(100 * time.Millisecond)
 	// new registers a project and attaches it while the hook waits; its
@@ -380,8 +379,8 @@ func TestAutoarmWakesForAProjectStartedAfterIt(t *testing.T) {
 	}
 	select {
 	case got := <-ch:
-		if got.code != install.NewsExit || !strings.Contains(got.stderr, tk.ID+" done · write spec") {
-			t.Fatalf("code %d, %q", got.code, got.stderr)
+		if got.reason != "wake-requested" || !strings.Contains(got.stderr, tk.ID+" done · write spec") {
+			t.Fatalf("reason %s, %q", got.reason, got.stderr)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the project's news never reached the hook")
@@ -409,9 +408,9 @@ func TestBrokenRegistryKeepsOtherCommandsWorking(t *testing.T) {
 		_, _ = r.Report(tk.ID, runner.ReportOptions{Status: task.Done, Summary: "Spec written"})
 	}()
 	var stderr strings.Builder
-	if code := autoarm(context.Background(), r, "/main", &stderr); code != install.NewsExit ||
+	if reason := autoarm(context.Background(), r, "/main", &stderr); reason != "wake-requested" ||
 		!strings.Contains(stderr.String(), tk.ID+" done") {
-		t.Fatalf("code %d, %q", code, stderr.String())
+		t.Fatalf("reason %s, %q", reason, stderr.String())
 	}
 	if line, err := r.RouteTelegram(context.Background(), "status demo-app"); err != nil || !strings.HasPrefix(line, "ambiguous: no task is waiting") {
 		t.Fatalf("telegram routing: %q %v", line, err)
