@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.2](https://github.com/khuebt/herdr-runner-kit/compare/v0.26.1...v0.26.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* a main parked as a background job keeps receiving news ([#175](https://github.com/khuebt/herdr-runner-kit/issues/175)) ([dd625ca](https://github.com/khuebt/herdr-runner-kit/commit/dd625caaea20e37c5b7645ff0e106d63f4b1ffd9)), closes [#174](https://github.com/khuebt/herdr-runner-kit/issues/174)
+
 ## [0.26.1](https://github.com/khuebt/herdr-runner-kit/compare/v0.26.0...v0.26.1) (2026-12-13)
 
 
