@@ -116,6 +116,20 @@ func (codex) Dialogs() []Dialog {
 // review.
 var codexHooksCount = regexp.MustCompile(`(\d+) hooks? (?:is|are) new or changed`)
 
+// CodexHooksAllNamed says whether every hook the hooks review on screen
+// counts is one the kit names from $CODEX_HOME. Codex also lists hooks from
+// the project's own .codex folder and changed ones it keeps a hash for; the
+// kit does not name those, so it never trusts them on the user's behalf.
+func CodexHooksAllNamed(screen string) bool {
+	m := codexHooksCount.FindStringSubmatch(strings.Join(strings.Fields(screen), " "))
+	if m == nil {
+		return false
+	}
+	count, _ := strconv.Atoi(m[1])
+	_, hooks := untrustedCodexHooks()
+	return count > 0 && count == len(hooks)
+}
+
 // codexHooksQuestion asks the user whether a runner's Codex may trust the
 // hooks its review lists. Codex does not show them on the dialog, so it
 // names the user's hooks that have no trust entry at all; the hash of a
@@ -130,7 +144,7 @@ func codexHooksQuestion(id, screen string, limit int) string {
 	tail := " Trusting lets them run outside the sandbox in every Codex session. Answer trust or skip (recommended: skip unless you know these hooks)."
 	home, hooks := untrustedCodexHooks()
 	if n := count - len(hooks); count >= 0 && n > 0 {
-		tail = fmt.Sprintf(" %d changed since they were trusted.", n) + tail
+		tail = fmt.Sprintf(" %d are changed or from the project's .codex.", n) + tail
 	}
 	if len(hooks) == 0 {
 		return clipRunes(head+tail, limit)

@@ -436,7 +436,7 @@ func TestCodexHooksQuestion(t *testing.T) {
 	for _, want := range []string{
 		"Codex in t7 asks to trust 4 new or changed hooks.",
 		"SessionStart: node '/opt/hooks/session-init.cjs'; UserPromptSubmit: api_key=abcd1234 notify; PreToolUse: inline-check.",
-		"1 changed since they were trusted.",
+		"1 are changed or from the project's .codex.",
 		"Answer trust or skip",
 	} {
 		if !strings.Contains(q, want) {
