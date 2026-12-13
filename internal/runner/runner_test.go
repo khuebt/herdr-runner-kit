@@ -2400,12 +2400,14 @@ func TestLaunchCodexHooksReviewTrustFallsBackToAsking(t *testing.T) {
 		name     string
 		count    string // the review's own count; the kit names one hook
 		stays    bool   // the dialog stays on screen after the keys
-		project  bool   // the runner's folder has its own .codex/hooks.json
+		project  bool   // a .codex/hooks.json above the runner's folder
+		exits    bool   // the agent exits after the keys
 		wantKeys [][]string
 	}{
-		{"hook the kit cannot name", "2 hooks are", false, false, nil},
-		{"dialog stays open after the keys", "1 hook is", true, false, [][]string{{"2", "enter"}}},
-		{"project hooks with a matching count", "1 hook is", false, true, nil},
+		{"hook the kit cannot name", "2 hooks are", false, false, false, nil},
+		{"dialog stays open after the keys", "1 hook is", true, false, false, [][]string{{"2", "enter"}}},
+		{"project hooks with a matching count", "1 hook is", false, true, false, nil},
+		{"agent exits after the keys", "1 hook is", true, false, true, [][]string{{"2", "enter"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, fake, _ := newTestRunner(t)
@@ -2446,6 +2448,10 @@ func TestLaunchCodexHooksReviewTrustFallsBackToAsking(t *testing.T) {
 			if tc.project {
 				opts.Kind = "research" // no worktree: the runner works in Cwd
 				dir := filepath.Join(opts.Cwd, ".codex")
+				opts.Cwd = filepath.Join(opts.Cwd, "apps", "web")
+				if err := os.MkdirAll(opts.Cwd, 0o755); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -2453,8 +2459,26 @@ func TestLaunchCodexHooksReviewTrustFallsBackToAsking(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if tc.exits {
+				fake.on("agent get", herdrErr(herdr.CodeAgentNotRunning))
+			}
 			tk := spawnStarting(t, r, opts)
-			if err := r.Launch(context.Background(), tk.ID); err != nil {
+			err := r.Launch(context.Background(), tk.ID)
+			if tc.exits {
+				// A dialog nobody can answer fails the launch without a
+				// needs-human line.
+				if err == nil || asked {
+					t.Errorf("launch error = %v, asked = %v", err, asked)
+				}
+				all, _, _ := r.Store.ReadEventsSince(0)
+				for _, e := range all {
+					if e.Type == "needs-human" {
+						t.Errorf("stray needs-human event: %+v", e)
+					}
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			if !asked {

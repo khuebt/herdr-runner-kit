@@ -130,21 +130,53 @@ func CodexHooksAllNamed(screen string) bool {
 	return count > 0 && count == len(hooks)
 }
 
-// CodexProjectHooks says whether the .codex folder of dir holds hooks, or
-// files the kit cannot read, which Codex would list on its hooks review
-// without the kit naming them.
-func CodexProjectHooks(dir string) bool {
-	if data, err := os.ReadFile(filepath.Join(dir, ".codex", "hooks.json")); err == nil {
-		var file struct {
-			Hooks map[string]json.RawMessage `json:"hooks"`
-		}
-		if json.Unmarshal(data, &file) != nil || len(file.Hooks) > 0 {
+// CodexProjectHooks says whether a .codex folder from dir up to repoRoot
+// (or the nearest folder with a .git, when repoRoot is empty or not above
+// dir) holds hooks, or files the kit cannot read. Codex lists such hooks on
+// its hooks review without the kit naming them.
+func CodexProjectHooks(dir, repoRoot string) bool {
+	dir = filepath.Clean(dir)
+	if repoRoot != "" {
+		repoRoot = filepath.Clean(repoRoot)
+	}
+	for {
+		if codexFolderHooks(filepath.Join(dir, ".codex")) {
 			return true
+		}
+		if dir == repoRoot {
+			return false
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
+// codexFolderHooks says whether the .codex folder at path holds hooks in its
+// hooks.json or config.toml, or has either file unreadable.
+func codexFolderHooks(path string) bool {
+	if data, err := os.ReadFile(filepath.Join(path, "hooks.json")); err == nil {
+		// Decoded by exact key: a struct would match "Hooks" or "HOOKS" too,
+		// and a later null of those would hide the real ones.
+		var file map[string]json.RawMessage
+		if json.Unmarshal(data, &file) != nil {
+			return true
+		}
+		if raw, ok := file["hooks"]; ok {
+			var events map[string]json.RawMessage
+			if json.Unmarshal(raw, &events) != nil || len(events) > 0 {
+				return true
+			}
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return true
 	}
-	if data, err := os.ReadFile(filepath.Join(dir, ".codex", "config.toml")); err == nil {
+	if data, err := os.ReadFile(filepath.Join(path, "config.toml")); err == nil {
 		var cfg struct {
 			Hooks map[string]any `toml:"hooks"`
 		}

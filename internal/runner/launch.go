@@ -617,7 +617,7 @@ func (r *Runner) autoAnswer(ctx context.Context, t *task.Task, d harness.Dialog,
 		return c
 	case config.HooksTrust:
 		screen, _ := r.Herdr.PaneRead(ctx, pane, 40)
-		if harness.CodexHooksAllNamed(screen) && !harness.CodexProjectHooks(runnerPathOf(t)) {
+		if harness.CodexHooksAllNamed(screen) && !harness.CodexProjectHooks(runnerPathOf(t), t.RepoRoot) {
 			return c
 		}
 	}
