@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.1](https://github.com/khuebt/herdr-runner-kit/compare/v0.26.0...v0.26.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* the Stop hook offers a news line once after the main received it ([#172](https://github.com/khuebt/herdr-runner-kit/issues/172)) ([8de60f6](https://github.com/khuebt/herdr-runner-kit/commit/8de60f6602ab6475f95082bdc83958aa249e3a9c))
+
 ## [0.26.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.25.1...v0.26.0) (2026-12-13)
 
 
