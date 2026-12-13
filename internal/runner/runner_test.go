@@ -2310,3 +2310,190 @@ func TestLaunchClaudeMCPChoice(t *testing.T) {
 		t.Errorf("relaunch dropped the task's mcp: %q", start)
 	}
 }
+
+// codex.hooksReview answers Codex's hooks review without asking: trust picks
+// "Trust all and continue", skip presses Esc, and both leave an event naming
+// the choice and the hooks listed. ask waits for the user.
+func TestLaunchCodexHooksReviewConfig(t *testing.T) {
+	review := "  Hooks need review\n  1 hook is new or changed.\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)"
+	for _, tc := range []struct {
+		value     string
+		wantKeys  [][]string
+		wantEvent string
+	}{
+		{config.HooksAsk, nil, ""},
+		{config.HooksSkip, [][]string{{"esc"}}, "codex-hooks-review-skip"},
+		{config.HooksTrust, [][]string{{"2", "enter"}}, "codex-hooks-review-trust"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			r, fake, _ := newTestRunner(t)
+			r.Config.Codex.HooksReview = tc.value
+			home := os.Getenv("CODEX_HOME")
+			if err := os.WriteFile(filepath.Join(home, "hooks.json"), []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"session-init"}]}]}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fake.on("agent start", ok(`{"result":{"agent":{"agent":"codex","agent_status":"idle"}}}`))
+			var keys [][]string
+			fake.on("agent send-keys", func(args []string) (string, error) {
+				keys = append(keys, args[3:])
+				return "{}", nil
+			})
+			asked := false
+			fake.on("pane read", func([]string) (string, error) {
+				if len(keys) == 0 {
+					return review, nil
+				}
+				return "› Ask Codex to do anything", nil
+			})
+			r.Sleep = func(time.Duration) {
+				if got, _ := r.Store.Get("t1"); got.Status == task.NeedsHuman && !asked {
+					asked = true
+					if _, err := r.Answer(context.Background(), "t1", "skip"); err != nil {
+						t.Errorf("answer skip: %v", err)
+					}
+				}
+			}
+			tk := spawnStarting(t, r, SpawnOptions{Kind: "code", Agent: "codex", Skill: "ak:cook", Prompt: "plan.md", Cwd: gitRepo(t)})
+			if err := r.Launch(context.Background(), tk.ID); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantEvent == "" {
+				if !asked {
+					t.Error("ask did not wait for the user")
+				}
+				return
+			}
+			if asked {
+				t.Error("the user was asked")
+			}
+			if !reflect.DeepEqual(keys, tc.wantKeys) {
+				t.Errorf("send-keys = %q, want %q", keys, tc.wantKeys)
+			}
+			all, _, _ := r.Store.ReadEventsSince(0)
+			found := false
+			for _, e := range all {
+				if e.Type == tc.wantEvent {
+					found = true
+					if !strings.Contains(e.Summary, "SessionStart: session-init") || !strings.Contains(e.Summary, "1 new or changed hooks") {
+						t.Errorf("event summary = %q", e.Summary)
+					}
+				}
+				if e.Type == "needs-human" {
+					t.Errorf("unexpected needs-human event: %+v", e)
+				}
+			}
+			if !found {
+				t.Errorf("no %s event", tc.wantEvent)
+			}
+			if got, _ := r.Store.Get(tk.ID); got.Status != task.Running {
+				t.Errorf("status = %s", got.Status)
+			}
+		})
+	}
+}
+
+// trust is answered by the kit only when it names every hook the review
+// counts, and only once: a hook it cannot name (the project's own .codex
+// folder) or a dialog that stays open after the keys goes to the user.
+func TestLaunchCodexHooksReviewTrustFallsBackToAsking(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		count    string // the review's own count; the kit names one hook
+		stays    bool   // the dialog stays on screen after the keys
+		project  bool   // a .codex/hooks.json above the runner's folder
+		exits    bool   // the agent exits after the keys
+		wantKeys [][]string
+	}{
+		{"hook the kit cannot name", "2 hooks are", false, false, false, nil},
+		{"dialog stays open after the keys", "1 hook is", true, false, false, [][]string{{"2", "enter"}}},
+		{"project hooks with a matching count", "1 hook is", false, true, false, nil},
+		{"agent exits after the keys", "1 hook is", true, false, true, [][]string{{"2", "enter"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, fake, _ := newTestRunner(t)
+			r.Config.Codex.HooksReview = config.HooksTrust
+			if err := os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "hooks.json"), []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"session-init"}]}]}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fake.on("agent start", ok(`{"result":{"agent":{"agent":"codex","agent_status":"idle"}}}`))
+			review := "  Hooks need review\n  " + tc.count + " new or changed.\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)"
+			var keys [][]string
+			answered := false
+			fake.on("agent send-keys", func(args []string) (string, error) {
+				keys = append(keys, args[3:])
+				if len(keys) > 1 || len(args[3:]) == 1 && args[3] == "esc" {
+					answered = true
+				}
+				return "{}", nil
+			})
+			fake.on("pane read", func([]string) (string, error) {
+				if !answered && (len(keys) == 0 || tc.stays) {
+					return review, nil
+				}
+				return "› Ask Codex to do anything", nil
+			})
+			asked := false
+			r.Sleep = func(time.Duration) {
+				if got, _ := r.Store.Get("t1"); got.Status == task.NeedsHuman && !asked {
+					asked = true
+					if !strings.Contains(got.Question, "Answer trust or skip") {
+						t.Errorf("question = %q", got.Question)
+					}
+					if _, err := r.Answer(context.Background(), "t1", "skip"); err != nil {
+						t.Errorf("answer skip: %v", err)
+					}
+				}
+			}
+			opts := SpawnOptions{Kind: "code", Agent: "codex", Skill: "ak:cook", Prompt: "plan.md", Cwd: gitRepo(t)}
+			if tc.project {
+				opts.Kind = "research" // no worktree: the runner works in Cwd
+				dir := filepath.Join(opts.Cwd, ".codex")
+				opts.Cwd = filepath.Join(opts.Cwd, "apps", "web")
+				if err := os.MkdirAll(opts.Cwd, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "hooks.json"), []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"repo-hook"}]}]}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.exits {
+				fake.on("agent get", herdrErr(herdr.CodeAgentNotRunning))
+			}
+			tk := spawnStarting(t, r, opts)
+			err := r.Launch(context.Background(), tk.ID)
+			if tc.exits {
+				// A dialog nobody can answer fails the launch without a
+				// needs-human line.
+				if err == nil || asked {
+					t.Errorf("launch error = %v, asked = %v", err, asked)
+				}
+				all, _, _ := r.Store.ReadEventsSince(0)
+				for _, e := range all {
+					if e.Type == "needs-human" {
+						t.Errorf("stray needs-human event: %+v", e)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !asked {
+				t.Error("the user was not asked")
+			}
+			// The user's own skip is the last key; the kit sent no trust twice.
+			var trusts int
+			for _, k := range keys {
+				if reflect.DeepEqual(k, []string{"2", "enter"}) {
+					trusts++
+				}
+			}
+			if want := len(tc.wantKeys); trusts != want {
+				t.Errorf("trust sent %d times, want %d (keys %q)", trusts, want, keys)
+			}
+		})
+	}
+}

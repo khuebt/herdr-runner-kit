@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/khuebt/herdr-runner-kit/internal/config"
 	"github.com/khuebt/herdr-runner-kit/internal/fsutil"
 	"github.com/khuebt/herdr-runner-kit/internal/harness"
 	"github.com/khuebt/herdr-runner-kit/internal/herdr"
@@ -515,13 +516,18 @@ func (r *Runner) waitShell(ctx context.Context, pane string, limit time.Duration
 	}
 }
 
+// runnerPathOf is the folder the runner's agent works in.
+func runnerPathOf(t *task.Task) string {
+	if t.Worktree != nil && t.Worktree.Path != "" {
+		return t.Worktree.Path
+	}
+	return t.Cwd
+}
+
 // prepareTrust makes sure the agent trusts the folder spawn ran in, so the
 // runner starts without a trust dialog.
 func (r *Runner) prepareTrust(t *task.Task, adapter harness.Adapter) error {
-	runnerPath := t.Cwd
-	if t.Worktree != nil && t.Worktree.Path != "" {
-		runnerPath = t.Worktree.Path
-	}
+	runnerPath := runnerPathOf(t)
 	res, err := adapter.PrepareTrust(harness.TrustInput{
 		Cwd: t.Cwd, RepoRoot: t.RepoRoot, RunnerPath: runnerPath, ClaudeConfigDir: t.ClaudeConfigDir,
 	})
@@ -564,6 +570,7 @@ func (r *Runner) settleStartup(ctx context.Context, t *task.Task, a harness.Adap
 // none shows. notReady says herdr saw the agent as not ready, which means a
 // dialog is open even when no known one matches.
 func (r *Runner) settleDialogs(ctx context.Context, t *task.Task, a harness.Adapter, pane string, notReady bool) error {
+	autoAnswered := map[string]bool{}
 	for range maxDialogRounds {
 		d, found, err := r.findDialog(ctx, a, pane, notReady)
 		if err != nil {
@@ -581,11 +588,79 @@ func (r *Runner) settleDialogs(ctx context.Context, t *task.Task, a harness.Adap
 			r.waitDialogGone(ctx, pane, d)
 			continue
 		}
+		if choice := r.autoAnswer(ctx, t, d, pane); choice != "" && !autoAnswered[d.Name] {
+			autoAnswered[d.Name] = true
+			if done, err := r.answerHooksReview(ctx, t, pane, d, choice); err != nil {
+				return err
+			} else if done {
+				continue
+			}
+		}
 		if err := r.waitForHuman(ctx, t, pane, d); err != nil {
 			return err
 		}
 	}
 	return errors.New("startup dialogs kept appearing")
+}
+
+// autoAnswer returns the answer config gives dialog d, shown in pane,
+// without asking the user, or "" when the user decides. Only Codex's hooks
+// review has one. trust applies only when the kit names every hook the
+// review counts: the rest, such as hooks of the project's own .codex
+// folder, are the user's to decide.
+func (r *Runner) autoAnswer(ctx context.Context, t *task.Task, d harness.Dialog, pane string) string {
+	if d.Name != harness.CodexHooksReview {
+		return ""
+	}
+	switch c := r.Config.Codex.HooksReview; c {
+	case config.HooksSkip:
+		return c
+	case config.HooksTrust:
+		screen, _ := r.Herdr.PaneRead(ctx, pane, 40)
+		if harness.CodexHooksAllNamed(screen) && !harness.CodexProjectHooks(runnerPathOf(t), t.RepoRoot) {
+			return c
+		}
+	}
+	return ""
+}
+
+// autoAnswerWait is how long a dialog answered from config may stay on
+// screen before the user is asked.
+const autoAnswerWait = 10 * time.Second
+
+// answerHooksReview answers Codex's hooks review with choice, as
+// codex.hooksReview says, and records the choice and the hooks listed. It
+// returns false when the dialog is still on screen afterwards, so the user
+// is asked, and true when it is gone.
+func (r *Runner) answerHooksReview(ctx context.Context, t *task.Task, pane string, d harness.Dialog, choice string) (bool, error) {
+	screen, _ := r.Herdr.PaneRead(ctx, pane, 40)
+	if !harness.Shows(screen, d) {
+		// Keys sent after the dialog closed would land in the agent's input.
+		return true, nil
+	}
+	// The question's closing advice is for a user who has to answer.
+	listed, _, _ := strings.Cut(d.Question(t.ID, screen, MaxQuestionRunes), " Trusting lets them run")
+	listed = redact.Secrets(listed)
+	if err := r.Herdr.AgentSendKeys(ctx, pane, d.Answers[choice]...); err != nil {
+		return false, err
+	}
+	verb := "skipped (continues without them for this session)"
+	if choice == config.HooksTrust {
+		verb = "trusted (they run outside the sandbox in every Codex session)"
+	}
+	r.emit(t, d.Name+"-"+choice, "codex.hooksReview is "+choice+": hooks "+verb+". "+listed, "")
+	if err := r.waitScreenClears(ctx, t.ID, pane, d, time.Now().Add(autoAnswerWait)); err != nil {
+		if endErr := r.launchEnded(t.ID); endErr != nil {
+			return false, endErr
+		}
+		// Only a dialog that stays open is the user's to answer; a
+		// cancelled launch or an exited agent is a failed launch.
+		if _, getErr := r.Herdr.AgentGet(ctx, pane); ctx.Err() != nil || isGone(getErr) {
+			return false, err
+		}
+		return false, nil
+	}
+	return true, nil
 }
 
 // findDialog returns the startup dialog on screen. When the agent is not

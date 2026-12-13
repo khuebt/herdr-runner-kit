@@ -86,6 +86,9 @@ func (c codex) FirstPrompt(skill, prompt, contract string) string {
 	return joinPrompt(c.RenderSkill(skill), prompt, contract)
 }
 
+// CodexHooksReview names Codex's hooks review dialog.
+const CodexHooksReview = "codex-hooks-review"
+
 func (codex) Dialogs() []Dialog {
 	return []Dialog{
 		{Name: "codex-trust", Match: "Trust this folder?", Action: NeedsHuman},
@@ -102,7 +105,7 @@ func (codex) Dialogs() []Dialog {
 		// 0.6 to 1.2 s after its input showed, and queues a prompt sent in
 		// between behind it.
 		{
-			Name: "codex-hooks-review", Match: "Hooks need review", Action: Ask, IdleWhileShown: true, OpensLate: 3 * time.Second,
+			Name: CodexHooksReview, Match: "Hooks need review", Action: Ask, IdleWhileShown: true, OpensLate: 3 * time.Second,
 			Answers:  map[string][]string{"trust": {"2", "enter"}, "skip": {"esc"}},
 			Question: codexHooksQuestion,
 		},
@@ -112,6 +115,81 @@ func (codex) Dialogs() []Dialog {
 // codexHooksCount reads "4 hooks are new or changed." off the hooks
 // review.
 var codexHooksCount = regexp.MustCompile(`(\d+) hooks? (?:is|are) new or changed`)
+
+// CodexHooksAllNamed says whether every hook the hooks review on screen
+// counts is one the kit names from $CODEX_HOME. Codex also lists hooks from
+// the project's own .codex folder and changed ones it keeps a hash for; the
+// kit does not name those, so it never trusts them on the user's behalf.
+func CodexHooksAllNamed(screen string) bool {
+	m := codexHooksCount.FindStringSubmatch(strings.Join(strings.Fields(screen), " "))
+	if m == nil {
+		return false
+	}
+	count, _ := strconv.Atoi(m[1])
+	_, hooks := untrustedCodexHooks()
+	return count > 0 && count == len(hooks)
+}
+
+// CodexProjectHooks says whether a .codex folder from dir up to repoRoot
+// (or the nearest folder with a .git, when repoRoot is empty or not above
+// dir) holds hooks, or files the kit cannot read. Codex lists such hooks on
+// its hooks review without the kit naming them.
+func CodexProjectHooks(dir, repoRoot string) bool {
+	dir = filepath.Clean(dir)
+	if repoRoot != "" {
+		repoRoot = filepath.Clean(repoRoot)
+	}
+	for {
+		if codexFolderHooks(filepath.Join(dir, ".codex")) {
+			return true
+		}
+		if dir == repoRoot {
+			return false
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
+// codexFolderHooks says whether the .codex folder at path holds hooks in its
+// hooks.json or config.toml, or has either file unreadable.
+func codexFolderHooks(path string) bool {
+	if data, err := os.ReadFile(filepath.Join(path, "hooks.json")); err == nil {
+		// Decoded by exact key: a struct would match "Hooks" or "HOOKS" too,
+		// and a later null of those would hide the real ones.
+		var file map[string]json.RawMessage
+		if json.Unmarshal(data, &file) != nil {
+			return true
+		}
+		if raw, ok := file["hooks"]; ok {
+			var events map[string]json.RawMessage
+			if json.Unmarshal(raw, &events) != nil || len(events) > 0 {
+				return true
+			}
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	if data, err := os.ReadFile(filepath.Join(path, "config.toml")); err == nil {
+		var cfg struct {
+			Hooks map[string]any `toml:"hooks"`
+		}
+		if toml.Unmarshal(data, &cfg) != nil {
+			return true
+		}
+		delete(cfg.Hooks, "state")
+		return len(cfg.Hooks) > 0
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	return false
+}
 
 // codexHooksQuestion asks the user whether a runner's Codex may trust the
 // hooks its review lists. Codex does not show them on the dialog, so it
@@ -127,7 +205,7 @@ func codexHooksQuestion(id, screen string, limit int) string {
 	tail := " Trusting lets them run outside the sandbox in every Codex session. Answer trust or skip (recommended: skip unless you know these hooks)."
 	home, hooks := untrustedCodexHooks()
 	if n := count - len(hooks); count >= 0 && n > 0 {
-		tail = fmt.Sprintf(" %d changed since they were trusted.", n) + tail
+		tail = fmt.Sprintf(" %d of them are changed or from the project's .codex folder.", n) + tail
 	}
 	if len(hooks) == 0 {
 		return clipRunes(head+tail, limit)

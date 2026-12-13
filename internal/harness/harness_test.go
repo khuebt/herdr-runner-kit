@@ -436,7 +436,7 @@ func TestCodexHooksQuestion(t *testing.T) {
 	for _, want := range []string{
 		"Codex in t7 asks to trust 4 new or changed hooks.",
 		"SessionStart: node '/opt/hooks/session-init.cjs'; UserPromptSubmit: api_key=abcd1234 notify; PreToolUse: inline-check.",
-		"1 changed since they were trusted.",
+		"1 of them are changed or from the project's .codex folder.",
 		"Answer trust or skip",
 	} {
 		if !strings.Contains(q, want) {
@@ -1357,5 +1357,76 @@ func TestCodexPromptHookTrustIsScopedToItsDefinition(t *testing.T) {
 		if strings.HasPrefix(arg, "hooks=") {
 			t.Fatal("open input installs a lock")
 		}
+	}
+}
+
+func TestCodexProjectHooks(t *testing.T) {
+	for _, tc := range []struct {
+		name, hooksJSON, configTOML string
+		want                        bool
+	}{
+		{"no .codex folder", "", "", false},
+		{"empty hooks.json", `{"hooks":{}}`, "", false},
+		{"hooks.json with a hook", `{"hooks":{"SessionStart":[]}}`, "", true},
+		{"unreadable hooks.json", `{`, "", true},
+		{"hooks hidden behind a later null of another case", `{"hooks":{"SessionStart":[]},"Hooks":null}`, "", true},
+		{"hooks hidden behind an upper-case null", `{"hooks":{"SessionStart":[]},"HOOKS":null}`, "", true},
+		{"null hooks", `{"hooks":null}`, "", false},
+		{"config.toml without hooks", "", "model = \"x\"\n", false},
+		{"config.toml with only trust state", "", "[hooks.state.\"a:b\"]\ntrusted_hash = \"x\"\n", false},
+		{"config.toml with an inline hook", "", "[[hooks.SessionStart]]\n", true},
+		{"unreadable config.toml", "", "= =", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, ".codex"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, content := range map[string]string{"hooks.json": tc.hooksJSON, "config.toml": tc.configTOML} {
+				if content != "" {
+					if err := os.WriteFile(filepath.Join(dir, ".codex", name), []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if got := CodexProjectHooks(dir, ""); got != tc.want {
+				t.Errorf("CodexProjectHooks = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Codex reads the .codex folders from the project root down to the folder it
+// runs in, so a runner in a subfolder takes the hooks of its parents too.
+func TestCodexProjectHooksInParentFolders(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "apps", "web")
+	for _, d := range []string{filepath.Join(root, ".codex"), sub} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if CodexProjectHooks(sub, root) {
+		t.Error("no hooks anywhere, but CodexProjectHooks is true")
+	}
+	if err := os.WriteFile(filepath.Join(root, ".codex", "hooks.json"), []byte(`{"hooks":{"SessionStart":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !CodexProjectHooks(sub, root) {
+		t.Error("hooks in the root .codex folder were missed from a subfolder")
+	}
+	// Without a known root the walk stops at the nearest .git.
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !CodexProjectHooks(sub, "") {
+		t.Error("hooks in the folder holding .git were missed")
+	}
+	// Folders above the repository are not read.
+	if err := os.Rename(filepath.Join(root, ".codex"), filepath.Join(filepath.Dir(root), filepath.Base(root)+"-codex")); err != nil {
+		t.Fatal(err)
+	}
+	if CodexProjectHooks(sub, root) {
+		t.Error("hooks that moved away were still found")
 	}
 }
