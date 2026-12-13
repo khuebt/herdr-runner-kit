@@ -334,3 +334,20 @@ func TestWritesCode(t *testing.T) {
 		}
 	}
 }
+
+func TestParseCodexHooksReview(t *testing.T) {
+	if cfg := Default(); cfg.Codex.HooksReview != HooksAsk {
+		t.Errorf("default codex.hooksReview = %q, want ask", cfg.Codex.HooksReview)
+	}
+	for _, v := range []string{"ask", "skip", "trust"} {
+		cfg, err := Parse([]byte("codex:\n  hooksReview: " + v + "\n"))
+		if err != nil || cfg.Codex.HooksReview != v {
+			t.Errorf("Parse(%s) = %q, %v", v, cfg.Codex.HooksReview, err)
+		}
+	}
+	for _, v := range []string{"yes", "Trust all", `""`} {
+		if _, err := Parse([]byte("codex:\n  hooksReview: " + v + "\n")); err == nil || !strings.Contains(err.Error(), "codex.hooksReview") {
+			t.Errorf("Parse(%s) error = %v", v, err)
+		}
+	}
+}

@@ -2310,3 +2310,84 @@ func TestLaunchClaudeMCPChoice(t *testing.T) {
 		t.Errorf("relaunch dropped the task's mcp: %q", start)
 	}
 }
+
+// codex.hooksReview answers Codex's hooks review without asking: trust picks
+// "Trust all and continue", skip presses Esc, and both leave an event naming
+// the choice and the hooks listed. ask waits for the user.
+func TestLaunchCodexHooksReviewConfig(t *testing.T) {
+	review := "  Hooks need review\n  1 hook is new or changed.\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)"
+	for _, tc := range []struct {
+		value     string
+		wantKeys  [][]string
+		wantEvent string
+	}{
+		{config.HooksAsk, nil, ""},
+		{config.HooksSkip, [][]string{{"esc"}}, "codex-hooks-review-skip"},
+		{config.HooksTrust, [][]string{{"2", "enter"}}, "codex-hooks-review-trust"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			r, fake, _ := newTestRunner(t)
+			r.Config.Codex.HooksReview = tc.value
+			home := os.Getenv("CODEX_HOME")
+			if err := os.WriteFile(filepath.Join(home, "hooks.json"), []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"session-init"}]}]}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fake.on("agent start", ok(`{"result":{"agent":{"agent":"codex","agent_status":"idle"}}}`))
+			var keys [][]string
+			fake.on("agent send-keys", func(args []string) (string, error) {
+				keys = append(keys, args[3:])
+				return "{}", nil
+			})
+			asked := false
+			fake.on("pane read", func([]string) (string, error) {
+				if len(keys) == 0 {
+					return review, nil
+				}
+				return "› Ask Codex to do anything", nil
+			})
+			r.Sleep = func(time.Duration) {
+				if got, _ := r.Store.Get("t1"); got.Status == task.NeedsHuman && !asked {
+					asked = true
+					if _, err := r.Answer(context.Background(), "t1", "skip"); err != nil {
+						t.Errorf("answer skip: %v", err)
+					}
+				}
+			}
+			tk := spawnStarting(t, r, SpawnOptions{Kind: "code", Agent: "codex", Skill: "ak:cook", Prompt: "plan.md", Cwd: gitRepo(t)})
+			if err := r.Launch(context.Background(), tk.ID); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantEvent == "" {
+				if !asked {
+					t.Error("ask did not wait for the user")
+				}
+				return
+			}
+			if asked {
+				t.Error("the user was asked")
+			}
+			if !reflect.DeepEqual(keys, tc.wantKeys) {
+				t.Errorf("send-keys = %q, want %q", keys, tc.wantKeys)
+			}
+			all, _, _ := r.Store.ReadEventsSince(0)
+			found := false
+			for _, e := range all {
+				if e.Type == tc.wantEvent {
+					found = true
+					if !strings.Contains(e.Summary, "SessionStart: session-init") || !strings.Contains(e.Summary, "1 new or changed hooks") {
+						t.Errorf("event summary = %q", e.Summary)
+					}
+				}
+				if e.Type == "needs-human" {
+					t.Errorf("unexpected needs-human event: %+v", e)
+				}
+			}
+			if !found {
+				t.Errorf("no %s event", tc.wantEvent)
+			}
+			if got, _ := r.Store.Get(tk.ID); got.Status != task.Running {
+				t.Errorf("status = %s", got.Status)
+			}
+		})
+	}
+}

@@ -119,7 +119,23 @@ type Config struct {
 	// or for every news line.
 	WakeOn string
 	Review ReviewConfig
+	// Codex holds the settings that apply to Codex runners only.
+	Codex CodexConfig
 }
+
+// CodexConfig holds the Codex-only settings.
+type CodexConfig struct {
+	// HooksReview is HooksAsk, HooksSkip or HooksTrust: how the kit answers
+	// Codex's "Hooks need review" dialog.
+	HooksReview string
+}
+
+// The codex.hooksReview values.
+const (
+	HooksAsk   = "ask"
+	HooksSkip  = "skip"
+	HooksTrust = "trust"
+)
 
 // The runnerInput values.
 const (
@@ -179,6 +195,11 @@ type fileConfig struct {
 	RunnerInput          *string             `yaml:"runnerInput"`
 	WakeOn               *string             `yaml:"wakeOn"`
 	Review               *fileReview         `yaml:"review"`
+	Codex                *fileCodex          `yaml:"codex"`
+}
+
+type fileCodex struct {
+	HooksReview *string `yaml:"hooksReview"`
 }
 
 type fileReview struct {
@@ -336,6 +357,9 @@ func Parse(data []byte) (Config, error) {
 			cfg.Review.Skill = strings.TrimSpace(*rv.Skill)
 		}
 	}
+	if c := file.Codex; c != nil && c.HooksReview != nil {
+		cfg.Codex.HooksReview = strings.TrimSpace(*c.HooksReview)
+	}
 	if t := file.Telegram; t != nil {
 		if t.EnvFile != nil {
 			cfg.Telegram.EnvFile = *t.EnvFile
@@ -422,6 +446,11 @@ func (c Config) Validate() error {
 	}
 	if c.RunnerInput != InputLocked && c.RunnerInput != InputOpen {
 		return fmt.Errorf("runnerInput must be %s or %s, got %q", InputLocked, InputOpen, c.RunnerInput)
+	}
+	switch c.Codex.HooksReview {
+	case HooksAsk, HooksSkip, HooksTrust:
+	default:
+		return fmt.Errorf("codex.hooksReview must be %s, %s or %s, got %q", HooksAsk, HooksSkip, HooksTrust, c.Codex.HooksReview)
 	}
 	if c.WakeOn != WakeActionable && c.WakeOn != WakeAll {
 		return fmt.Errorf("wakeOn must be %s or %s, got %q", WakeActionable, WakeAll, c.WakeOn)

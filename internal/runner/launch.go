@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/khuebt/herdr-runner-kit/internal/config"
 	"github.com/khuebt/herdr-runner-kit/internal/fsutil"
 	"github.com/khuebt/herdr-runner-kit/internal/harness"
 	"github.com/khuebt/herdr-runner-kit/internal/herdr"
@@ -581,11 +582,49 @@ func (r *Runner) settleDialogs(ctx context.Context, t *task.Task, a harness.Adap
 			r.waitDialogGone(ctx, pane, d)
 			continue
 		}
+		if choice := r.autoAnswer(d); choice != "" {
+			if err := r.answerHooksReview(ctx, t, pane, d, choice); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := r.waitForHuman(ctx, t, pane, d); err != nil {
 			return err
 		}
 	}
 	return errors.New("startup dialogs kept appearing")
+}
+
+// autoAnswer returns the answer config gives dialog d without asking the
+// user, or "" when the user decides. Only Codex's hooks review has one.
+func (r *Runner) autoAnswer(d harness.Dialog) string {
+	if d.Name != harness.CodexHooksReview {
+		return ""
+	}
+	switch c := r.Config.Codex.HooksReview; c {
+	case config.HooksTrust, config.HooksSkip:
+		return c
+	}
+	return ""
+}
+
+// answerHooksReview answers Codex's hooks review with choice, as
+// codex.hooksReview says, and records the choice and the hooks listed.
+func (r *Runner) answerHooksReview(ctx context.Context, t *task.Task, pane string, d harness.Dialog, choice string) error {
+	screen, _ := r.Herdr.PaneRead(ctx, pane, 40)
+	// The question's closing advice is for a user who has to answer.
+	listed, _, _ := strings.Cut(d.Question(t.ID, screen, MaxQuestionRunes), " Trusting lets them run")
+	listed = redact.Secrets(listed)
+	if err := r.Herdr.AgentSendKeys(ctx, pane, d.Answers[choice]...); err != nil {
+		return err
+	}
+	verb := "skipped (continues without them for this session)"
+	if choice == config.HooksTrust {
+		verb = "trusted (they run outside the sandbox in every Codex session)"
+	}
+	r.emit(t, d.Name+"-"+choice, "codex.hooksReview is "+choice+": hooks "+verb+". "+listed, "")
+	r.waitDialogGone(ctx, pane, d)
+	return nil
 }
 
 // findDialog returns the startup dialog on screen. When the agent is not

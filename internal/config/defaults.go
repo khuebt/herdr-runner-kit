@@ -41,5 +41,6 @@ func Default() Config {
 		RunnerInput:      InputLocked,
 		WakeOn:           WakeActionable,
 		Review:           ReviewConfig{Skill: "ak:code-review"},
+		Codex:            CodexConfig{HooksReview: HooksAsk},
 	}
 }

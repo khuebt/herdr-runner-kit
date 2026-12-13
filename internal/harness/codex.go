@@ -86,6 +86,9 @@ func (c codex) FirstPrompt(skill, prompt, contract string) string {
 	return joinPrompt(c.RenderSkill(skill), prompt, contract)
 }
 
+// CodexHooksReview names Codex's hooks review dialog.
+const CodexHooksReview = "codex-hooks-review"
+
 func (codex) Dialogs() []Dialog {
 	return []Dialog{
 		{Name: "codex-trust", Match: "Trust this folder?", Action: NeedsHuman},
@@ -102,7 +105,7 @@ func (codex) Dialogs() []Dialog {
 		// 0.6 to 1.2 s after its input showed, and queues a prompt sent in
 		// between behind it.
 		{
-			Name: "codex-hooks-review", Match: "Hooks need review", Action: Ask, IdleWhileShown: true, OpensLate: 3 * time.Second,
+			Name: CodexHooksReview, Match: "Hooks need review", Action: Ask, IdleWhileShown: true, OpensLate: 3 * time.Second,
 			Answers:  map[string][]string{"trust": {"2", "enter"}, "skip": {"esc"}},
 			Question: codexHooksQuestion,
 		},
