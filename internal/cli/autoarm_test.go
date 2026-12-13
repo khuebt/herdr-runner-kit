@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -391,9 +392,12 @@ func TestMainNewsHookTrust(t *testing.T) {
 				}
 			}
 			if tc.delivers {
-				// Discard the first wake output, as if Claude failed to start a turn.
+				// Discard the first wake output, as if Claude failed to start a turn:
+				// the hook has no transcript to show the wake was received, so it
+				// offers the same lines again, under the offer of its own log offset.
 				var exit *exec.ExitError
-				if again, err := hook(); !errors.As(err, &exit) || exit.ExitCode() != 2 || string(again) != string(out) {
+				offerSuffix := regexp.MustCompile(` \(offer \d+\)\n$`)
+				if again, err := hook(); !errors.As(err, &exit) || exit.ExitCode() != 2 || offerSuffix.ReplaceAllString(string(again), "") != offerSuffix.ReplaceAllString(string(out), "") {
 					t.Fatalf("pending news was not offered again: %q (%v)", again, err)
 				}
 				checkEvents(2, 0)
@@ -703,5 +707,115 @@ func TestNewestMainSessionIgnoresTypedIdentities(t *testing.T) {
 		if got := newestMainSession(sessions[1:], "/repo"); got != "" {
 			t.Fatalf("typed identity used for Claude resume: %q", got)
 		}
+	}
+}
+
+// A wake the main session received and answered without fetching the news
+// must not be repeated: the Stop hook offers each line once, new news still
+// wakes it, and a fetch afterwards still delivers every line that was never
+// fetched.
+func TestAutoarmOffersALineOnceWhateverTheMainAnswers(t *testing.T) {
+	r := testRunner(t)
+	owner := "/repo"
+	transcript := filepath.Join(t.TempDir(), "main.jsonl")
+	if err := os.WriteFile(transcript, []byte("{\"type\":\"user\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newTask := func(title, pane string) *task.Task {
+		tk := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: title, Owner: owner, Gate: task.GateAuto, Status: task.Running}
+		tk.Herdr.PaneID = pane
+		if err := r.Store.Create(tk); err != nil {
+			t.Fatal(err)
+		}
+		return tk
+	}
+	first, second := newTask("first", "w1:p1"), newTask("second", "w1:p2")
+	reportLater := func(tk *task.Task, summary string) {
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			_, _ = r.Report(tk.ID, runner.ReportOptions{Status: task.Done, Summary: summary})
+		}()
+	}
+	// hook is one Stop hook run, cut short after a moment when it offers nothing.
+	hook := func(wait time.Duration) (string, string) {
+		var stderr strings.Builder
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		reason := autoarmServing(ctx, r, owner, &stderr, nil, transcript)
+		return reason, stderr.String()
+	}
+	// received is Claude taking the wake into the transcript.
+	received := func(offer string) {
+		f, err := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		if _, err := fmt.Fprintf(f, "{\"type\":\"queue-operation\",\"content\":%q}\n", offer); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reportLater(first, "first done")
+	reason, out := hook(5 * time.Second)
+	if reason != "wake-requested" || !strings.Contains(out, first.ID+" done") {
+		t.Fatalf("first wake: reason %s, %q", reason, out)
+	}
+
+	// A wake that never reached Claude delivered nothing: the next turn end
+	// offers the same line again.
+	reason, again := hook(5 * time.Second)
+	if reason != "wake-requested" || again != out {
+		t.Fatalf("a wake that was never received: reason %s, %q", reason, again)
+	}
+
+	// Claude received it and answers with plain text, never fetching. Every
+	// later turn end must leave the line alone, however often the hook runs.
+	received(again)
+	for i := range 3 {
+		if reason, out := hook(700 * time.Millisecond); reason == "wake-requested" || out != "" {
+			t.Fatalf("turn end %d offered the line again: reason %s, %q", i+1, reason, out)
+		}
+	}
+
+	// New news wakes the main again, and only its own line is offered.
+	reportLater(second, "second done")
+	reason, out = hook(5 * time.Second)
+	if reason != "wake-requested" || !strings.Contains(out, second.ID+" done") || strings.Contains(out, first.ID+" done") {
+		t.Fatalf("second wake: reason %s, %q", reason, out)
+	}
+	received(out)
+
+	// The fetch still delivers both, since nothing was marked delivered.
+	var got []string
+	res, err := wait.RunWithOutput(context.Background(), r, wait.Options{Owner: owner, AllNews: true, Timeout: time.Second},
+		func(lines []string) error { got = lines; return nil })
+	if err != nil || len(res.Lines) != 2 || len(got) != 2 || !strings.HasPrefix(got[0], first.ID+" done") || !strings.HasPrefix(got[1], second.ID+" done") {
+		t.Fatalf("fetch: %v, %v", got, err)
+	}
+	// Once fetched, nothing is pending, so the hook offers nothing.
+	if reason, out := hook(700 * time.Millisecond); reason == "wake-requested" || out != "" {
+		t.Fatalf("after the fetch: reason %s, %q", reason, out)
+	}
+}
+
+func TestTranscriptHas(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	// The token straddles the 1 MiB chunk edge, and an older copy sits before from.
+	pad := strings.Repeat("x", 1<<20-3)
+	if err := os.WriteFile(path, []byte("offer 7 "+pad+"offer 7"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !transcriptHas(path, 8, "offer 7") {
+		t.Error("token across a chunk edge not found")
+	}
+	if transcriptHas(path, int64(len(pad))+9, "offer 7") {
+		t.Error("token before the offset counted")
+	}
+	if !transcriptHas(path, 1<<40, "offer 7") {
+		t.Error("a replaced file is read whole")
+	}
+	if transcriptHas("", 0, "offer 7") || transcriptHas(path+".none", 0, "offer 7") {
+		t.Error("no transcript proves nothing")
 	}
 }

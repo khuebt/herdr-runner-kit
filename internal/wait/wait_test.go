@@ -890,3 +890,62 @@ func TestMarkActiveMarksTheMainCursor(t *testing.T) {
 		t.Errorf("task cursor marked: %v", m)
 	}
 }
+
+func TestOfferSkipsOfferedNewsAndLeavesItToTheFetch(t *testing.T) {
+	r, _ := newTestRunner(t)
+	a := addTask(t, r, task.Running, owner)
+	b := addTask(t, r, task.Running, owner)
+	c := addTask(t, r, task.Running, owner)
+	o := Options{Owner: owner, Holder: "hook", Window: time.Millisecond, Timeout: 300 * time.Millisecond}
+	name := state.CursorName(owner)
+	if err := r.Store.InitCursor(name); err != nil {
+		t.Fatal(err)
+	}
+	start0, _, _ := r.Store.Cursor(name)
+	if _, err := r.Report(b.ID, runner.ReportOptions{Status: task.Failed, Summary: "broke"}); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := Offer(context.Background(), r, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefixes(t, offer.Lines, b.ID+" failed")
+	if err := MarkOffered(r.Store, o, state.OfferedMark{Offset: offer.OfferedTo}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Offered once: neither the same line nor a quiet line that follows
+	// it wakes again, and the cursor stays before the offered news.
+	quiet(t, r, a.ID, "cleanable")
+	for range 2 {
+		if got, err := Offer(context.Background(), r, o); err != nil || !got.TimedOut {
+			t.Fatalf("offered again: %+v %v", got, err)
+		}
+	}
+	if cur, _, _ := r.Store.Cursor(name); cur != start0 {
+		t.Fatalf("cursor moved from %d to %d past news that was never fetched", start0, cur)
+	}
+
+	// New actionable news wakes with the quiet line before it, not the
+	// line already offered.
+	if _, err := r.Report(c.ID, runner.ReportOptions{Status: task.Failed, Summary: "also broke"}); err != nil {
+		t.Fatal(err)
+	}
+	offer, err = Offer(context.Background(), r, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefixes(t, offer.Lines, a.ID+" cleanable", c.ID+" failed")
+
+	// The fetch delivers everything once, then nothing is left to offer.
+	o.AllNews = true
+	got, err := Run(context.Background(), r, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefixes(t, got.Lines, b.ID+" failed", a.ID+" cleanable", c.ID+" failed")
+	o.AllNews = false
+	if got, err := Offer(context.Background(), r, o); err != nil || got.Lines != nil {
+		t.Fatalf("after the fetch: %+v %v", got, err)
+	}
+}
