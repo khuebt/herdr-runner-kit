@@ -480,18 +480,25 @@ func next(ctx context.Context, watcher *fsnotify.Watcher, scan, timeout <-chan t
 }
 
 func readNews(s *state.Store, cursor int64, o Options) ([]state.Event, int64, error) {
+	news, _, next, err := readNewsEnds(s, cursor, o)
+	return news, next, err
+}
+
+// readNewsEnds is readNews that also returns the log offset each news event
+// ends at, from one read.
+func readNewsEnds(s *state.Store, cursor int64, o Options) (news []state.Event, ends []int64, next int64, err error) {
 	o = o.attach(s)
-	events, next, err := s.ReadEventsSince(cursor)
+	events, all, next, err := s.ReadEventsEnds(cursor)
 	if err != nil {
-		return nil, cursor, err
+		return nil, nil, cursor, err
 	}
-	var news []state.Event
-	for _, ev := range events {
+	for i, ev := range events {
 		if IsNews(ev.Type) && mine(ev.Owner, ev.Task, o) && !beforeAttach(ev, o) {
 			news = append(news, ev)
+			ends = append(ends, all[i])
 		}
 	}
-	return news, next, nil
+	return news, ends, next, nil
 }
 
 func mine(owner, id string, o Options) bool {

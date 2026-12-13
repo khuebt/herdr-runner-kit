@@ -48,6 +48,12 @@ func newPromptNewsCommand() *cobra.Command {
 // Stop hook. It returns what it did: "delivered", or the reason it left the
 // news alone.
 func runPromptNewsHook(cmd *cobra.Command) (reason string) {
+	// A panic would exit with status 2, which blocks the user's message.
+	defer func() {
+		if recover() != nil {
+			reason = "error"
+		}
+	}()
 	dir, err := stateDir()
 	if err != nil {
 		return "error"
@@ -78,7 +84,7 @@ func runPromptNewsHook(cmd *cobra.Command) (reason string) {
 	}
 	var deadline time.Time
 	for {
-		lines, err := wait.TakeQuiet(r, opts, publish)
+		lines, err := takeQuietNews(r, opts, publish)
 		if err == nil {
 			if len(lines) == 0 {
 				return "no-news"
@@ -101,6 +107,9 @@ func runPromptNewsHook(cmd *cobra.Command) (reason string) {
 		time.Sleep(promptNewsLockPoll)
 	}
 }
+
+// takeQuietNews is replaced by tests.
+var takeQuietNews = wait.TakeQuiet
 
 // stopAutoarm is replaced by tests, which cannot signal their own process.
 var stopAutoarm = signalAutoarm

@@ -480,3 +480,20 @@ func TestPromptNewsHookRepeatsAnOfferedLineItMovesTheCursorPast(t *testing.T) {
 		})
 	}
 }
+
+// A panic in the hook would exit with status 2, which blocks the message.
+func TestPromptNewsHookNeverPanics(t *testing.T) {
+	s := mainLaunchEnv(t)
+	owner := t.TempDir()
+	t.Setenv("HRK_MAIN", strconv.Itoa(os.Getpid()))
+	t.Setenv(runner.MainSessionIDEnv, promptMainID)
+	t.Setenv(runner.MainOwnerEnv, owner)
+	t.Setenv(mainNewsHarnessEnv, "claude")
+	promptNewsSeed(t, s, owner)
+	former := takeQuietNews
+	takeQuietNews = func(*runner.Runner, wait.Options, func([]string) error) ([]string, error) { panic("boom") }
+	t.Cleanup(func() { takeQuietNews = former })
+	if out, reason := runPromptNews(t, promptMainID); out != "" || reason != "error" {
+		t.Errorf("reason %s, output %q", reason, out)
+	}
+}

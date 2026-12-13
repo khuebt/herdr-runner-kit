@@ -78,26 +78,21 @@ func pendingQuiet(r *runner.Runner, o Options) (news []state.Event, skipped int,
 	if err != nil || !ok {
 		return nil, 0, 0, false, err
 	}
-	news, next, err = readNews(r.Store, cursor, o)
+	// One read, split at Shown, so news that arrives meanwhile cannot slip
+	// between the skipped part and the rest.
+	news, ends, next, err := readNewsEnds(r.Store, cursor, o)
 	if err != nil || len(news) == 0 {
 		return nil, 0, 0, false, err
 	}
-	rest := news
 	if o.Shown > cursor {
-		end, err := r.Store.EventsEnd()
-		if err != nil {
-			return nil, 0, 0, false, err
-		}
-		if o.Shown <= end {
-			// The news after Shown is the tail of the news after the cursor,
-			// since both reads filter alike.
-			if rest, _, err = readNews(r.Store, o.Shown, o); err != nil {
-				return nil, 0, 0, false, err
-			}
+		// Ends rise, so the events that end by Shown come first.
+		if skipped = slices.IndexFunc(ends, func(end int64) bool { return end > o.Shown }); skipped < 0 {
+			skipped = len(ends)
 		}
 	}
+	rest := news[skipped:]
 	if len(rest) == 0 || slices.ContainsFunc(rest, func(ev state.Event) bool { return !ev.Quiet }) {
 		return nil, 0, 0, false, nil
 	}
-	return news, len(news) - len(rest), next, true, nil
+	return news, skipped, next, true, nil
 }

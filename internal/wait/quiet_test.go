@@ -280,3 +280,39 @@ func mustEnd(t *testing.T, r *runner.Runner) int64 {
 	}
 	return end
 }
+
+// News that arrives while TakeQuiet publishes lies past what it read: it is
+// neither printed unmarked nor passed by the cursor.
+func TestTakeQuietLeavesNewsThatArrivesWhilePublishing(t *testing.T) {
+	r, _ := newTestRunner(t)
+	a := addTask(t, r, task.Running, owner)
+	b := addTask(t, r, task.Running, owner)
+	if err := r.Store.InitCursor(state.CursorName(owner)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Report(b.ID, runner.ReportOptions{Status: task.Failed, Summary: "broke"}); err != nil {
+		t.Fatal(err)
+	}
+	shown := mustEnd(t, r)
+	quiet(t, r, a.ID, "cleanable")
+	var published []string
+	lines, err := TakeQuiet(r, Options{Owner: owner, Holder: "prompt", Shown: shown}, func(l []string) error {
+		published = l
+		// A runner reports in the middle of the delivery.
+		if _, err := r.Report(a.ID, runner.ReportOptions{Status: task.Failed, Summary: "late"}); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefixes(t, published, NeedsActionMark+b.ID+" failed", a.ID+" cleanable")
+	prefixes(t, lines, NeedsActionMark+b.ID+" failed", a.ID+" cleanable")
+	// The late line waits for the next wake: it blocks further quiet takes.
+	if again, err := TakeQuiet(r, Options{Owner: owner, Holder: "prompt", Shown: shown}, func([]string) error { return nil }); err != nil || again != nil {
+		t.Errorf("late actionable news was taken: %q %v", again, err)
+	}
+	got := get(t, start(r, Options{Owner: owner, Window: time.Millisecond, Timeout: time.Second}))
+	prefixes(t, got.res.Lines, a.ID+" failed")
+}

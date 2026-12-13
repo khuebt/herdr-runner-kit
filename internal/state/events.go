@@ -112,32 +112,41 @@ func (s *Store) Append(ev Event) error {
 // left for the next call. A line that does not parse is skipped, so one bad
 // line can never wedge every reader.
 func (s *Store) ReadEventsSince(offset int64) ([]Event, int64, error) {
+	events, _, next, err := s.ReadEventsEnds(offset)
+	return events, next, err
+}
+
+// ReadEventsEnds is ReadEventsSince that also returns, for each event, the
+// offset just past its line, so one read can be split at any offset.
+func (s *Store) ReadEventsEnds(offset int64) (events []Event, ends []int64, next int64, err error) {
 	f, err := os.Open(s.EventsPath())
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, offset, nil
+		return nil, nil, offset, nil
 	}
 	if err != nil {
-		return nil, offset, fmt.Errorf("open event log: %w", err)
+		return nil, nil, offset, fmt.Errorf("open event log: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return nil, offset, fmt.Errorf("seek event log: %w", err)
+		return nil, nil, offset, fmt.Errorf("seek event log: %w", err)
 	}
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return nil, offset, fmt.Errorf("read event log: %w", err)
+		return nil, nil, offset, fmt.Errorf("read event log: %w", err)
 	}
 	end := bytes.LastIndexByte(data, '\n')
 	if end < 0 {
-		return nil, offset, nil
+		return nil, nil, offset, nil
 	}
-	var events []Event
+	pos := offset
 	for line := range bytes.SplitSeq(data[:end], []byte{'\n'}) {
+		pos += int64(len(line)) + 1
 		var ev Event
 		if len(line) == 0 || json.Unmarshal(line, &ev) != nil {
 			continue
 		}
 		events = append(events, ev)
+		ends = append(ends, pos)
 	}
-	return events, offset + int64(end) + 1, nil
+	return events, ends, offset + int64(end) + 1, nil
 }
