@@ -516,13 +516,18 @@ func (r *Runner) waitShell(ctx context.Context, pane string, limit time.Duration
 	}
 }
 
+// runnerPathOf is the folder the runner's agent works in.
+func runnerPathOf(t *task.Task) string {
+	if t.Worktree != nil && t.Worktree.Path != "" {
+		return t.Worktree.Path
+	}
+	return t.Cwd
+}
+
 // prepareTrust makes sure the agent trusts the folder spawn ran in, so the
 // runner starts without a trust dialog.
 func (r *Runner) prepareTrust(t *task.Task, adapter harness.Adapter) error {
-	runnerPath := t.Cwd
-	if t.Worktree != nil && t.Worktree.Path != "" {
-		runnerPath = t.Worktree.Path
-	}
+	runnerPath := runnerPathOf(t)
 	res, err := adapter.PrepareTrust(harness.TrustInput{
 		Cwd: t.Cwd, RepoRoot: t.RepoRoot, RunnerPath: runnerPath, ClaudeConfigDir: t.ClaudeConfigDir,
 	})
@@ -583,7 +588,7 @@ func (r *Runner) settleDialogs(ctx context.Context, t *task.Task, a harness.Adap
 			r.waitDialogGone(ctx, pane, d)
 			continue
 		}
-		if choice := r.autoAnswer(ctx, d, pane); choice != "" && !autoAnswered[d.Name] {
+		if choice := r.autoAnswer(ctx, t, d, pane); choice != "" && !autoAnswered[d.Name] {
 			autoAnswered[d.Name] = true
 			if done, err := r.answerHooksReview(ctx, t, pane, d, choice); err != nil {
 				return err
@@ -603,7 +608,7 @@ func (r *Runner) settleDialogs(ctx context.Context, t *task.Task, a harness.Adap
 // review has one. trust applies only when the kit names every hook the
 // review counts: the rest, such as hooks of the project's own .codex
 // folder, are the user's to decide.
-func (r *Runner) autoAnswer(ctx context.Context, d harness.Dialog, pane string) string {
+func (r *Runner) autoAnswer(ctx context.Context, t *task.Task, d harness.Dialog, pane string) string {
 	if d.Name != harness.CodexHooksReview {
 		return ""
 	}
@@ -612,7 +617,7 @@ func (r *Runner) autoAnswer(ctx context.Context, d harness.Dialog, pane string) 
 		return c
 	case config.HooksTrust:
 		screen, _ := r.Herdr.PaneRead(ctx, pane, 40)
-		if harness.CodexHooksAllNamed(screen) {
+		if harness.CodexHooksAllNamed(screen) && !harness.CodexProjectHooks(runnerPathOf(t)) {
 			return c
 		}
 	}
@@ -647,6 +652,11 @@ func (r *Runner) answerHooksReview(ctx context.Context, t *task.Task, pane strin
 	if err := r.waitScreenClears(ctx, t.ID, pane, d, time.Now().Add(autoAnswerWait)); err != nil {
 		if endErr := r.launchEnded(t.ID); endErr != nil {
 			return false, endErr
+		}
+		// Only a dialog that stays open is the user's to answer; a
+		// cancelled launch or an exited agent is a failed launch.
+		if _, getErr := r.Herdr.AgentGet(ctx, pane); ctx.Err() != nil || isGone(getErr) {
+			return false, err
 		}
 		return false, nil
 	}

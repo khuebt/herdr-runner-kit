@@ -130,6 +130,35 @@ func CodexHooksAllNamed(screen string) bool {
 	return count > 0 && count == len(hooks)
 }
 
+// CodexProjectHooks says whether the .codex folder of dir holds hooks, or
+// files the kit cannot read, which Codex would list on its hooks review
+// without the kit naming them.
+func CodexProjectHooks(dir string) bool {
+	if data, err := os.ReadFile(filepath.Join(dir, ".codex", "hooks.json")); err == nil {
+		var file struct {
+			Hooks map[string]json.RawMessage `json:"hooks"`
+		}
+		if json.Unmarshal(data, &file) != nil || len(file.Hooks) > 0 {
+			return true
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, ".codex", "config.toml")); err == nil {
+		var cfg struct {
+			Hooks map[string]any `toml:"hooks"`
+		}
+		if toml.Unmarshal(data, &cfg) != nil {
+			return true
+		}
+		delete(cfg.Hooks, "state")
+		return len(cfg.Hooks) > 0
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	return false
+}
+
 // codexHooksQuestion asks the user whether a runner's Codex may trust the
 // hooks its review lists. Codex does not show them on the dialog, so it
 // names the user's hooks that have no trust entry at all; the hash of a
@@ -144,7 +173,7 @@ func codexHooksQuestion(id, screen string, limit int) string {
 	tail := " Trusting lets them run outside the sandbox in every Codex session. Answer trust or skip (recommended: skip unless you know these hooks)."
 	home, hooks := untrustedCodexHooks()
 	if n := count - len(hooks); count >= 0 && n > 0 {
-		tail = fmt.Sprintf(" %d are changed or from the project's .codex.", n) + tail
+		tail = fmt.Sprintf(" %d of them are changed or from the project's .codex folder.", n) + tail
 	}
 	if len(hooks) == 0 {
 		return clipRunes(head+tail, limit)

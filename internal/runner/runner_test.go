@@ -2400,10 +2400,12 @@ func TestLaunchCodexHooksReviewTrustFallsBackToAsking(t *testing.T) {
 		name     string
 		count    string // the review's own count; the kit names one hook
 		stays    bool   // the dialog stays on screen after the keys
+		project  bool   // the runner's folder has its own .codex/hooks.json
 		wantKeys [][]string
 	}{
-		{"hook the kit cannot name", "2 hooks are", false, nil},
-		{"dialog stays open after the keys", "1 hook is", true, [][]string{{"2", "enter"}}},
+		{"hook the kit cannot name", "2 hooks are", false, false, nil},
+		{"dialog stays open after the keys", "1 hook is", true, false, [][]string{{"2", "enter"}}},
+		{"project hooks with a matching count", "1 hook is", false, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, fake, _ := newTestRunner(t)
@@ -2440,7 +2442,18 @@ func TestLaunchCodexHooksReviewTrustFallsBackToAsking(t *testing.T) {
 					}
 				}
 			}
-			tk := spawnStarting(t, r, SpawnOptions{Kind: "code", Agent: "codex", Skill: "ak:cook", Prompt: "plan.md", Cwd: gitRepo(t)})
+			opts := SpawnOptions{Kind: "code", Agent: "codex", Skill: "ak:cook", Prompt: "plan.md", Cwd: gitRepo(t)}
+			if tc.project {
+				opts.Kind = "research" // no worktree: the runner works in Cwd
+				dir := filepath.Join(opts.Cwd, ".codex")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "hooks.json"), []byte(`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"repo-hook"}]}]}}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tk := spawnStarting(t, r, opts)
 			if err := r.Launch(context.Background(), tk.ID); err != nil {
 				t.Fatal(err)
 			}
