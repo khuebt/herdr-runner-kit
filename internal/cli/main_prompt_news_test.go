@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,7 +51,13 @@ func appendNews(t *testing.T, s *state.Store, owner, id, typ string, quiet bool)
 // it attached to the message and why it did or did not.
 func runPromptNews(t *testing.T, id string) (out, reason string) {
 	t.Helper()
-	body, err := json.Marshal(map[string]string{"session_id": id, "cwd": t.TempDir()})
+	return runPromptNewsIn(t, id, "")
+}
+
+// runPromptNewsIn is runPromptNews for a main session writing transcript.
+func runPromptNewsIn(t *testing.T, id, transcript string) (out, reason string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"session_id": id, "cwd": t.TempDir(), "transcript_path": transcript})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,5 +404,69 @@ func TestAutoarmHookYieldsTheCursorOnSIGUSR1(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the Stop hook did not end")
+	}
+}
+
+// An actionable line the main session took in with a wake but did not fetch
+// must not starve the quiet lines that follow it: the user's next message
+// carries them, and the cursor moves past both.
+func TestPromptNewsHookDeliversQuietNewsBehindAnOfferedLine(t *testing.T) {
+	s := mainLaunchEnv(t)
+	owner := t.TempDir()
+	t.Setenv("HRK_MAIN", strconv.Itoa(os.Getpid()))
+	t.Setenv(runner.MainSessionIDEnv, promptMainID)
+	t.Setenv(runner.MainOwnerEnv, owner)
+	t.Setenv(mainNewsHarnessEnv, "claude")
+	tk := promptNewsSeed(t, s, owner)
+	name := state.CursorName(owner)
+	// The seed's quiet line is delivered first, so only the sequence remains.
+	if _, reason := runPromptNews(t, promptMainID); reason != "delivered" {
+		t.Fatalf("seed: %s", reason)
+	}
+	appendNews(t, s, owner, tk.ID, "failed", false)
+	offeredTo, _ := s.EventsEnd()
+	transcript := filepath.Join(t.TempDir(), "main.jsonl")
+	if err := os.WriteFile(transcript, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mark := state.OfferedMark{Offset: offeredTo, Transcript: transcript, Size: 3}
+	if err := s.SaveOffered(name, mark); err != nil {
+		t.Fatal(err)
+	}
+	appendNews(t, s, owner, tk.ID, "cleanable", true)
+
+	// The wake never reached the transcript: the failed line still waits for
+	// its wake, and holds the quiet line back with it.
+	if out, reason := runPromptNewsIn(t, promptMainID, transcript); out != "" || reason != "no-news" {
+		t.Fatalf("wake not in the transcript: reason %s, output %q", reason, out)
+	}
+	received := func(path, token string) {
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		if _, err := f.WriteString(token + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A transcript of another session does not stand in for this one's.
+	other := filepath.Join(t.TempDir(), "other.jsonl")
+	received(other, offerToken(offeredTo))
+	if out, reason := runPromptNewsIn(t, promptMainID, other); out != "" || reason != "no-news" {
+		t.Fatalf("wake in another session's transcript: reason %s, output %q", reason, out)
+	}
+
+	received(transcript, offerToken(offeredTo))
+	out, reason := runPromptNewsIn(t, promptMainID, transcript)
+	if reason != "delivered" || !strings.Contains(out, tk.ID+" cleanable") || strings.Contains(out, tk.ID+" failed") {
+		t.Fatalf("reason %s, output %q", reason, out)
+	}
+	end, _ := s.EventsEnd()
+	if off, _, err := s.Cursor(name); err != nil || off <= offeredTo || off >= end {
+		t.Fatalf("cursor = %d (offered to %d, log end %d, err %v)", off, offeredTo, end, err)
+	}
+	if out, reason := runPromptNewsIn(t, promptMainID, transcript); out != "" || reason != "no-news" {
+		t.Errorf("second message: reason %s, output %q", reason, out)
 	}
 }

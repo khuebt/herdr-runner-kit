@@ -819,3 +819,47 @@ func TestTranscriptHas(t *testing.T) {
 		t.Error("no transcript proves nothing")
 	}
 }
+
+func TestSettleOfferKeepsOnlyAWakeThisSessionReceived(t *testing.T) {
+	r := testRunner(t)
+	opts := wait.Options{Owner: "/repo"}
+	name := state.CursorName("/repo")
+	if err := r.Store.SaveCursor(name, 0); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	mine, old := filepath.Join(dir, "mine.jsonl"), filepath.Join(dir, "old.jsonl")
+	for _, p := range []string{mine, old} {
+		if err := os.WriteFile(p, []byte("{}\n(offer 123)\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	standing := func() bool {
+		_, ok, err := wait.Offered(r.Store, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	mark := func(offset int64, transcript string) {
+		if err := wait.MarkOffered(r.Store, opts, state.OfferedMark{Offset: offset, Transcript: transcript, Size: 3}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name       string
+		offset     int64
+		marked, in string
+		keep       bool
+	}{
+		{"received", 123, mine, mine, true},
+		{"offer 12 is not offer 123", 12, mine, mine, false},
+		{"wake enqueued in a session that exited", 123, old, mine, false},
+		{"no transcript", 123, mine, "", false},
+	} {
+		mark(tc.offset, tc.marked)
+		if err := settleOffer(r.Store, opts, tc.in); err != nil || standing() != tc.keep {
+			t.Errorf("%s: kept = %v (%v), want %v", tc.name, standing(), err, tc.keep)
+		}
+	}
+}

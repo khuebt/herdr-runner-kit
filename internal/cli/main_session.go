@@ -716,7 +716,7 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 		return "no-news"
 	}
 	opts := wait.Options{Owner: owner, Holder: autoarmHolder}
-	if err := settleOffer(r.Store, opts); err != nil {
+	if err := settleOffer(r.Store, opts, transcript); err != nil {
 		return "error"
 	}
 	// Before the lock, so a turn end whose hook finds another wait holding
@@ -797,7 +797,7 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 			if err := wait.MarkOffered(r.Store, opts, mark); err != nil {
 				return "error"
 			}
-			if _, err := fmt.Fprintf(stderr, "herdr-runner-kit news\n%s\nRun hrk wait --all-news --timeout=2s in the foreground now. Relay the news lines returned by that command as is. (%s)\n",
+			if _, err := fmt.Fprintf(stderr, "herdr-runner-kit news\n%s\nRun hrk wait --all-news --timeout=2s in the foreground now. Relay the news lines returned by that command as is. %s\n",
 				strings.Join(res.Lines, "\n"), offerToken(mark.Offset)); err != nil {
 				_ = wait.ClearOffered(r.Store, opts)
 				return "error"
@@ -808,21 +808,27 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 }
 
 // offerToken marks the wake that offered the news up to log offset to, so the
-// hook can find it in the transcript later.
-func offerToken(to int64) string { return "offer " + strconv.FormatInt(to, 10) }
+// hook can find it in the transcript later. The closing parenthesis keeps
+// offer 12 from matching offer 123.
+func offerToken(to int64) string { return "(offer " + strconv.FormatInt(to, 10) + ")" }
+
+// offerReceived reports whether the main session that writes transcript took
+// in the wake of mark: the wake was printed for this transcript, and its token
+// came after the position recorded then. A wake enqueued in the transcript of
+// a session that has since exited does not count for a new one.
+func offerReceived(mark state.OfferedMark, transcript string) bool {
+	return mark.Transcript == transcript && transcriptHas(transcript, mark.Size, offerToken(mark.Offset))
+}
 
 // settleOffer keeps the mark of the last offer only while the main session
 // took it in. A wake Claude never received (the transcript lacks its token)
 // leaves nothing delivered, so its news is offered again; one it received and
 // answered without fetching is not, which would end each text-only reply in
 // another wake.
-func settleOffer(s *state.Store, opts wait.Options) error {
+func settleOffer(s *state.Store, opts wait.Options, transcript string) error {
 	mark, standing, err := wait.Offered(s, opts)
-	if err != nil || !standing {
+	if err != nil || !standing || offerReceived(mark, transcript) {
 		return err
-	}
-	if transcriptHas(mark.Transcript, mark.Size, offerToken(mark.Offset)) {
-		return nil
 	}
 	return wait.ClearOffered(s, opts)
 }

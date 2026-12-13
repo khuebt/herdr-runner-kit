@@ -81,6 +81,11 @@ type Options struct {
 	// FlushOnTimeout delivers waiting quiet news when the timeout passes,
 	// instead of leaving it for the next wait.
 	FlushOnTimeout bool
+	// Shown is a log offset up to which the main session already saw the
+	// news, in a wake it received but did not fetch. TakeQuiet leaves that
+	// news out of its check for actionable news, so quiet lines after it
+	// still reach the user's next message, and moves the cursor past it.
+	Shown int64
 	// offerOnly leaves selected news pending until a foreground wait fetches it.
 	offerOnly bool
 	publish   func([]string) error

@@ -1,6 +1,7 @@
 package wait
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -202,4 +203,65 @@ func TestTakeQuietTakesNewsAWaitHeldBack(t *testing.T) {
 	if got := get(t, start(r, Options{Owner: owner, Timeout: 300 * time.Millisecond, FlushOnTimeout: true})); !got.res.TimedOut {
 		t.Fatalf("a wait delivered it again: %+v %v", got.res, got.err)
 	}
+}
+
+// The wake offered an actionable line and the main session took it in without
+// fetching. Quiet news that follows it must not wait behind it.
+func TestTakeQuietSkipsNewsTheMainAlreadySawInAWake(t *testing.T) {
+	r, _ := newTestRunner(t)
+	a := addTask(t, r, task.Running, owner)
+	b := addTask(t, r, task.Running, owner)
+	o := Options{Owner: owner, Holder: "hook", Window: time.Millisecond, Timeout: 300 * time.Millisecond}
+	if err := r.Store.InitCursor(state.CursorName(owner)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Report(b.ID, runner.ReportOptions{Status: task.Failed, Summary: "broke"}); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := Offer(context.Background(), r, o)
+	if err != nil || len(offer.Lines) != 1 {
+		t.Fatalf("offer %+v %v", offer, err)
+	}
+	if err := MarkOffered(r.Store, o, state.OfferedMark{Offset: offer.OfferedTo}); err != nil {
+		t.Fatal(err)
+	}
+	quiet(t, r, a.ID, "cleanable")
+
+	// Without the wake shown, the failed line still blocks the quiet one.
+	if published, lines, err := takeQuiet(t, r); err != nil || len(published) != 0 || lines != nil {
+		t.Fatalf("unseen wake: %q %q %v", published, lines, err)
+	}
+	take := func(shown int64) ([]string, error) {
+		return TakeQuiet(r, Options{Owner: owner, Holder: "prompt", Shown: shown}, func([]string) error { return nil })
+	}
+	end := mustEnd(t, r)
+	lines, err := take(offer.OfferedTo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefixes(t, lines, a.ID+" cleanable")
+	if got := cursorOf(t, r); got != end {
+		t.Errorf("cursor = %d, want the log end %d before the woke event: past the offered line too", got, end)
+	}
+	if lines, err := take(offer.OfferedTo); err != nil || lines != nil {
+		t.Errorf("second take: %q %v", lines, err)
+	}
+
+	// Actionable news after the shown part still belongs to the next wake.
+	quiet(t, r, a.ID, "stopped")
+	if _, err := r.Report(a.ID, runner.ReportOptions{Status: task.Failed, Summary: "too"}); err != nil {
+		t.Fatal(err)
+	}
+	if lines, err := take(offer.OfferedTo); err != nil || lines != nil {
+		t.Errorf("news that wakes was taken: %q %v", lines, err)
+	}
+}
+
+func mustEnd(t *testing.T, r *runner.Runner) int64 {
+	t.Helper()
+	end, err := r.Store.EventsEnd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return end
 }

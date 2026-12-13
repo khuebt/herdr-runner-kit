@@ -60,6 +60,11 @@ func runPromptNewsHook(cmd *cobra.Command) (reason string) {
 		return reason
 	}
 	opts := wait.Options{Owner: owner, Holder: promptNewsHolder}
+	// A wake the main took in but did not fetch showed it its news already,
+	// so that news does not hold back the quiet lines after it.
+	if mark, standing, err := wait.Offered(r.Store, opts); err == nil && standing && offerReceived(mark, payload.TranscriptPath) {
+		opts.Shown = mark.Offset
+	}
 	publish := func(lines []string) error {
 		_, err := fmt.Fprintf(cmd.OutOrStdout(), "herdr-runner-kit quiet news\n%s\nRelay these lines to the user as is, with your answer. They need no action and no wait.\n", strings.Join(lines, "\n"))
 		return err

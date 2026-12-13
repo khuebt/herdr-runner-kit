@@ -19,7 +19,9 @@ import (
 // news that could not be published stays for the next wait. A delivery is
 // recorded as a woke event, as a wake is. A wait that holds the cursor lock
 // makes TakeQuiet return a *state.HeldError, but only when quiet news is
-// waiting, so the caller can free the lock for it.
+// waiting, so the caller can free the lock for it. News up to o.Shown counts
+// as seen: it neither blocks the quiet lines after it nor is published, and
+// the cursor moves past it with them.
 func TakeQuiet(r *runner.Runner, o Options, publish func([]string) error) ([]string, error) {
 	o = waitOptions(o)
 	if _, _, found, err := pendingQuiet(r, o); err != nil || !found {
@@ -59,6 +61,15 @@ func pendingQuiet(r *runner.Runner, o Options) (news []state.Event, next int64, 
 	cursor, ok, err := r.Store.Cursor(o.Cursor)
 	if err != nil || !ok {
 		return nil, 0, false, err
+	}
+	if o.Shown > cursor {
+		// The main session saw the news up to Shown in a wake; it must not
+		// hold back the quiet lines after it.
+		if end, err := r.Store.EventsEnd(); err != nil {
+			return nil, 0, false, err
+		} else if o.Shown <= end {
+			cursor = o.Shown
+		}
 	}
 	news, next, err = readNews(r.Store, cursor, o)
 	if err != nil || len(news) == 0 || slices.ContainsFunc(news, func(ev state.Event) bool { return !ev.Quiet }) {
