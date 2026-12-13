@@ -85,8 +85,8 @@ func newSetupCommand() *cobra.Command {
 		Use:   "setup",
 		Short: "Install the main-agent skill and the auto re-arm hook; create config and state",
 		Long: "setup writes the default config if there is none, creates the state folder, and " +
-			"installs the main-agent skill and the auto re-arm Stop hook into each Claude config " +
-			"folder. When Telegram credentials are configured and the Telegram plugin has no " +
+			"installs the main-agent skill, the auto re-arm Stop hook and the prompt news hook into " +
+			"each Claude config folder. When Telegram credentials are configured and the Telegram plugin has no " +
 			"access list yet, it allows your chat. Running it again changes nothing.",
 		Example: `  hrk setup
   hrk setup --claude-config ~/.claude --claude-config ~/.claude2`,
@@ -164,6 +164,13 @@ func newSetupCommand() *cobra.Command {
 					if removed {
 						note("removed the auto re-arm hook from %s", settings)
 					}
+					removed, err = install.RemovePromptHook(settings)
+					if err != nil {
+						return err
+					}
+					if removed {
+						note("removed the prompt news hook from %s", settings)
+					}
 				} else {
 					action, err := install.AddHook(settings, bin)
 					if err != nil {
@@ -171,6 +178,13 @@ func newSetupCommand() *cobra.Command {
 					}
 					if action != "unchanged" {
 						note("%s the auto re-arm hook in %s", action, settings)
+					}
+					action, err = install.AddPromptHook(settings, bin)
+					if err != nil {
+						return err
+					}
+					if action != "unchanged" {
+						note("%s the prompt news hook in %s", action, settings)
 					}
 				}
 				path, err := allowTelegramChat(target, cfg.Telegram)
@@ -195,7 +209,7 @@ func newSetupCommand() *cobra.Command {
 	}
 	cmd.Flags().StringArrayVar(&dirs, "claude-config", nil, "Claude config folder to install into (repeatable; default $CLAUDE_CONFIG_DIR or ~/.claude)")
 	cmd.Flags().BoolVar(&force, "force", false, "replace skill files you edited")
-	cmd.Flags().BoolVar(&noHook, "no-hook", false, "do not install the auto re-arm Stop hook, and remove it if present")
+	cmd.Flags().BoolVar(&noHook, "no-hook", false, "do not install the auto re-arm Stop hook and the prompt news hook, and remove them if present")
 	return cmd
 }
 
@@ -257,9 +271,9 @@ func newUninstallCommand() *cobra.Command {
 	var purge, yes bool
 	cmd := &cobra.Command{
 		Use:   "uninstall",
-		Short: "Remove the skill and the auto re-arm hook; --purge also deletes config and state",
+		Short: "Remove the skill and the hooks; --purge also deletes config and state",
 		Long: "uninstall removes the skill files setup wrote, except ones you edited, and the auto " +
-			"re-arm hook. With --purge it also deletes the kit's config and state folders, after " +
+			"re-arm and prompt news hooks. With --purge it also deletes the kit's config and state folders, after " +
 			"you confirm. The hrk binary and its herdr-runner-kit alias are left for you to delete.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -287,6 +301,11 @@ func newUninstallCommand() *cobra.Command {
 				}
 				if removed {
 					fmt.Fprintf(out, "removed the auto re-arm hook from %s\n", settings)
+				}
+				if removed, err = install.RemovePromptHook(settings); err != nil {
+					return err
+				} else if removed {
+					fmt.Fprintf(out, "removed the prompt news hook from %s\n", settings)
 				}
 			}
 			if !purge {

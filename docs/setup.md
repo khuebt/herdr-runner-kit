@@ -15,7 +15,7 @@ hrk setup --claude-config ~/.claude --claude-config ~/.claude2
 - creates the state folder;
 - when the binary still has its old name `herdr-runner-kit`, as after an upgrade from before the rename, adds an `hrk` link beside the `herdr-runner-kit` on your `PATH`;
 - installs the main-agent skill into `<claude config>/skills/herdr-runner-kit/` (`SKILL.md` and `references/commands.md`);
-- adds the auto re-arm Stop hook to `<claude config>/settings.json`;
+- adds the auto re-arm Stop hook and the prompt news `UserPromptSubmit` hook to `<claude config>/settings.json`;
 - when Telegram credentials are configured, writes the Telegram plugin's `channels/telegram/access.json` with your chat on an allowlist, if the plugin has no access list yet.
 
 `--claude-config` selects the Claude config folders, and can be repeated. Without it, setup uses `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
@@ -30,7 +30,16 @@ Each installed file carries a marker line with the version that wrote it and a h
 
 Use `hrk main --exec` in its own terminal pane for idle wake-ups. Claude Code background jobs are outside the supported setup for idle wakes. They can report news to an interactive main. To bring a recorded background conversation back as an interactive main, resume it in its own pane with `hrk main --exec --resume <session-id>`.
 
-When another wait is watching, the hook exits. When nothing is running, it exits unless a finished runner of the session is still open. In that case, one hook stays to close the runner on the same schedule as `gc`. Runners that finish while no main session is running stay open until the next `gc`.
+### The prompt news hook
+
+`setup` also installs a Claude Code `UserPromptSubmit` hook. When you send the main session a message while quiet news waits for it, the hook prints those lines and Claude adds them to your message, so they arrive without an extra wake. It leaves the news alone when there is none, when any news that wakes the main session is also pending (the wake brings the quiet lines with it), under `wakeOn: all`, and when another `hrk wait` holds the cursor. Pi and omp mains are unaffected; their extension delivers news.
+
+- It serves only the main session it runs in, with the checks of the Stop hook: a runner (`HRK_TASK` set), another Claude session and a pi/omp main are skipped before any news is read.
+- It moves the main cursor past the lines only after it printed them, so a line is delivered once, by this hook or by the next wake, never both. The auto re-arm hook keeps quiet news in memory while it waits. If it holds the cursor, the prompt hook stops it first (it is recognised by its command line); it re-arms when the turn your message starts ends, and finds any news that arrived meanwhile.
+- A delivery is logged as a `prompt-news` event, shown by `hrk events`.
+- It never blocks or delays your message: every error ends in exit status 0, and it waits at most 3 seconds for the cursor.
+
+When another wait is watching, the Stop hook exits. When nothing is running, it exits unless a finished runner of the session is still open. In that case, one hook stays to close the runner on the same schedule as `gc`. Runners that finish while no main session is running stay open until the next `gc`.
 
 - Both `main --exec` and the command printed by `main` set `HRK_MAIN` to the launch process's PID. The Stop hook checks that it runs under that process and, when the launch selected a Claude session ID, that the hook payload has that ID. Only a verified launch can use `HRK_MAIN_OWNER` to keep owner routing stable across directory changes. Runners, whose `HRK_TASK` is set, skip the hook. If verification fails, the hook exits quietly before reading news, moving its cursor or re-arming. A `wait` using an owner's default cursor also exits quietly when its inherited main claim fails verification.
 - The hook records the verified session ID and owner on every turn. The `main-sessions` file in the state folder keeps the newest 4 sessions of each Claude project folder and 64 in all. A compacted or resumed main can use its recorded ID and owner if the launch environment is missing or the old launch process has exited.
@@ -88,6 +97,7 @@ hrk doctor [--claude-config DIR]…
 - for each Claude config folder:
   - the skill is installed by this version, and unedited;
   - the auto re-arm hook points at this binary;
+  - the prompt news hook is installed and points at this binary (a `warn` when missing);
   - herdr's state hook is registered in `settings.json`, not just present as a script;
   - the `--dangerously-skip-permissions` prompt has been accepted;
   - the Telegram plugin is installed, has an access list, and loads only in the main session (see [telegram.md](telegram.md));
@@ -100,4 +110,4 @@ hrk uninstall [--claude-config DIR]…
 hrk uninstall --purge
 ```
 
-`uninstall` removes the skill files that still match what setup wrote, and the auto re-arm hook. Files you edited are kept and listed. `--purge` also deletes the kit's config folder and state folder after you confirm; `--yes` skips the question. The `hrk` binary, its `herdr-runner-kit` alias and the Telegram plugin's files are left in place.
+`uninstall` removes the skill files that still match what setup wrote, and the auto re-arm and prompt news hooks. Files you edited are kept and listed. `--purge` also deletes the kit's config folder and state folder after you confirm; `--yes` skips the question. The `hrk` binary, its `herdr-runner-kit` alias and the Telegram plugin's files are left in place.

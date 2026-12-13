@@ -1,0 +1,190 @@
+package wait
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/khuebt/herdr-runner-kit/internal/config"
+	"github.com/khuebt/herdr-runner-kit/internal/runner"
+	"github.com/khuebt/herdr-runner-kit/internal/state"
+	"github.com/khuebt/herdr-runner-kit/internal/task"
+)
+
+// takeQuiet runs TakeQuiet and returns what it published.
+func takeQuiet(t *testing.T, r *runner.Runner) (published [][]string, lines []string, err error) {
+	t.Helper()
+	lines, err = TakeQuiet(r, Options{Owner: owner, Holder: "prompt"}, func(l []string) error {
+		published = append(published, l)
+		return nil
+	})
+	return published, lines, err
+}
+
+func cursorOf(t *testing.T, r *runner.Runner) int64 {
+	t.Helper()
+	off, ok, err := r.Store.Cursor(state.CursorName(owner))
+	if err != nil || !ok {
+		t.Fatalf("cursor: %d %v %v", off, ok, err)
+	}
+	return off
+}
+
+func TestTakeQuietPublishesQuietNewsOnceAndMovesTheCursor(t *testing.T) {
+	r, _ := newTestRunner(t)
+	first, _ := chain(t, r)
+	if err := r.Store.InitCursor(state.CursorName(owner)); err != nil {
+		t.Fatal(err)
+	}
+	report(t, r, first.ID, "step one")
+	quiet(t, r, first.ID, "cleanable")
+
+	published, lines, err := takeQuiet(t, r)
+	if err != nil || len(published) != 1 {
+		t.Fatalf("published %q, err %v", published, err)
+	}
+	prefixes(t, lines, first.ID+" done", first.ID+" cleanable")
+	prefixes(t, published[0], first.ID+" done", first.ID+" cleanable")
+	end, _ := r.Store.EventsEnd()
+	if got := cursorOf(t, r); got != end {
+		t.Errorf("cursor = %d, want the log end %d", got, end)
+	}
+
+	// The same news never comes twice, from this or from a wait.
+	if published, lines, err := takeQuiet(t, r); err != nil || len(published) != 0 || lines != nil {
+		t.Errorf("second take: %q %q %v", published, lines, err)
+	}
+	if got := get(t, start(r, Options{Owner: owner, Timeout: 300 * time.Millisecond, FlushOnTimeout: true})); !got.res.TimedOut || got.err != nil {
+		t.Errorf("a wait found the news again: %+v %v", got.res, got.err)
+	}
+}
+
+func TestTakeQuietStaysSilentWithoutQuietNews(t *testing.T) {
+	r, _ := newTestRunner(t)
+	a := addTask(t, r, task.Running, owner)
+	// No cursor yet: this main never waited, so there is nothing to attach.
+	if published, _, err := takeQuiet(t, r); err != nil || len(published) != 0 {
+		t.Fatalf("no cursor: %q %v", published, err)
+	}
+	if _, ok, _ := r.Store.Cursor(state.CursorName(owner)); ok {
+		t.Fatal("a take created a cursor")
+	}
+	if err := r.Store.InitCursor(state.CursorName(owner)); err != nil {
+		t.Fatal(err)
+	}
+	before := cursorOf(t, r)
+	// Progress events are no news.
+	if err := r.Store.Append(state.Event{Task: a.ID, Owner: owner, Type: "started"}); err != nil {
+		t.Fatal(err)
+	}
+	// Another owner's quiet news is not ours.
+	if err := r.Store.Append(state.Event{Task: "t99", Owner: "/elsewhere", Type: "stopped", Quiet: true}); err != nil {
+		t.Fatal(err)
+	}
+	if published, _, err := takeQuiet(t, r); err != nil || len(published) != 0 {
+		t.Fatalf("no news: %q %v", published, err)
+	}
+	if got := cursorOf(t, r); got != before {
+		t.Errorf("cursor moved from %d to %d without news", before, got)
+	}
+}
+
+func TestTakeQuietLeavesActionableNewsToTheWake(t *testing.T) {
+	r, _ := newTestRunner(t)
+	a := addTask(t, r, task.Running, owner)
+	b := addTask(t, r, task.Running, owner)
+	if err := r.Store.InitCursor(state.CursorName(owner)); err != nil {
+		t.Fatal(err)
+	}
+	before := cursorOf(t, r)
+	quiet(t, r, a.ID, "stopped")
+	if _, err := r.Report(b.ID, runner.ReportOptions{Status: task.Failed, Summary: "broke"}); err != nil {
+		t.Fatal(err)
+	}
+	if published, _, err := takeQuiet(t, r); err != nil || len(published) != 0 {
+		t.Fatalf("published beside actionable news: %q %v", published, err)
+	}
+	if got := cursorOf(t, r); got != before {
+		t.Errorf("cursor moved to %d", got)
+	}
+	// The wake still brings both lines.
+	got := get(t, start(r, Options{Owner: owner, Window: time.Millisecond}))
+	prefixes(t, got.res.Lines, a.ID+" stopped", b.ID+" failed")
+}
+
+func TestTakeQuietKeepsNewsItCouldNotPublish(t *testing.T) {
+	r, _ := newTestRunner(t)
+	a := addTask(t, r, task.Running, owner)
+	if err := r.Store.InitCursor(state.CursorName(owner)); err != nil {
+		t.Fatal(err)
+	}
+	before := cursorOf(t, r)
+	quiet(t, r, a.ID, "cleanable")
+	broken := errors.New("stdout closed")
+	if _, err := TakeQuiet(r, Options{Owner: owner}, func([]string) error { return broken }); !errors.Is(err, broken) {
+		t.Fatalf("err = %v", err)
+	}
+	if got := cursorOf(t, r); got != before {
+		t.Fatalf("cursor moved to %d although nothing was published", got)
+	}
+	if published, _, err := takeQuiet(t, r); err != nil || len(published) != 1 {
+		t.Fatalf("retry: %q %v", published, err)
+	}
+}
+
+func TestTakeQuietNamesTheHolderOnlyWhenQuietNewsWaits(t *testing.T) {
+	r, _ := newTestRunner(t)
+	a := addTask(t, r, task.Running, owner)
+	if err := r.Store.InitCursor(state.CursorName(owner)); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := r.Store.LockCursor(state.CursorName(owner), "hook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if published, _, err := takeQuiet(t, r); err != nil || len(published) != 0 {
+		t.Fatalf("nothing waits, yet: %q %v", published, err)
+	}
+	quiet(t, r, a.ID, "cleanable")
+	var held *state.HeldError
+	if _, _, err := takeQuiet(t, r); !errors.As(err, &held) || held.Holder != "hook" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestTakeQuietFollowsWakeOn(t *testing.T) {
+	r, _ := newTestRunner(t)
+	a := addTask(t, r, task.Running, owner)
+	r.Config.WakeOn = config.WakeAll
+	if err := r.Store.InitCursor(state.CursorName(owner)); err != nil {
+		t.Fatal(err)
+	}
+	quiet(t, r, a.ID, "cleanable")
+	// Quiet news wakes by itself under wakeOn: all, so it is not attached.
+	if published, _, err := takeQuiet(t, r); err != nil || len(published) != 0 {
+		t.Fatalf("published under wakeOn all: %q %v", published, err)
+	}
+}
+
+func TestTakeQuietTakesNewsAWaitHeldBack(t *testing.T) {
+	r, _ := newTestRunner(t)
+	first, next := chain(t, r)
+	if err := r.Store.InitCursor(state.CursorName(owner)); err != nil {
+		t.Fatal(err)
+	}
+	report(t, r, first.ID, "step one")
+	// A hook wait holds the quiet done back and leaves the cursor before it.
+	if got := get(t, start(r, Options{Owner: owner, Holder: "hook", Timeout: 300 * time.Millisecond})); !got.res.TimedOut {
+		t.Fatalf("hook wait = %+v %v", got.res, got.err)
+	}
+	setRunning(t, r, next.ID)
+	published, _, err := takeQuiet(t, r)
+	if err != nil || len(published) != 1 {
+		t.Fatalf("published %q, err %v", published, err)
+	}
+	prefixes(t, published[0], first.ID+" done")
+	if got := get(t, start(r, Options{Owner: owner, Timeout: 300 * time.Millisecond, FlushOnTimeout: true})); !got.res.TimedOut {
+		t.Fatalf("a wait delivered it again: %+v %v", got.res, got.err)
+	}
+}

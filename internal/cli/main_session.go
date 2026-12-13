@@ -517,41 +517,16 @@ func runAutoarmHook(cmd *cobra.Command) (reason string) {
 		// state without creating a state directory or triggering migration.
 		_ = state.OpenForRead(dir).Append(event)
 	}()
-	var payload struct {
-		Cwd            string `json:"cwd"`
-		SessionID      string `json:"session_id"`
-		TranscriptPath string `json:"transcript_path"`
-	}
-	if err := json.NewDecoder(io.LimitReader(cmd.InOrStdin(), 1<<20)).Decode(&payload); err != nil || payload.SessionID == "" {
+	payload, err := readHookPayload(cmd)
+	if err != nil {
 		return "error"
 	}
 	if claudeSessionUUID.MatchString(payload.SessionID) {
 		event.SessionID = payload.SessionID
 	}
-	if os.Getenv("HRK_TASK") != "" || harness.MainUsesExtension(task.Harness(os.Getenv(mainNewsHarnessEnv))) {
-		return "not-main"
-	}
-	pid := runner.MainProcessPID(os.Getenv, payload.SessionID)
-	if pid == 0 && (!runner.CanUseRecordedMain(os.Getenv, payload.SessionID) || !state.MainSessionListed(dir, payload.SessionID)) {
-		return "not-main"
-	}
-	if payload.Cwd == "" {
-		payload.Cwd, _ = os.Getwd()
-	}
-	r, err := openRunner()
-	if err != nil {
-		return "error"
-	}
-	// Refresh restored sessions, preserving the owner their tasks report to.
-	owner := r.Store.MainSessionOwner(payload.SessionID)
-	if owner == "" && pid != 0 {
-		owner = os.Getenv(runner.MainOwnerEnv)
-	}
-	if owner == "" {
-		owner = runner.CallerOwner(cmd.Context(), payload.Cwd)
-	}
-	if owner == "" {
-		return "no-owner"
+	r, owner, pid, reason := trustedMain(cmd.Context(), dir, &payload)
+	if reason != "" {
+		return reason
 	}
 	event.Owner = owner
 	if err := r.Store.RecordMainTranscript(payload.SessionID, payload.TranscriptPath, owner); err != nil {
@@ -566,6 +541,59 @@ func runAutoarmHook(cmd *cobra.Command) (reason string) {
 		pid = hookClaude()
 	}
 	return autoarm(whileAlive(ctx, pid), r, owner, cmd.ErrOrStderr())
+}
+
+// hookPayload is what Claude hands a hook on stdin, as far as the kit's hooks
+// read it.
+type hookPayload struct {
+	Cwd            string `json:"cwd"`
+	SessionID      string `json:"session_id"`
+	TranscriptPath string `json:"transcript_path"`
+}
+
+func readHookPayload(cmd *cobra.Command) (hookPayload, error) {
+	var payload hookPayload
+	err := json.NewDecoder(io.LimitReader(cmd.InOrStdin(), 1<<20)).Decode(&payload)
+	if err == nil && payload.SessionID == "" {
+		err = errors.New("hook payload has no session id")
+	}
+	return payload, err
+}
+
+// trustedMain is the check both Claude hooks of the main session share: the
+// session that runs the hook must be the main session it claims to be. It
+// returns the opened runner, the owner the session's news belongs to and the
+// Claude process of the launch, or 0 when the session is only recorded. A
+// non-empty reason says why the hook is not serving this session, and
+// nothing else was touched. It fills in payload.Cwd when the payload had
+// none.
+func trustedMain(ctx context.Context, dir string, payload *hookPayload) (r *runner.Runner, owner string, pid int, reason string) {
+	if os.Getenv("HRK_TASK") != "" || harness.MainUsesExtension(task.Harness(os.Getenv(mainNewsHarnessEnv))) {
+		return nil, "", 0, "not-main"
+	}
+	pid = runner.MainProcessPID(os.Getenv, payload.SessionID)
+	if pid == 0 && (!runner.CanUseRecordedMain(os.Getenv, payload.SessionID) || !state.MainSessionListed(dir, payload.SessionID)) {
+		return nil, "", 0, "not-main"
+	}
+	if payload.Cwd == "" {
+		payload.Cwd, _ = os.Getwd()
+	}
+	r, err := openRunner()
+	if err != nil {
+		return nil, "", 0, "error"
+	}
+	// Refresh restored sessions, preserving the owner their tasks report to.
+	owner = r.Store.MainSessionOwner(payload.SessionID)
+	if owner == "" && pid != 0 {
+		owner = os.Getenv(runner.MainOwnerEnv)
+	}
+	if owner == "" {
+		owner = runner.CallerOwner(ctx, payload.Cwd)
+	}
+	if owner == "" {
+		return nil, "", 0, "no-owner"
+	}
+	return r, owner, pid, ""
 }
 
 // autoarmHolder names the hook in the cursor lock.
