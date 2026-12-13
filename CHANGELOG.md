@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.26.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.25.1...v0.26.0) (2026-12-13)
+
+
+### Features
+
+* answer Codex's hooks review from config (codex.hooksReview) ([#169](https://github.com/khuebt/herdr-runner-kit/issues/169)) ([abae7e4](https://github.com/khuebt/herdr-runner-kit/commit/abae7e43b7a37b9f32f22b964edfd3e512b79bb1))
+* deliver quiet news with the user's next message in the main session ([#168](https://github.com/khuebt/herdr-runner-kit/issues/168)) ([24196a6](https://github.com/khuebt/herdr-runner-kit/commit/24196a6cbde52f77c243a1fd6d0c33e5aed59527))
+
 ## [0.25.1](https://github.com/khuebt/herdr-runner-kit/compare/v0.25.0...v0.25.1) (2026-12-12)
 
 
