@@ -239,9 +239,24 @@ func TestTakeQuietSkipsNewsTheMainAlreadySawInAWake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefixes(t, lines, a.ID+" cleanable")
+	// The offered line goes past the cursor with the quiet one, so it is
+	// published too, marked as news to act on.
+	prefixes(t, lines, NeedsActionMark+b.ID+" failed", a.ID+" cleanable")
 	if got := cursorOf(t, r); got != end {
 		t.Errorf("cursor = %d, want the log end %d before the woke event: past the offered line too", got, end)
+	}
+	events, _, err := r.Store.ReadEventsSince(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var woke []string
+	for _, ev := range events {
+		if ev.Type == "woke" {
+			woke = append(woke, ev.Summary)
+		}
+	}
+	if len(woke) != 1 || woke[0] != b.ID+","+a.ID {
+		t.Errorf("woke events = %q, want one naming %s and %s", woke, b.ID, a.ID)
 	}
 	if lines, err := take(offer.OfferedTo); err != nil || lines != nil {
 		t.Errorf("second take: %q %v", lines, err)

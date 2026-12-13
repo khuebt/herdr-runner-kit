@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -66,7 +67,13 @@ func runPromptNewsHook(cmd *cobra.Command) (reason string) {
 		opts.Shown = mark.Offset
 	}
 	publish := func(lines []string) error {
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "herdr-runner-kit quiet news\n%s\nRelay these lines to the user as is, with your answer. They need no action and no wait.\n", strings.Join(lines, "\n"))
+		note := "They need no action and no wait."
+		if slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, wait.NeedsActionMark) }) {
+			// News that wakes the main, which an earlier wake may not have
+			// shown it, goes past the cursor with the quiet lines.
+			note = "Lines that start with `" + wait.NeedsActionMark + "` are news that wakes you, which an earlier wake may not have shown you: act on them as you would on a wake, without hrk wait. The other lines need no action and no wait."
+		}
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "herdr-runner-kit quiet news\n%s\nRelay these lines to the user as is, with your answer. %s\n", strings.Join(lines, "\n"), note)
 		return err
 	}
 	var deadline time.Time
