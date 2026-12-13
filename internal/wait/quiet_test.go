@@ -39,15 +39,30 @@ func TestTakeQuietPublishesQuietNewsOnceAndMovesTheCursor(t *testing.T) {
 	report(t, r, first.ID, "step one")
 	quiet(t, r, first.ID, "cleanable")
 
+	end, _ := r.Store.EventsEnd()
 	published, lines, err := takeQuiet(t, r)
 	if err != nil || len(published) != 1 {
 		t.Fatalf("published %q, err %v", published, err)
 	}
 	prefixes(t, lines, first.ID+" done", first.ID+" cleanable")
 	prefixes(t, published[0], first.ID+" done", first.ID+" cleanable")
-	end, _ := r.Store.EventsEnd()
 	if got := cursorOf(t, r); got != end {
-		t.Errorf("cursor = %d, want the log end %d", got, end)
+		t.Errorf("cursor = %d, want the log end %d before the woke event", got, end)
+	}
+
+	// A delivery is recorded as a wake that names the task once.
+	events, _, err := r.Store.ReadEventsSince(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var woke []state.Event
+	for _, ev := range events {
+		if ev.Type == "woke" {
+			woke = append(woke, ev)
+		}
+	}
+	if len(woke) != 1 || woke[0].Owner != owner || woke[0].Summary != first.ID {
+		t.Errorf("woke events = %+v, want one for %s", woke, first.ID)
 	}
 
 	// The same news never comes twice, from this or from a wait.

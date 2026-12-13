@@ -51,14 +51,6 @@ func runPromptNewsHook(cmd *cobra.Command) (reason string) {
 	if err != nil {
 		return "error"
 	}
-	var event state.Event
-	defer func() {
-		if reason == "delivered" {
-			// Only a delivery is worth an event: this hook runs on every
-			// message of every Claude session.
-			_ = state.OpenForRead(dir).Append(event)
-		}
-	}()
 	payload, err := readHookPayload(cmd)
 	if err != nil {
 		return "error"
@@ -79,7 +71,6 @@ func runPromptNewsHook(cmd *cobra.Command) (reason string) {
 			if len(lines) == 0 {
 				return "no-news"
 			}
-			event = state.Event{Type: "prompt-news", Owner: owner, SessionID: payload.SessionID, Summary: strconv.Itoa(len(lines)) + " quiet lines"}
 			return "delivered"
 		}
 		var held *state.HeldError
@@ -102,12 +93,14 @@ func runPromptNewsHook(cmd *cobra.Command) (reason string) {
 // stopAutoarm is replaced by tests, which cannot signal their own process.
 var stopAutoarm = signalAutoarm
 
-// signalAutoarm asks the Stop hook that holds the cursor to let go of it. That
+// signalAutoarm asks the Stop hook that holds the cursor to yield it. That
 // hook keeps the quiet news in memory and offers it again later, so only it
-// can be stopped before the cursor moves: the news must not reach the model
-// twice. It re-arms at the end of the turn this message starts. The process
-// is checked to be the hook before it is signalled, since a lock file can
-// name a process that has long exited.
+// can let go of the cursor before it moves: the news must not reach the model
+// twice. It gives the cursor up, pauses, and goes on waiting from the cursor
+// this hook leaves, so a waiter survives even when the turn the message
+// starts ends without a Stop hook, as an interrupted or failed turn does. The
+// process is checked to be the hook before it is signalled, since a lock file
+// can name a process that has long exited.
 func signalAutoarm(ctx context.Context, pid int) bool {
 	if pid <= 1 || pid == os.Getpid() {
 		return false
@@ -116,5 +109,5 @@ func signalAutoarm(ctx context.Context, pid int) bool {
 	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), " __autoarm") {
 		return false
 	}
-	return syscall.Kill(pid, syscall.SIGTERM) == nil
+	return syscall.Kill(pid, syscall.SIGUSR1) == nil
 }

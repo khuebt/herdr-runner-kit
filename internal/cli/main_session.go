@@ -540,7 +540,12 @@ func runAutoarmHook(cmd *cobra.Command) (reason string) {
 	if pid == 0 {
 		pid = hookClaude()
 	}
-	return autoarm(whileAlive(ctx, pid), r, owner, cmd.ErrOrStderr())
+	// Registered before the hook can take the cursor, so a yield request
+	// never meets the default action of SIGUSR1, which ends the process.
+	yield := make(chan os.Signal, 1)
+	signal.Notify(yield, syscall.SIGUSR1)
+	defer signal.Stop(yield)
+	return autoarmYielding(whileAlive(ctx, pid), r, owner, cmd.ErrOrStderr(), yield)
 }
 
 // hookPayload is what Claude hands a hook on stdin, as far as the kit's hooks
@@ -646,9 +651,48 @@ func whileAlive(ctx context.Context, pid int) context.Context {
 	return ctx
 }
 
+// How long autoarm stays off the cursor after it yielded it, for the prompt
+// news hook to take it, and how long it then keeps retrying a lock that hook
+// still holds.
+var (
+	autoarmYieldPause = 500 * time.Millisecond
+	autoarmYieldRetry = 5 * time.Second
+)
+
 // autoarm waits across wait's own timeouts, offering news for a wake while
 // leaving it pending for a foreground wait. It returns the reason it stopped.
 func autoarm(ctx context.Context, r *runner.Runner, owner string, stderr io.Writer) string {
+	return autoarmYielding(ctx, r, owner, stderr, nil)
+}
+
+// offerYielding is wait.Offer that a value on yield cuts short, reporting
+// that it did. The quiet news Offer held back is dropped with it, and the
+// cursor lock is released, but the saved cursor still stands before that
+// news, so a later Offer finds what is left of it.
+func offerYielding(ctx context.Context, r *runner.Runner, opts wait.Options, yield <-chan os.Signal) (res wait.Result, yielded bool, err error) {
+	offerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	finished, joined := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(joined)
+		select {
+		case <-yield:
+			yielded = true
+			cancel()
+		case <-finished:
+		}
+	}()
+	res, err = wait.Offer(offerCtx, r, opts)
+	close(finished)
+	<-joined
+	return res, yielded && err != nil && errors.Is(err, context.Canceled), err
+}
+
+// autoarmYielding is autoarm that gives the cursor up when asked on yield,
+// pauses so the one who asked can take it, and then waits on from the cursor
+// it left behind. The waiter therefore survives whatever happens to the turn
+// the asker belongs to.
+func autoarmYielding(ctx context.Context, r *runner.Runner, owner string, stderr io.Writer, yield <-chan os.Signal) string {
 	attached := wait.AttachedProjects(r.Store, owner)
 	watched := func(t *task.Task) bool {
 		return t.Owner == owner || slices.ContainsFunc(attached, func(name string) bool { return task.ProjectOwner(name) == t.Owner })
@@ -667,15 +711,33 @@ func autoarm(ctx context.Context, r *runner.Runner, owner string, stderr io.Writ
 	// it still postpones the flush of quiet news.
 	_ = wait.MarkActive(r.Store, opts)
 	var gcLock func()
-	var retry time.Time
+	var retry, yieldedUntil time.Time
 	for {
-		res, err := wait.Offer(ctx, r, opts)
+		res, yielded, err := offerYielding(ctx, r, opts, yield)
 		switch {
 		case ctx.Err() != nil:
 			return autoarmContextReason(ctx)
+		case yielded:
+			select {
+			case <-ctx.Done():
+				return autoarmContextReason(ctx)
+			case <-time.After(autoarmYieldPause):
+			}
+			yieldedUntil = time.Now().Add(autoarmYieldRetry)
+			continue
 		case res.TimedOut || errors.Is(err, context.DeadlineExceeded):
 			continue
 		case errors.Is(err, state.ErrAlreadyWaiting):
+			// Right after a yield, the hook that asked for the cursor may
+			// still hold it.
+			if time.Now().Before(yieldedUntil) {
+				select {
+				case <-ctx.Done():
+					return autoarmContextReason(ctx)
+				case <-time.After(promptNewsLockPoll):
+				}
+				continue
+			}
 			return "locked"
 		case err != nil:
 			return "error"

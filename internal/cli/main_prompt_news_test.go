@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -61,13 +62,14 @@ func runPromptNews(t *testing.T, id string) (out, reason string) {
 	return stdout.String(), reason
 }
 
+// promptNewsEvents are the woke events: a delivery is recorded as a wake.
 func promptNewsEvents(t *testing.T, s *state.Store) []state.Event {
 	t.Helper()
 	events, _, err := s.ReadEventsSince(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return slices.DeleteFunc(events, func(ev state.Event) bool { return ev.Type != "prompt-news" })
+	return slices.DeleteFunc(events, func(ev state.Event) bool { return ev.Type != "woke" })
 }
 
 func TestPromptNewsHookAttachesQuietNewsOnce(t *testing.T) {
@@ -87,8 +89,8 @@ func TestPromptNewsHookAttachesQuietNewsOnce(t *testing.T) {
 	if off, _, err := s.Cursor(state.CursorName(owner)); err != nil || off <= 0 || off >= end {
 		t.Fatalf("cursor = %d (log end %d, err %v): not moved past the news", off, end, err)
 	}
-	if events := promptNewsEvents(t, s); len(events) != 1 || events[0].Owner != owner || events[0].SessionID != promptMainID || events[0].Summary != "1 quiet lines" {
-		t.Errorf("delivery events = %+v", events)
+	if events := promptNewsEvents(t, s); len(events) != 1 || events[0].Owner != owner || events[0].Summary != tk.ID {
+		t.Errorf("woke events = %+v, want one naming %s", events, tk.ID)
 	}
 
 	// The next message gets nothing, and no wait sees the line again.
@@ -104,7 +106,7 @@ func TestPromptNewsHookAttachesQuietNewsOnce(t *testing.T) {
 		t.Errorf("a later take found %q (%v)", lines, err)
 	}
 	if len(promptNewsEvents(t, s)) != 1 {
-		t.Error("a message without news recorded an event")
+		t.Error("a message without news recorded a wake")
 	}
 }
 
@@ -172,7 +174,7 @@ func TestPromptNewsHookStaysSilent(t *testing.T) {
 		t.Fatalf("held by a wait: reason %s, output %q", reason, out)
 	}
 	if len(promptNewsEvents(t, s)) != 0 {
-		t.Error("a hook that delivered nothing recorded a delivery")
+		t.Error("a hook that delivered nothing recorded a wake")
 	}
 }
 
@@ -235,7 +237,7 @@ func TestPromptNewsHookServesOnlyItsMain(t *testing.T) {
 				t.Errorf("untrusted session moved the cursor to %d", off)
 			}
 			if len(promptNewsEvents(t, s)) != 0 {
-				t.Error("untrusted session recorded a delivery")
+				t.Error("untrusted session recorded a wake")
 			}
 		})
 	}
@@ -243,7 +245,8 @@ func TestPromptNewsHookServesOnlyItsMain(t *testing.T) {
 
 // The Stop hook keeps quiet news in memory and offers it again, so the prompt
 // hook must have it let go of the cursor before it delivers, and the Stop
-// hook must not deliver the same lines afterwards.
+// hook must not deliver the same lines afterwards. It must also stay a
+// waiter: a turn that ends without a Stop hook leaves no other.
 func TestPromptNewsHookTakesNewsFromARunningStopHook(t *testing.T) {
 	s := mainLaunchEnv(t)
 	owner := t.TempDir()
@@ -255,11 +258,10 @@ func TestPromptNewsHookTakesNewsFromARunningStopHook(t *testing.T) {
 
 	armed := testRunner(t)
 	armed.Store = s
-	ctx, stopStopHook := context.WithCancel(t.Context())
-	defer stopStopHook()
+	yield := make(chan os.Signal, 1)
 	var stderr strings.Builder
 	stopped := make(chan string, 1)
-	go func() { stopped <- autoarm(ctx, armed, owner, &stderr) }()
+	go func() { stopped <- autoarmYielding(t.Context(), armed, owner, &stderr, yield) }()
 	// It reads the quiet line, holds it back, and keeps the cursor.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -281,7 +283,7 @@ func TestPromptNewsHookTakesNewsFromARunningStopHook(t *testing.T) {
 		if pid != os.Getpid() {
 			t.Errorf("asked to stop pid %d", pid)
 		}
-		stopStopHook() // what SIGTERM does to the real hook
+		yield <- syscall.SIGUSR1 // what the signal does to the real hook
 		return true
 	}
 	t.Cleanup(func() { stopAutoarm = signalAutoarm })
@@ -290,25 +292,25 @@ func TestPromptNewsHookTakesNewsFromARunningStopHook(t *testing.T) {
 	if reason != "delivered" || !strings.Contains(out, tk.ID+" stopped") || signalled != 1 {
 		t.Fatalf("reason %s, signalled %d, output %q", reason, signalled, out)
 	}
+
+	// The Stop hook is still the waiter, and offers only what is new.
 	select {
 	case got := <-stopped:
-		if got != "interrupted" || stderr.Len() != 0 {
+		t.Fatalf("the Stop hook ended: %s, wake %q", got, stderr.String())
+	case <-time.After(autoarmYieldPause + 500*time.Millisecond):
+	}
+	appendNews(t, s, owner, tk.ID, "failed", false)
+	select {
+	case got := <-stopped:
+		if got != "wake-requested" || strings.Contains(stderr.String(), " stopped") || !strings.Contains(stderr.String(), tk.ID+" failed") {
 			t.Errorf("Stop hook: reason %s, wake %q", got, stderr.String())
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("the Stop hook did not let go")
-	}
-
-	// The Stop hook of the turn this message starts finds nothing to offer.
-	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
-	defer cancel()
-	stderr.Reset()
-	if reason := autoarm(ctx, armed, owner, &stderr); reason != "timeout" || stderr.Len() != 0 {
-		t.Errorf("re-armed hook: reason %s, wake %q", reason, stderr.String())
+		t.Fatal("the Stop hook did not wake for later news")
 	}
 }
 
-func TestSignalAutoarmOnlyStopsTheHook(t *testing.T) {
+func TestSignalAutoarmOnlySignalsTheHook(t *testing.T) {
 	start := func(args ...string) *exec.Cmd {
 		cmd := exec.CommandContext(t.Context(), "sh", append([]string{"-c", "sleep 60 & wait", "sh"}, args...)...)
 		if err := cmd.Start(); err != nil {

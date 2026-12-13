@@ -16,9 +16,10 @@ import (
 //
 // The lines come from the saved cursor, where a wait that holds quiet news
 // back leaves it. The cursor moves past them only after publish returned, so
-// news that could not be published stays for the next wait. A wait that
-// holds the cursor lock makes TakeQuiet return a *state.HeldError, but only
-// when quiet news is waiting, so the caller can free the lock for it.
+// news that could not be published stays for the next wait. A delivery is
+// recorded as a woke event, as a wake is. A wait that holds the cursor lock
+// makes TakeQuiet return a *state.HeldError, but only when quiet news is
+// waiting, so the caller can free the lock for it.
 func TakeQuiet(r *runner.Runner, o Options, publish func([]string) error) ([]string, error) {
 	o = waitOptions(o)
 	if _, _, found, err := pendingQuiet(r, o); err != nil || !found {
@@ -41,7 +42,12 @@ func TakeQuiet(r *runner.Runner, o Options, publish func([]string) error) ([]str
 	if err := publish(lines); err != nil {
 		return nil, err
 	}
-	return lines, r.Store.SaveCursor(o.Cursor, next)
+	if err := r.Store.SaveCursor(o.Cursor, next); err != nil {
+		return nil, err
+	}
+	// Like a wake: events --task and the report-to-wake timing see it.
+	recordWake(r.Store, o.Owner, news)
+	return lines, nil
 }
 
 // pendingQuiet reads the news after the saved cursor of o. found is true

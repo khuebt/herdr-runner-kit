@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/khuebt/herdr-runner-kit/internal/config"
+	"github.com/khuebt/herdr-runner-kit/internal/install"
 	"github.com/khuebt/herdr-runner-kit/internal/runner"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
@@ -40,6 +41,36 @@ func TestConfigHarnesses(t *testing.T) {
 	}
 	if got := configHarnesses(config.Config{}); len(got) != 0 {
 		t.Errorf("zero config = %v", got)
+	}
+}
+
+func TestCheckPromptHook(t *testing.T) {
+	bin, err := ownBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if r := checkPromptHook(dir); r.level != "warn" || !strings.Contains(r.detail, "not installed") || r.fix != "hrk setup --claude-config "+dir {
+		t.Errorf("missing = %+v", r)
+	}
+	settings := filepath.Join(dir, "settings.json")
+	if _, err := install.AddPromptHook(settings, "/elsewhere/hrk"); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkPromptHook(dir); r.level != "fail" || !strings.Contains(r.detail, "points at another binary") || r.fix != "hrk setup --claude-config "+dir {
+		t.Errorf("other binary = %+v", r)
+	}
+	if _, err := install.AddPromptHook(settings, bin); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkPromptHook(dir); r != ok("installed") {
+		t.Errorf("installed = %+v", r)
+	}
+	if err := os.WriteFile(settings, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkPromptHook(dir); r.level != "fail" {
+		t.Errorf("unreadable settings = %+v", r)
 	}
 }
 
