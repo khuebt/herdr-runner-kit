@@ -342,3 +342,60 @@ func TestSignalAutoarmOnlySignalsTheHook(t *testing.T) {
 		t.Error("signalled a process that is gone")
 	}
 }
+
+// The Stop hook must register SIGUSR1: a Go process that did not ignores it,
+// and the prompt hook would wait for a cursor that is never given up. The
+// signal goes to the test process itself, which ignores it unless the hook
+// registered it.
+func TestAutoarmHookYieldsTheCursorOnSIGUSR1(t *testing.T) {
+	s := mainLaunchEnv(t)
+	owner := t.TempDir()
+	t.Setenv("HRK_MAIN", strconv.Itoa(os.Getpid()))
+	t.Setenv(runner.MainSessionIDEnv, promptMainID)
+	t.Setenv(runner.MainOwnerEnv, owner)
+	t.Setenv(mainNewsHarnessEnv, "claude")
+	// A queued task keeps the hook waiting without touching herdr.
+	if err := s.Create(&task.Task{Kind: "fix", Agent: "claude", Title: "scratch", Owner: owner, Status: task.Queued}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := newAutoarmCommand()
+	cmd.SetIn(strings.NewReader(`{"session_id":"` + promptMainID + `","cwd":"` + owner + `"}`))
+	cmd.SetContext(ctx)
+	hook := make(chan string, 1)
+	go func() { hook <- runAutoarmHook(cmd) }()
+
+	cursor := state.CursorName(owner)
+	held := func() bool {
+		unlock, err := s.LockCursor(cursor, "probe")
+		if err == nil {
+			unlock()
+		}
+		return err != nil
+	}
+	waitFor := func(want bool, what string) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); held() != want; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
+		}
+	}
+	waitFor(true, "the Stop hook never took the cursor")
+	if err := syscall.Kill(os.Getpid(), syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(false, "the Stop hook kept the cursor after SIGUSR1: it did not register the signal")
+	// It takes the cursor again once its pause is over.
+	waitFor(true, "the Stop hook did not wait on after yielding")
+	cancel()
+	select {
+	case reason := <-hook:
+		if reason != "interrupted" {
+			t.Errorf("hook reason = %s", reason)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Stop hook did not end")
+	}
+}

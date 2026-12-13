@@ -541,7 +541,8 @@ func runAutoarmHook(cmd *cobra.Command) (reason string) {
 		pid = hookClaude()
 	}
 	// Registered before the hook can take the cursor, so a yield request
-	// never meets the default action of SIGUSR1, which ends the process.
+	// that arrives once it holds the cursor always reaches the channel. A
+	// Go process that did not register the signal ignores it.
 	yield := make(chan os.Signal, 1)
 	signal.Notify(yield, syscall.SIGUSR1)
 	defer signal.Stop(yield)
