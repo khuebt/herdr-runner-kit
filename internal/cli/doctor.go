@@ -83,6 +83,9 @@ func newDoctorCommand() *cobra.Command {
 			for _, r := range checkState(ctx) {
 				show("state", r)
 			}
+			if r, inSession := checkMainSession(os.Getenv); inSession {
+				show("this session", r)
+			}
 			show("updates", checkUpdates(ctx))
 			show("herdr", checkHerdr(ctx))
 			integrations := herdrIntegrations(ctx)
@@ -195,6 +198,31 @@ func checkKit() checkResult {
 
 // stateTimeout bounds the state check, so a large store cannot hang doctor.
 const stateTimeout = 10 * time.Second
+
+// checkMainSession reports whether the Claude session doctor runs in gets the
+// news of the tasks it spawns. The bool is false outside a Claude session, and
+// in a runner, where there is nothing to report.
+func checkMainSession(getenv func(string) string) (checkResult, bool) {
+	if getenv("CLAUDE_CODE_SESSION_ID") == "" {
+		return checkResult{}, false
+	}
+	dir, err := stateDir()
+	if err != nil {
+		return checkResult{}, false
+	}
+	store := state.OpenForRead(dir)
+	if runner.InsideRunner(getenv, getenv("CLAUDE_CODE_SESSION_ID"), store) {
+		return checkResult{}, false
+	}
+	if _, main := runner.MainOwner(store, getenv); main {
+		return ok("a registered main, so its news is delivered"), true
+	}
+	if harness.MainUsesExtension(task.Harness(getenv(runner.MainHarnessEnv))) {
+		return checkResult{}, false
+	}
+	return warn("this Claude session is not a registered main, so the news of the tasks it spawns will not reach it",
+		"restart it with hrk main --exec --resume, or run hrk wait in the background"), true
+}
 
 // checkState checks every rule of docs/state-model.md on the store: one ok
 // line, or one warning per broken rule. It never fails doctor.

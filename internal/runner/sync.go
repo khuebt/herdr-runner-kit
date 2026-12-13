@@ -58,7 +58,7 @@ func SyncConflictNote(ref, sha string, files []string) string {
 // leaving HEAD where it was. It never pushes, rebases or touches any other
 // branch.
 func (r *Runner) Sync(ctx context.Context, id, ref string, send bool) (*SyncResult, error) {
-	if r.Getenv("HRK_TASK") != "" {
+	if r.insideRunner() {
 		return nil, ErrSyncInsideRunner
 	}
 	if strings.HasPrefix(ref, "-") {

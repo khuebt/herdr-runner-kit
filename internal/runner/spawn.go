@@ -168,7 +168,7 @@ type SpawnOptions struct {
 // starts a detached launcher. It returns quickly: the agent starts in the
 // background and reports its progress as events.
 func (r *Runner) Spawn(ctx context.Context, o SpawnOptions) (*task.Task, error) {
-	if r.Getenv("HRK_TASK") != "" {
+	if r.insideRunner() {
 		return nil, ErrInsideRunner
 	}
 	t, caller, err := r.newTask(ctx, o)
@@ -448,7 +448,7 @@ func (r *Runner) newTask(ctx context.Context, o SpawnOptions) (*task.Task, strin
 	if err := config.CheckLanguage(language); err != nil {
 		return nil, "", fmt.Errorf("--language: %w", err)
 	}
-	caller, _ := MainOwner(r.Store, r.Getenv)
+	caller, isMain := MainOwner(r.Store, r.Getenv)
 	if caller == "" {
 		caller = CallerOwner(ctx, wd)
 	}
@@ -462,6 +462,12 @@ func (r *Runner) newTask(ctx context.Context, o SpawnOptions) (*task.Task, strin
 		owner = task.ProjectOwner(project.Name)
 	default:
 		owner = caller
+	}
+	// Whoever the task reports to, a session that no hook serves never learns
+	// of it.
+	if !isMain && o.Warn != nil && r.unservedClaudeSession() {
+		o.Warn("warning: this Claude session is not a registered main, so news from this task will not reach it; " +
+			"restart it with hrk main --exec --resume, or run hrk wait in the background")
 	}
 	title := strings.TrimSpace(o.Title)
 	if title == "" {
@@ -597,21 +603,40 @@ const MainHarnessEnv = "HRK_MAIN_HARNESS"
 // MainOwner resolves the fixed owner of a verified main session, including
 // when its shell runs in another folder. The bool reports whether it is a main.
 func MainOwner(s *state.Store, getenv func(string) string) (string, bool) {
-	if getenv("HRK_TASK") != "" {
+	sessionID := getenv("CLAUDE_CODE_SESSION_ID")
+	if InsideRunner(getenv, sessionID, s) {
 		return "", false
 	}
-	sessionID := getenv("CLAUDE_CODE_SESSION_ID")
 	if MainProcessPID(getenv, sessionID) == 0 {
-		if harness.MainUsesExtension(task.Harness(getenv(MainHarnessEnv))) || !CanUseRecordedMain(getenv, sessionID) {
+		if harness.MainUsesExtension(task.Harness(getenv(MainHarnessEnv))) {
 			return "", false
 		}
-		owner := s.MainSessionOwner(sessionID)
-		return owner, owner != "" || s.IsMainSession(sessionID)
+		if CanUseRecordedMain(getenv, sessionID) {
+			owner := s.MainSessionOwner(sessionID)
+			if owner != "" || s.IsMainSession(sessionID) {
+				return owner, true
+			}
+		}
+		// A main Claude parked as a background job: same main, new session.
+		// The job's HRK_MAIN* variables are the daemon's, not the main's, so
+		// the checks above do not hold for it and nothing there is trusted.
+		if parked := ParkedMainOf(getenv, sessionID, s); parked != "" {
+			return cmp.Or(s.MainSessionOwner(sessionID), s.MainSessionOwner(parked)), true
+		}
+		return "", false
 	}
 	if harness.MainUsesExtension(task.Harness(getenv(MainHarnessEnv))) {
 		return getenv(MainOwnerEnv), true
 	}
 	return cmp.Or(s.MainSessionOwner(sessionID), getenv(MainOwnerEnv)), true
+}
+
+// unservedClaudeSession reports whether the process runs inside a Claude
+// session that no news hook serves: it is no runner and no main of an
+// extension harness, and MainOwner did not take it for a main.
+func (r *Runner) unservedClaudeSession() bool {
+	return r.Getenv("CLAUDE_CODE_SESSION_ID") != "" && !r.insideRunner() &&
+		!harness.MainUsesExtension(task.Harness(r.Getenv(MainHarnessEnv)))
 }
 
 // checkOwner returns the owner an explicit --owner names: a registered

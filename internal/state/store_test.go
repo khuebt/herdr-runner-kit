@@ -476,3 +476,51 @@ func TestMainSessionsLegacyGlobalRetention(t *testing.T) {
 		t.Fatalf("empty update lost legacy fields: %+v", rows[63])
 	}
 }
+
+func TestParkedMainLinkLivesBesideMainSessions(t *testing.T) {
+	s := openStore(t)
+	// A tab in an owner reads back whole, as before.
+	odd := "/home/u/odd\tdir"
+	if err := s.RecordParkedMain("job", "/p/a/job.jsonl", odd, "orig"); err != nil {
+		t.Fatal(err)
+	}
+	// The per-turn record of the session keeps the link.
+	if err := s.RecordMainTranscript("job", "/p/a/job.jsonl", odd); err != nil {
+		t.Fatal(err)
+	}
+	if s.MainSessionParkedFrom("job") != "orig" || s.MainSessionOwner("job") != odd || s.MainSessionParkedFrom("other") != "" {
+		t.Errorf("sessions = %+v, link %q", s.MainSessions(), s.MainSessionParkedFrom("job"))
+	}
+	// main-sessions holds the plain three fields, as 0.26.0 wrote and reads them.
+	data, err := os.ReadFile(filepath.Join(s.Dir(), "main-sessions"))
+	if err != nil || string(data) != "job\t/p/a/job.jsonl\t"+odd+"\n" {
+		t.Errorf("main-sessions = %q, %v", data, err)
+	}
+	if err := s.RecordParkedMain("bare", "", "/repo", "orig2"); err != nil {
+		t.Fatal(err)
+	}
+	if s.MainSessionParkedFrom("bare") != "orig2" || s.MainSessionParkedFrom("job") != "orig" {
+		t.Errorf("links lost: %q %q", s.MainSessionParkedFrom("bare"), s.MainSessionParkedFrom("job"))
+	}
+}
+
+func TestParkedMainLinksGoWithTheirSession(t *testing.T) {
+	s := openStore(t)
+	if err := s.RecordParkedMain("gone", "", "/repo", "orig"); err != nil {
+		t.Fatal(err)
+	}
+	// main-sessions pruned the job: the link is inert, and dropped by the next write.
+	if err := os.WriteFile(filepath.Join(s.Dir(), "main-sessions"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s.MainSessionParkedFrom("gone") != "" {
+		t.Error("a link outlived its session")
+	}
+	if err := s.RecordParkedMain("new", "", "/repo", "orig"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(s.Dir(), "main-parked"))
+	if string(data) != "new\torig\n" {
+		t.Errorf("main-parked = %q", data)
+	}
+}
