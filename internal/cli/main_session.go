@@ -150,6 +150,11 @@ func newMainCommand() *cobra.Command {
 			env = withEnv(env, runner.MainOwnerEnv, owner)
 			env = withEnv(env, mainNewsHarnessEnv, string(spec.Harness))
 			env = withEnv(env, runner.MainSessionIDEnv, sessionID)
+			// Listed before Claude starts, so a main parked before its first
+			// turn is already a registered main the job can be linked to.
+			if st, err := openStore(); err == nil {
+				_ = recordMainLaunch(st, sessionID, owner)
+			}
 			if os.Getenv("TELEGRAM_BOT_TOKEN") == "" {
 				if cfg, err := loadConfig(); err == nil {
 					if creds, err := telegram.Resolve(cfg.Telegram, os.Getenv); err == nil {
@@ -476,6 +481,17 @@ func attachProjects(cmd *cobra.Command, owner string, projects []string, none bo
 	return err
 }
 
+// recordMainLaunch lists the session of a main about to start, with its owner.
+// An id that is not known yet (a resume by name) is left to the hooks. A
+// resumed session keeps the owner its tasks already report to, whatever
+// folder it is resumed from.
+func recordMainLaunch(s *state.Store, sessionID, owner string) error {
+	if s.MainSessionOwner(sessionID) != "" {
+		owner = ""
+	}
+	return s.RecordMainTranscript(sessionID, "", owner)
+}
+
 // withEnv sets key in env, dropping earlier entries: exec does not dedupe,
 // and a lookup would find an inherited empty value first.
 func withEnv(env []string, key, val string) []string {
@@ -575,12 +591,18 @@ func readHookPayload(cmd *cobra.Command) (hookPayload, error) {
 // nothing else was touched. It fills in payload.Cwd when the payload had
 // none.
 func trustedMain(ctx context.Context, dir string, payload *hookPayload) (r *runner.Runner, owner string, pid int, reason string) {
-	if os.Getenv("HRK_TASK") != "" || harness.MainUsesExtension(task.Harness(os.Getenv(mainNewsHarnessEnv))) {
+	if runner.InsideRunner(os.Getenv, payload.SessionID, state.OpenForRead(dir)) || harness.MainUsesExtension(task.Harness(os.Getenv(mainNewsHarnessEnv))) {
 		return nil, "", 0, "not-main"
 	}
 	pid = runner.MainProcessPID(os.Getenv, payload.SessionID)
+	parked := ""
 	if pid == 0 && (!runner.CanUseRecordedMain(os.Getenv, payload.SessionID) || !state.MainSessionListed(dir, payload.SessionID)) {
-		return nil, "", 0, "not-main"
+		// A main Claude parked as a background job runs under a new session id
+		// and a daemon's environment, so none of the launch checks apply to
+		// it: serve it as the same main when its session files say so.
+		if parked = runner.ParkedMainOf(os.Getenv, payload.SessionID, state.OpenForRead(dir)); parked == "" {
+			return nil, "", 0, "not-main"
+		}
 	}
 	if payload.Cwd == "" {
 		payload.Cwd, _ = os.Getwd()
@@ -591,6 +613,9 @@ func trustedMain(ctx context.Context, dir string, payload *hookPayload) (r *runn
 	}
 	// Refresh restored sessions, preserving the owner their tasks report to.
 	owner = r.Store.MainSessionOwner(payload.SessionID)
+	if owner == "" && parked != "" {
+		owner = r.Store.MainSessionOwner(parked)
+	}
 	if owner == "" && pid != 0 {
 		owner = os.Getenv(runner.MainOwnerEnv)
 	}
@@ -599,6 +624,13 @@ func trustedMain(ctx context.Context, dir string, payload *hookPayload) (r *runn
 	}
 	if owner == "" {
 		return nil, "", 0, "no-owner"
+	}
+	if parked != "" {
+		// Registered with the original's owner, so its news and its spawns
+		// belong to the same main from now on.
+		if err := r.Store.RecordParkedMain(payload.SessionID, payload.TranscriptPath, owner, parked); err != nil {
+			return nil, "", 0, "error"
+		}
 	}
 	return r, owner, pid, ""
 }
