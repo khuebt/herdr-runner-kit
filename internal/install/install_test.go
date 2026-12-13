@@ -304,3 +304,83 @@ func TestHookFollowsDanglingSymlink(t *testing.T) {
 		t.Fatalf("hook must land in the link's target: %v", err)
 	}
 }
+
+func TestPromptHookIsIndependentOfTheStopHook(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(userSettings), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := AddHook(path, "/bin/hrk"); a != "created" || err != nil {
+		t.Fatalf("stop hook = %s %v", a, err)
+	}
+	if a, err := AddPromptHook(path, "/bin/hrk"); a != "created" || err != nil {
+		t.Fatalf("prompt hook = %s %v", a, err)
+	}
+	data, _ := os.ReadFile(path)
+	s := string(data)
+	for _, want := range []string{`"UserPromptSubmit"`, `"timeout": 10`, "exit 0 " + promptHookTag, "exit 0 " + hookTag, `"a && b > /dev/null"`} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("missing %s in:\n%s", want, s)
+		}
+	}
+	// The prompt hook blocks the user's message, so it is not asynchronous.
+	if strings.Count(s, `"asyncRewake"`) != 1 {
+		t.Fatalf("the prompt hook must run synchronously:\n%s", s)
+	}
+	if cmd, _ := PromptHookFor(path); cmd != PromptHookCommand("/bin/hrk") {
+		t.Fatalf("PromptHookFor = %q", cmd)
+	}
+	if cmd, _ := HookFor(path); cmd != HookCommand("/bin/hrk") {
+		t.Fatalf("HookFor = %q", cmd)
+	}
+	if a, _ := AddPromptHook(path, "/bin/hrk"); a != "unchanged" {
+		t.Fatalf("rerun = %s", a)
+	}
+	if a, _ := AddPromptHook(path, "/opt/hrk"); a != "updated" {
+		t.Fatalf("moved binary = %s", a)
+	}
+	if data, _ := os.ReadFile(path); strings.Count(string(data), promptHookTag) != 1 {
+		t.Fatalf("hook duplicated:\n%s", data)
+	}
+
+	// Removing one leaves the other, and the user's hooks.
+	if removed, err := RemovePromptHook(path); !removed || err != nil {
+		t.Fatalf("remove prompt = %v %v", removed, err)
+	}
+	data, _ = os.ReadFile(path)
+	if strings.Contains(string(data), promptHookTag) || !strings.Contains(string(data), hookTag) || !strings.Contains(string(data), `"a && b > /dev/null"`) {
+		t.Fatalf("after removing the prompt hook:\n%s", data)
+	}
+	if removed, _ := RemovePromptHook(path); removed {
+		t.Fatal("removed twice")
+	}
+	if removed, err := RemoveHook(path); !removed || err != nil {
+		t.Fatalf("remove stop = %v %v", removed, err)
+	}
+	if data, _ := os.ReadFile(path); strings.Contains(string(data), "herdr-runner-kit") {
+		t.Fatalf("kit hooks left:\n%s", data)
+	}
+}
+
+// Claude blocks the user's message on exit 2, which a Go panic also exits
+// with, so the prompt hook must turn every outcome into 0.
+func TestPromptHookCommandNeverBlocksTheMessage(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a b")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "it's")
+	for _, code := range []int{0, 1, 2, 3} {
+		script := fmt.Sprintf("#!/bin/sh\n[ \"$1\" = __promptnews ] || exit 9\necho news\nexit %d\n", code)
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("sh", "-c", PromptHookCommand(bin)).Output()
+		if err != nil || string(out) != "news\n" {
+			t.Fatalf("binary exit %d: %q, %v", code, out, err)
+		}
+	}
+	if err := exec.Command("sh", "-c", PromptHookCommand(filepath.Join(dir, "gone"))).Run(); err != nil {
+		t.Fatalf("a missing binary must exit 0: %v", err)
+	}
+}

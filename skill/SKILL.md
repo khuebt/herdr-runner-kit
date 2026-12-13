@@ -115,7 +115,7 @@ Stages, gates, change control, milestones, graduation (suggest it once after M1)
 - Quiet lines (a chain step's or plan phase's `done` without decisions, `stopped`, `cleanable`, `processes-left`) come with other news, not alone; relay them the same way. `processes-left`: name the surviving pids and commands; never kill them yourself.
 - `timeout`: rerun `wait` silently. `already waiting`: if the auto re-arm hook holds the cursor, do nothing; if another `hrk wait` does and none of your own background waits runs, tell the user which pid holds the news. `idle:`: every task finished; do not rerun until you start something.
 
-When Claude Stop hook feedback starts with `herdr-runner-kit news`, run `hrk wait --all-news --timeout=2s` in the foreground before acting. Relay the news from that command once. If it returns idle, timeout or already waiting, let the hook re-arm.
+When Claude Stop hook feedback starts with `herdr-runner-kit news`, run `hrk wait --all-news --timeout=2s` in the foreground before acting. Relay the news from that command once. If it returns idle, timeout or already waiting, let the hook re-arm. A user message that comes with a `herdr-runner-kit quiet news` block already delivered those lines: relay them once with your answer and run no `wait` for them.
 
 ## Answer and steer
 

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/khuebt/herdr-runner-kit/internal/install"
 )
 
 func setupEnv(t *testing.T) (home, claude1, claude2 string) {
@@ -40,6 +42,7 @@ func TestSetupIsIdempotent(t *testing.T) {
 		"created " + filepath.Join(c1, "skills", "herdr-runner-kit", "SKILL.md"),
 		"created " + filepath.Join(c2, "skills", "herdr-runner-kit", "references", "commands.md"),
 		"created the auto re-arm hook in " + filepath.Join(c2, "settings.json"),
+		"created the prompt news hook in " + filepath.Join(c2, "settings.json"),
 		"created " + filepath.Join(c1, "channels", "telegram", "access.json"),
 	} {
 		if !strings.Contains(first, want) {
@@ -69,11 +72,49 @@ func TestSetupIsIdempotent(t *testing.T) {
 	}
 
 	out := runCommand(t, "uninstall", "--claude-config", c1, "--claude-config", c2)
-	if !strings.Contains(out, "removed the auto re-arm hook from "+filepath.Join(c1, "settings.json")) {
-		t.Fatalf("uninstall:\n%s", out)
+	for _, want := range []string{
+		"removed the auto re-arm hook from " + filepath.Join(c1, "settings.json"),
+		"removed the prompt news hook from " + filepath.Join(c1, "settings.json"),
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("uninstall lacks %q:\n%s", want, out)
+		}
+	}
+	for _, c := range []string{c1, c2} {
+		if got, _ := install.PromptHookFor(filepath.Join(c, "settings.json")); got != "" {
+			t.Fatalf("uninstall left the prompt news hook in %s: %s", c, got)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(c1, "skills", "herdr-runner-kit")); !os.IsNotExist(err) {
 		t.Fatal("uninstall must remove the skill folder")
+	}
+}
+
+func TestSetupNoHookRemovesBothHooks(t *testing.T) {
+	_, c1, _ := setupEnv(t)
+	settings := filepath.Join(c1, "settings.json")
+	runCommand(t, "setup", "--claude-config", c1)
+	bin, err := ownBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := install.PromptHookFor(settings); got != install.PromptHookCommand(bin) {
+		t.Fatalf("setup installed %q", got)
+	}
+	if got, _ := install.HookFor(settings); got != install.HookCommand(bin) {
+		t.Fatalf("setup installed the Stop hook %q", got)
+	}
+	out := runCommand(t, "setup", "--claude-config", c1, "--no-hook")
+	for _, want := range []string{"removed the auto re-arm hook from " + settings, "removed the prompt news hook from " + settings} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("--no-hook lacks %q:\n%s", want, out)
+		}
+	}
+	if got, _ := install.PromptHookFor(settings); got != "" {
+		t.Fatalf("--no-hook left the prompt news hook: %s", got)
+	}
+	if got, _ := install.HookFor(settings); got != "" {
+		t.Fatalf("--no-hook left the Stop hook: %s", got)
 	}
 }
 

@@ -517,41 +517,16 @@ func runAutoarmHook(cmd *cobra.Command) (reason string) {
 		// state without creating a state directory or triggering migration.
 		_ = state.OpenForRead(dir).Append(event)
 	}()
-	var payload struct {
-		Cwd            string `json:"cwd"`
-		SessionID      string `json:"session_id"`
-		TranscriptPath string `json:"transcript_path"`
-	}
-	if err := json.NewDecoder(io.LimitReader(cmd.InOrStdin(), 1<<20)).Decode(&payload); err != nil || payload.SessionID == "" {
+	payload, err := readHookPayload(cmd)
+	if err != nil {
 		return "error"
 	}
 	if claudeSessionUUID.MatchString(payload.SessionID) {
 		event.SessionID = payload.SessionID
 	}
-	if os.Getenv("HRK_TASK") != "" || harness.MainUsesExtension(task.Harness(os.Getenv(mainNewsHarnessEnv))) {
-		return "not-main"
-	}
-	pid := runner.MainProcessPID(os.Getenv, payload.SessionID)
-	if pid == 0 && (!runner.CanUseRecordedMain(os.Getenv, payload.SessionID) || !state.MainSessionListed(dir, payload.SessionID)) {
-		return "not-main"
-	}
-	if payload.Cwd == "" {
-		payload.Cwd, _ = os.Getwd()
-	}
-	r, err := openRunner()
-	if err != nil {
-		return "error"
-	}
-	// Refresh restored sessions, preserving the owner their tasks report to.
-	owner := r.Store.MainSessionOwner(payload.SessionID)
-	if owner == "" && pid != 0 {
-		owner = os.Getenv(runner.MainOwnerEnv)
-	}
-	if owner == "" {
-		owner = runner.CallerOwner(cmd.Context(), payload.Cwd)
-	}
-	if owner == "" {
-		return "no-owner"
+	r, owner, pid, reason := trustedMain(cmd.Context(), dir, &payload)
+	if reason != "" {
+		return reason
 	}
 	event.Owner = owner
 	if err := r.Store.RecordMainTranscript(payload.SessionID, payload.TranscriptPath, owner); err != nil {
@@ -565,7 +540,66 @@ func runAutoarmHook(cmd *cobra.Command) (reason string) {
 	if pid == 0 {
 		pid = hookClaude()
 	}
-	return autoarm(whileAlive(ctx, pid), r, owner, cmd.ErrOrStderr())
+	// Registered before the hook can take the cursor, so a yield request
+	// that arrives once it holds the cursor always reaches the channel. A
+	// Go process that did not register the signal ignores it.
+	yield := make(chan os.Signal, 1)
+	signal.Notify(yield, syscall.SIGUSR1)
+	defer signal.Stop(yield)
+	return autoarmYielding(whileAlive(ctx, pid), r, owner, cmd.ErrOrStderr(), yield)
+}
+
+// hookPayload is what Claude hands a hook on stdin, as far as the kit's hooks
+// read it.
+type hookPayload struct {
+	Cwd            string `json:"cwd"`
+	SessionID      string `json:"session_id"`
+	TranscriptPath string `json:"transcript_path"`
+}
+
+func readHookPayload(cmd *cobra.Command) (hookPayload, error) {
+	var payload hookPayload
+	err := json.NewDecoder(io.LimitReader(cmd.InOrStdin(), 1<<20)).Decode(&payload)
+	if err == nil && payload.SessionID == "" {
+		err = errors.New("hook payload has no session id")
+	}
+	return payload, err
+}
+
+// trustedMain is the check both Claude hooks of the main session share: the
+// session that runs the hook must be the main session it claims to be. It
+// returns the opened runner, the owner the session's news belongs to and the
+// Claude process of the launch, or 0 when the session is only recorded. A
+// non-empty reason says why the hook is not serving this session, and
+// nothing else was touched. It fills in payload.Cwd when the payload had
+// none.
+func trustedMain(ctx context.Context, dir string, payload *hookPayload) (r *runner.Runner, owner string, pid int, reason string) {
+	if os.Getenv("HRK_TASK") != "" || harness.MainUsesExtension(task.Harness(os.Getenv(mainNewsHarnessEnv))) {
+		return nil, "", 0, "not-main"
+	}
+	pid = runner.MainProcessPID(os.Getenv, payload.SessionID)
+	if pid == 0 && (!runner.CanUseRecordedMain(os.Getenv, payload.SessionID) || !state.MainSessionListed(dir, payload.SessionID)) {
+		return nil, "", 0, "not-main"
+	}
+	if payload.Cwd == "" {
+		payload.Cwd, _ = os.Getwd()
+	}
+	r, err := openRunner()
+	if err != nil {
+		return nil, "", 0, "error"
+	}
+	// Refresh restored sessions, preserving the owner their tasks report to.
+	owner = r.Store.MainSessionOwner(payload.SessionID)
+	if owner == "" && pid != 0 {
+		owner = os.Getenv(runner.MainOwnerEnv)
+	}
+	if owner == "" {
+		owner = runner.CallerOwner(ctx, payload.Cwd)
+	}
+	if owner == "" {
+		return nil, "", 0, "no-owner"
+	}
+	return r, owner, pid, ""
 }
 
 // autoarmHolder names the hook in the cursor lock.
@@ -618,9 +652,48 @@ func whileAlive(ctx context.Context, pid int) context.Context {
 	return ctx
 }
 
+// How long autoarm stays off the cursor after it yielded it, for the prompt
+// news hook to take it, and how long it then keeps retrying a lock that hook
+// still holds.
+var (
+	autoarmYieldPause = 500 * time.Millisecond
+	autoarmYieldRetry = 5 * time.Second
+)
+
 // autoarm waits across wait's own timeouts, offering news for a wake while
 // leaving it pending for a foreground wait. It returns the reason it stopped.
 func autoarm(ctx context.Context, r *runner.Runner, owner string, stderr io.Writer) string {
+	return autoarmYielding(ctx, r, owner, stderr, nil)
+}
+
+// offerYielding is wait.Offer that a value on yield cuts short, reporting
+// that it did. The quiet news Offer held back is dropped with it, and the
+// cursor lock is released, but the saved cursor still stands before that
+// news, so a later Offer finds what is left of it.
+func offerYielding(ctx context.Context, r *runner.Runner, opts wait.Options, yield <-chan os.Signal) (res wait.Result, yielded bool, err error) {
+	offerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	finished, joined := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(joined)
+		select {
+		case <-yield:
+			yielded = true
+			cancel()
+		case <-finished:
+		}
+	}()
+	res, err = wait.Offer(offerCtx, r, opts)
+	close(finished)
+	<-joined
+	return res, yielded && err != nil && errors.Is(err, context.Canceled), err
+}
+
+// autoarmYielding is autoarm that gives the cursor up when asked on yield,
+// pauses so the one who asked can take it, and then waits on from the cursor
+// it left behind. The waiter therefore survives whatever happens to the turn
+// the asker belongs to.
+func autoarmYielding(ctx context.Context, r *runner.Runner, owner string, stderr io.Writer, yield <-chan os.Signal) string {
 	attached := wait.AttachedProjects(r.Store, owner)
 	watched := func(t *task.Task) bool {
 		return t.Owner == owner || slices.ContainsFunc(attached, func(name string) bool { return task.ProjectOwner(name) == t.Owner })
@@ -639,15 +712,33 @@ func autoarm(ctx context.Context, r *runner.Runner, owner string, stderr io.Writ
 	// it still postpones the flush of quiet news.
 	_ = wait.MarkActive(r.Store, opts)
 	var gcLock func()
-	var retry time.Time
+	var retry, yieldedUntil time.Time
 	for {
-		res, err := wait.Offer(ctx, r, opts)
+		res, yielded, err := offerYielding(ctx, r, opts, yield)
 		switch {
 		case ctx.Err() != nil:
 			return autoarmContextReason(ctx)
+		case yielded:
+			select {
+			case <-ctx.Done():
+				return autoarmContextReason(ctx)
+			case <-time.After(autoarmYieldPause):
+			}
+			yieldedUntil = time.Now().Add(autoarmYieldRetry)
+			continue
 		case res.TimedOut || errors.Is(err, context.DeadlineExceeded):
 			continue
 		case errors.Is(err, state.ErrAlreadyWaiting):
+			// Right after a yield, the hook that asked for the cursor may
+			// still hold it.
+			if time.Now().Before(yieldedUntil) {
+				select {
+				case <-ctx.Done():
+					return autoarmContextReason(ctx)
+				case <-time.After(promptNewsLockPoll):
+				}
+				continue
+			}
 			return "locked"
 		case err != nil:
 			return "error"
