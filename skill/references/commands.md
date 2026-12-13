@@ -303,7 +303,7 @@ Picking an agent: the brief names each runner's harness, model and effort with o
 
 ## News that wait reports
 
-Lines marked *quiet* never wake you alone while other tasks run: they come first with the next line that does, with `idle`, with the user's next message, or at the latest 50 minutes after your last turn. A message that arrives with a `herdr-runner-kit quiet news` block carries them: relay the lines once with your answer; nothing is left to fetch. `wait --all-news`, `wait --task` and `wakeOn: all` wake for them too. `wait --task` keeps its own cursor and works beside the hook.
+Lines marked *quiet* never wake you alone while other tasks run: they come first with the next line that does, with `idle`, with the user's next message, or at the latest 50 minutes after your last turn. A message that arrives with a `herdr-runner-kit quiet news` block carries them: relay the lines once with your answer; nothing is left to fetch. A line marked `needs action:` in that block is news that wakes you, repeated because an earlier wake may not have shown it: act on it like a wake line. `wait --all-news`, `wait --task` and `wakeOn: all` wake for them too. `wait --task` keeps its own cursor and works beside the hook.
 
 | Line starts with | Meaning | What you do |
 |---|---|---|

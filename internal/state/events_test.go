@@ -3,6 +3,7 @@ package state
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -151,5 +152,29 @@ func TestAppendSyncBeforeSuccessAndFailure(t *testing.T) {
 	syncEventFile = func(*os.File) error { return fmt.Errorf("injected event sync failure") }
 	if err := s.Append(Event{Type: "failed"}); err == nil || !strings.Contains(err.Error(), "sync event log") {
 		t.Fatalf("sync failure hidden: %v", err)
+	}
+}
+
+func TestReadEventsEndsSplitsTheLogAtEventBoundaries(t *testing.T) {
+	s := openStore(t)
+	var want []int64
+	for _, typ := range []string{"done", "failed", "stalled"} {
+		if err := s.Append(Event{Task: "t1", Owner: "o", Type: typ}); err != nil {
+			t.Fatal(err)
+		}
+		end, err := s.EventsEnd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, end)
+	}
+	events, ends, next, err := s.ReadEventsEnds(0)
+	if err != nil || len(events) != 3 || !slices.Equal(ends, want) || next != want[2] {
+		t.Fatalf("events %d, ends %v, next %d (want %v), err %v", len(events), ends, next, want, err)
+	}
+	// From an event boundary, the ends stay offsets into the whole log.
+	events, ends, next, err = s.ReadEventsEnds(want[0])
+	if err != nil || len(events) != 2 || !slices.Equal(ends, want[1:]) || next != want[2] {
+		t.Fatalf("from the first end: events %d, ends %v, next %d, err %v", len(events), ends, next, err)
 	}
 }

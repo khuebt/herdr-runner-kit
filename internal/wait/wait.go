@@ -81,6 +81,11 @@ type Options struct {
 	// FlushOnTimeout delivers waiting quiet news when the timeout passes,
 	// instead of leaving it for the next wait.
 	FlushOnTimeout bool
+	// Shown is a log offset up to which the main session already saw the
+	// news, in a wake it received but did not fetch. TakeQuiet leaves that
+	// news out of its check for actionable news, so quiet lines after it
+	// still reach the user's next message, and moves the cursor past it.
+	Shown int64
 	// offerOnly leaves selected news pending until a foreground wait fetches it.
 	offerOnly bool
 	publish   func([]string) error
@@ -146,6 +151,35 @@ type Result struct {
 	Idle string
 	// TimedOut is set when the safety timeout passed with no news.
 	TimedOut bool
+	// OfferedTo is, for an Offer, the log offset its lines end at. Pass it
+	// to MarkOffered once the offer reached the main session.
+	OfferedTo int64
+}
+
+// MarkOffered records that the news of o up to mark.Offset was offered for a
+// wake, so a later Offer skips it. The cursor stays, and a fetch still
+// delivers that news: an offer the main session answered without fetching
+// loses nothing and is not repeated.
+func MarkOffered(s *state.Store, o Options, mark state.OfferedMark) error {
+	return s.SaveOffered(waitOptions(o).Cursor, mark)
+}
+
+// ClearOffered forgets the offer mark of o, so its pending news is offered
+// again.
+func ClearOffered(s *state.Store, o Options) error {
+	return s.ClearOffered(waitOptions(o).Cursor)
+}
+
+// Offered returns the offer mark of o that still stands: one whose news the
+// cursor has not passed yet.
+func Offered(s *state.Store, o Options) (state.OfferedMark, bool, error) {
+	name := waitOptions(o).Cursor
+	mark, ok, err := s.Offered(name)
+	if err != nil || !ok {
+		return state.OfferedMark{}, false, err
+	}
+	cursor, _, err := s.Cursor(name)
+	return mark, mark.Offset > cursor, err
 }
 
 // Run blocks until news arrives for the owner's tasks, nothing is left
@@ -246,6 +280,21 @@ func runLocked(ctx context.Context, r *runner.Runner, o Options, derived bool, d
 		return Result{}, err
 	}
 	saved := cursor
+	// News already offered for a wake is not offered again. It stays after
+	// the saved cursor for the fetch, so the cursor must not move past it
+	// while the offer waits for more.
+	offerPending := false
+	if o.offerOnly {
+		mark, ok, err := r.Store.Offered(o.Cursor)
+		if err != nil {
+			return Result{}, err
+		}
+		if end, err := r.Store.EventsEnd(); err != nil {
+			return Result{}, err
+		} else if ok && mark.Offset > cursor && mark.Offset <= end {
+			cursor, offerPending = mark.Offset, true
+		}
+	}
 	saveProgress := func(offset int64) error { return r.Store.SaveCursor(o.Cursor, offset) }
 	if delivery != nil {
 		saveProgress = delivery.saveProgress
@@ -264,7 +313,7 @@ func runLocked(ctx context.Context, r *runner.Runner, o Options, derived bool, d
 		}
 		lines := newsLines(r, news)
 		if o.offerOnly {
-			return Result{Lines: lines}, nil
+			return Result{Lines: lines, OfferedTo: cursor}, nil
 		}
 		if o.publish != nil {
 			if err := o.publish(lines); err != nil {
@@ -336,7 +385,7 @@ func runLocked(ctx context.Context, r *runner.Runner, o Options, derived bool, d
 		if len(held) > 0 {
 			save = heldFrom
 		}
-		if save != saved {
+		if save != saved && !offerPending {
 			if err := saveProgress(save); err != nil {
 				return Result{}, err
 			}
@@ -431,18 +480,25 @@ func next(ctx context.Context, watcher *fsnotify.Watcher, scan, timeout <-chan t
 }
 
 func readNews(s *state.Store, cursor int64, o Options) ([]state.Event, int64, error) {
+	news, _, next, err := readNewsEnds(s, cursor, o)
+	return news, next, err
+}
+
+// readNewsEnds is readNews that also returns the log offset each news event
+// ends at, from one read.
+func readNewsEnds(s *state.Store, cursor int64, o Options) (news []state.Event, ends []int64, next int64, err error) {
 	o = o.attach(s)
-	events, next, err := s.ReadEventsSince(cursor)
+	events, all, next, err := s.ReadEventsEnds(cursor)
 	if err != nil {
-		return nil, cursor, err
+		return nil, nil, cursor, err
 	}
-	var news []state.Event
-	for _, ev := range events {
+	for i, ev := range events {
 		if IsNews(ev.Type) && mine(ev.Owner, ev.Task, o) && !beforeAttach(ev, o) {
 			news = append(news, ev)
+			ends = append(ends, all[i])
 		}
 	}
-	return news, next, nil
+	return news, ends, next, nil
 }
 
 func mine(owner, id string, o Options) bool {

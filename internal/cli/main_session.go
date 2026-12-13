@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -546,7 +547,7 @@ func runAutoarmHook(cmd *cobra.Command) (reason string) {
 	yield := make(chan os.Signal, 1)
 	signal.Notify(yield, syscall.SIGUSR1)
 	defer signal.Stop(yield)
-	return autoarmYielding(whileAlive(ctx, pid), r, owner, cmd.ErrOrStderr(), yield)
+	return autoarmServing(whileAlive(ctx, pid), r, owner, cmd.ErrOrStderr(), yield, payload.TranscriptPath)
 }
 
 // hookPayload is what Claude hands a hook on stdin, as far as the kit's hooks
@@ -694,6 +695,13 @@ func offerYielding(ctx context.Context, r *runner.Runner, opts wait.Options, yie
 // it left behind. The waiter therefore survives whatever happens to the turn
 // the asker belongs to.
 func autoarmYielding(ctx context.Context, r *runner.Runner, owner string, stderr io.Writer, yield <-chan os.Signal) string {
+	return autoarmServing(ctx, r, owner, stderr, yield, "")
+}
+
+// autoarmServing is autoarmYielding for the main session whose transcript is
+// given: it tells from that file whether the last wake it requested reached
+// the session. An empty transcript path never proves that.
+func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr io.Writer, yield <-chan os.Signal, transcript string) string {
 	attached := wait.AttachedProjects(r.Store, owner)
 	watched := func(t *task.Task) bool {
 		return t.Owner == owner || slices.ContainsFunc(attached, func(name string) bool { return task.ProjectOwner(name) == t.Owner })
@@ -708,6 +716,9 @@ func autoarmYielding(ctx context.Context, r *runner.Runner, owner string, stderr
 		return "no-news"
 	}
 	opts := wait.Options{Owner: owner, Holder: autoarmHolder}
+	if err := settleOffer(r.Store, opts, transcript); err != nil {
+		return "error"
+	}
 	// Before the lock, so a turn end whose hook finds another wait holding
 	// it still postpones the flush of quiet news.
 	_ = wait.MarkActive(r.Store, opts)
@@ -775,12 +786,86 @@ func autoarmYielding(ctx context.Context, r *runner.Runner, owner string, stderr
 				return "error"
 			}
 		default:
-			if _, err := fmt.Fprintf(stderr, "herdr-runner-kit news\n%s\nRun hrk wait --all-news --timeout=2s in the foreground now. Relay the news lines returned by that command as is.\n",
-				strings.Join(res.Lines, "\n")); err != nil {
+			// The cursor stays for the fetch. The mark goes first, with the
+			// transcript as it is now, so what the wake causes comes after it.
+			// If the main then answers without fetching, the next turn end
+			// finds the offer in the transcript and does not offer it again.
+			mark := state.OfferedMark{Offset: res.OfferedTo, Transcript: transcript}
+			if info, err := os.Stat(transcript); err == nil {
+				mark.Size = info.Size()
+			}
+			if err := wait.MarkOffered(r.Store, opts, mark); err != nil {
+				return "error"
+			}
+			if _, err := fmt.Fprintf(stderr, "herdr-runner-kit news\n%s\nRun hrk wait --all-news --timeout=2s in the foreground now. Relay the news lines returned by that command as is. %s\n",
+				strings.Join(res.Lines, "\n"), offerToken(mark.Offset)); err != nil {
+				_ = wait.ClearOffered(r.Store, opts)
 				return "error"
 			}
 			return "wake-requested"
 		}
+	}
+}
+
+// offerToken marks the wake that offered the news up to log offset to, so the
+// hook can find it in the transcript later. The closing parenthesis keeps
+// offer 12 from matching offer 123.
+func offerToken(to int64) string { return "(offer " + strconv.FormatInt(to, 10) + ")" }
+
+// offerReceived reports whether the main session that writes transcript took
+// in the wake of mark: the wake was printed for this transcript, and its token
+// came after the position recorded then. A wake enqueued in the transcript of
+// a session that has since exited does not count for a new one.
+func offerReceived(mark state.OfferedMark, transcript string) bool {
+	return mark.Transcript == transcript && transcriptHas(transcript, mark.Size, offerToken(mark.Offset))
+}
+
+// settleOffer keeps the mark of the last offer only while the main session
+// took it in. A wake Claude never received (the transcript lacks its token)
+// leaves nothing delivered, so its news is offered again; one it received and
+// answered without fetching is not, which would end each text-only reply in
+// another wake.
+func settleOffer(s *state.Store, opts wait.Options, transcript string) error {
+	mark, standing, err := wait.Offered(s, opts)
+	if err != nil || !standing || offerReceived(mark, transcript) {
+		return err
+	}
+	return wait.ClearOffered(s, opts)
+}
+
+// transcriptHas reports whether token appears in the file at path after byte
+// offset from. A file that is shorter than from was replaced, so it is read
+// whole.
+func transcriptHas(path string, from int64, token string) bool {
+	if path == "" {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err != nil || info.Size() < from {
+		from = 0
+	}
+	if _, err := f.Seek(from, io.SeekStart); err != nil {
+		return false
+	}
+	// Chunks overlap by the token's length, so a token cut by a chunk edge is
+	// still found.
+	want := []byte(token)
+	buf := make([]byte, 1<<20)
+	var tail []byte
+	for {
+		n, err := f.Read(buf)
+		chunk := append(tail, buf[:n]...)
+		if bytes.Contains(chunk, want) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		tail = slices.Clone(chunk[max(0, len(chunk)-len(want)+1):])
 	}
 }
 

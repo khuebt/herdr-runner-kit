@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -49,6 +50,11 @@ func (s *Store) cursorPath(name string) string {
 	return filepath.Join(s.dir, "cursor-"+name)
 }
 
+// offeredPath is the file holding how far the news of a cursor was offered.
+func (s *Store) offeredPath(name string) string {
+	return filepath.Join(s.dir, "offered-"+name)
+}
+
 // Cursor returns the saved event log offset of a watcher. ok is false when
 // the watcher has never saved one.
 func (s *Store) Cursor(name string) (offset int64, ok bool, err error) {
@@ -69,6 +75,54 @@ func (s *Store) Cursor(name string) (offset int64, ok bool, err error) {
 // SaveCursor stores a watcher's event log offset.
 func (s *Store) SaveCursor(name string, offset int64) error {
 	return writeFileAtomic(s.cursorPath(name), []byte(strconv.FormatInt(offset, 10)+"\n"))
+}
+
+// OfferedMark says how far the news after a watcher's cursor was offered for
+// a wake without being delivered, and where the offer went, so a later hook
+// can tell whether it reached the main session.
+type OfferedMark struct {
+	// Offset is the event log offset the offered news ends at.
+	Offset int64 `json:"offset"`
+	// Transcript is the main session's transcript when the offer was printed,
+	// and Size how long it was then; whatever the offer caused comes after.
+	Transcript string `json:"transcript,omitempty"`
+	Size       int64  `json:"size,omitempty"`
+}
+
+// Offered returns the mark of the last offer of a watcher. The cursor stays
+// where it was, so a fetch still delivers the offered news; the mark only
+// keeps the same news from being offered again. ok is false when there is
+// none.
+func (s *Store) Offered(name string) (mark OfferedMark, ok bool, err error) {
+	data, err := os.ReadFile(s.offeredPath(name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return OfferedMark{}, false, nil
+	}
+	if err != nil {
+		return OfferedMark{}, false, fmt.Errorf("read offered mark %s: %w", name, err)
+	}
+	if err := json.Unmarshal(data, &mark); err != nil {
+		return OfferedMark{}, false, fmt.Errorf("parse offered mark %s: %w", name, err)
+	}
+	return mark, true, nil
+}
+
+// SaveOffered stores the mark of a watcher's last offer.
+func (s *Store) SaveOffered(name string, mark OfferedMark) error {
+	data, err := json.Marshal(mark)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(s.offeredPath(name), append(data, '\n'))
+}
+
+// ClearOffered forgets the last offer of a watcher, so its news is offered
+// again.
+func (s *Store) ClearOffered(name string) error {
+	if err := os.Remove(s.offeredPath(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // InitCursor saves the current end of the log as the cursor of a watcher

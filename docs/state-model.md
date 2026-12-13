@@ -13,6 +13,7 @@ This page is for contributors. It lists every piece of lifecycle state the kit p
 | Task id sequence | `<S>/seq` under `seq.lock` | a counter | `Store.nextID` |
 | Event log | `<S>/events.jsonl`, appended under a flock on the log | one JSON line per event | `ReadEventsSince` |
 | Cursor | `<S>/cursor-<name>`, a byte offset; `wait` holds `cursor-<name>.lock` without blocking | offset | `InitCursor` |
+| Offered mark | `<S>/offered-<name>`, JSON: log `offset`, main `transcript` and its `size` | how far the Stop hook offered news for a wake without delivering it; the next hook keeps it only if the transcript shows the wake, then the next offer starts there, while the fetch still starts at the cursor | `SaveOffered` |
 | Main session markers | `<S>/main-sessions`, `<S>/main-projects-<hash>`, `<S>/main-active-<cursor>` | lists and mtimes | |
 | Cleanup mark | `<S>/<hash>-cleanup` mtime under `cursor-<hash>-cleanup.lock` | time of the last check | |
 | Plan run | no file of its own: the task fields `plan`, `phase`, `phaseStart`, `phaseCheck`, `review` and `fixupOf`; the `status:` line of `plan.md` and of each phase file; the marker `<S>/plans/plan-<hash>.done` | a phase is done when its newest task is done (`PhaseDone`) | `planrun.Read` |

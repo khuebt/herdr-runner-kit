@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -47,6 +48,12 @@ func newPromptNewsCommand() *cobra.Command {
 // Stop hook. It returns what it did: "delivered", or the reason it left the
 // news alone.
 func runPromptNewsHook(cmd *cobra.Command) (reason string) {
+	// A panic would exit with status 2, which blocks the user's message.
+	defer func() {
+		if recover() != nil {
+			reason = "error"
+		}
+	}()
 	dir, err := stateDir()
 	if err != nil {
 		return "error"
@@ -60,13 +67,24 @@ func runPromptNewsHook(cmd *cobra.Command) (reason string) {
 		return reason
 	}
 	opts := wait.Options{Owner: owner, Holder: promptNewsHolder}
+	// A wake the main took in but did not fetch showed it its news already,
+	// so that news does not hold back the quiet lines after it.
+	if mark, standing, err := wait.Offered(r.Store, opts); err == nil && standing && offerReceived(mark, payload.TranscriptPath) {
+		opts.Shown = mark.Offset
+	}
 	publish := func(lines []string) error {
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "herdr-runner-kit quiet news\n%s\nRelay these lines to the user as is, with your answer. They need no action and no wait.\n", strings.Join(lines, "\n"))
+		note := "They need no action and no wait."
+		if slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, wait.NeedsActionMark) }) {
+			// News that wakes the main, which an earlier wake may not have
+			// shown it, goes past the cursor with the quiet lines.
+			note = "Lines that start with `" + wait.NeedsActionMark + "` are news that wakes you, which an earlier wake may not have shown you: act on them as you would on a wake, without hrk wait. The other lines need no action and no wait."
+		}
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "herdr-runner-kit quiet news\n%s\nRelay these lines to the user as is, with your answer. %s\n", strings.Join(lines, "\n"), note)
 		return err
 	}
 	var deadline time.Time
 	for {
-		lines, err := wait.TakeQuiet(r, opts, publish)
+		lines, err := takeQuietNews(r, opts, publish)
 		if err == nil {
 			if len(lines) == 0 {
 				return "no-news"
@@ -89,6 +107,9 @@ func runPromptNewsHook(cmd *cobra.Command) (reason string) {
 		time.Sleep(promptNewsLockPoll)
 	}
 }
+
+// takeQuietNews is replaced by tests.
+var takeQuietNews = wait.TakeQuiet
 
 // stopAutoarm is replaced by tests, which cannot signal their own process.
 var stopAutoarm = signalAutoarm
