@@ -30,6 +30,8 @@ Each installed file carries a marker line with the version that wrote it and a h
 
 Use `hrk main --exec` in its own terminal pane for idle wake-ups. Claude Code background jobs are outside the supported setup for idle wakes. They can report news to an interactive main. To bring a recorded background conversation back as an interactive main, resume it in its own pane with `hrk main --exec --resume <session-id>`.
 
+When `~/.agentkit/trust.json` pins Claude and the `claude` binary on `PATH` no longer matches that pin, for example after Claude Code updated itself, `hrk main --exec` prints a warning that names the pinned and running versions and the command `ak secrets trust claude --refresh`. It only warns: it never edits the trust file, and re-pinning needs a normal terminal. Without `ak` or a pin it prints nothing.
+
 When another wait is watching, the hook exits. When nothing is running, it exits unless a finished runner of the session is still open. In that case, one hook stays to close the runner on the same schedule as `gc`. Runners that finish while no main session is running stay open until the next `gc`.
 
 - Both `main --exec` and the command printed by `main` set `HRK_MAIN` to the launch process's PID. The Stop hook checks that it runs under that process and, when the launch selected a Claude session ID, that the hook payload has that ID. Only a verified launch can use `HRK_MAIN_OWNER` to keep owner routing stable across directory changes. Runners, whose `HRK_TASK` is set, skip the hook. If verification fails, the hook exits quietly before reading news, moving its cursor or re-arming. A `wait` using an owner's default cursor also exits quietly when its inherited main claim fails verification.

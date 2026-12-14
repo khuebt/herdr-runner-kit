@@ -142,6 +142,7 @@ func newMainCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("claude is not on PATH: %w", err)
 			}
+			warnStalePin(cmd.ErrOrStderr(), "claude", path)
 			// Exec keeps this PID, so HRK_MAIN names the Claude process the
 			// auto re-arm hook belongs to.
 			env := withEnv(os.Environ(), "HRK_MAIN", strconv.Itoa(os.Getpid()))
