@@ -19,13 +19,19 @@ import (
 const (
 	hookTag       = "# herdr-runner-kit auto re-arm"
 	promptHookTag = "# herdr-runner-kit prompt news"
+	clearHookTag  = "# herdr-runner-kit main clear"
 )
 
 // Claude's hook events the kit installs a hook for.
 const (
-	stopEvent   = "Stop"
-	promptEvent = "UserPromptSubmit"
+	stopEvent         = "Stop"
+	promptEvent       = "UserPromptSubmit"
+	sessionStartEvent = "SessionStart"
 )
+
+// clearMatcher limits the SessionStart hook to the new conversation that
+// /clear starts.
+const clearMatcher = "clear"
 
 // PromptHookTimeout is how long, in seconds, Claude lets the prompt hook run.
 // It blocks the user's message, so it must stay short.
@@ -57,6 +63,13 @@ const NewsExit = 3
 func PromptHookCommand(bin string) string {
 	q := quoteBin(bin)
 	return fmt.Sprintf("[ -x %s ] || exit 0; %s __promptnews; exit 0 %s", q, q, promptHookTag)
+}
+
+// ClearHookCommand is the SessionStart(clear) hook command for the binary at
+// bin. It never blocks Claude: every outcome of __mainclear ends in 0.
+func ClearHookCommand(bin string) string {
+	q := quoteBin(bin)
+	return fmt.Sprintf("[ -x %s ] || exit 0; %s __mainclear; exit 0 %s", q, q, clearHookTag)
 }
 
 type hook struct {
@@ -117,17 +130,27 @@ func stripOurs(groups []json.RawMessage, tag string) ([]json.RawMessage, []hook,
 // or brings an older entry up to date. Every other key and hook is kept in
 // its place. It returns created, updated or unchanged.
 func AddHook(settingsPath, bin string) (string, error) {
-	return addHook(settingsPath, stopEvent, hookTag, hook{Type: "command", Command: HookCommand(bin), AsyncRewake: true, Timeout: HookTimeout})
+	return addHook(settingsPath, stopEvent, "", hookTag, hook{Type: "command", Command: HookCommand(bin), AsyncRewake: true, Timeout: HookTimeout})
 }
 
 // AddPromptHook adds the UserPromptSubmit hook that attaches quiet news to
 // the user's next message, the way AddHook adds the Stop hook.
 func AddPromptHook(settingsPath, bin string) (string, error) {
-	return addHook(settingsPath, promptEvent, promptHookTag, hook{Type: "command", Command: PromptHookCommand(bin), Timeout: PromptHookTimeout})
+	return addHook(settingsPath, promptEvent, "", promptHookTag, hook{Type: "command", Command: PromptHookCommand(bin), Timeout: PromptHookTimeout})
 }
 
-func addHook(settingsPath, event, tag string, want hook) (string, error) {
-	group, err := marshal(map[string][]hook{"hooks": {want}})
+// AddClearHook adds the SessionStart hook, matched to /clear, that keeps the
+// main session registered when /clear gives it a new session id, the way
+// AddHook adds the Stop hook.
+func AddClearHook(settingsPath, bin string) (string, error) {
+	return addHook(settingsPath, sessionStartEvent, clearMatcher, clearHookTag, hook{Type: "command", Command: ClearHookCommand(bin), Timeout: PromptHookTimeout})
+}
+
+func addHook(settingsPath, event, matcher, tag string, want hook) (string, error) {
+	group, err := marshal(struct {
+		Matcher string `json:"matcher,omitempty"`
+		Hooks   []hook `json:"hooks"`
+	}{matcher, []hook{want}})
 	if err != nil {
 		return "", err
 	}
@@ -167,6 +190,12 @@ func RemovePromptHook(settingsPath string) (bool, error) {
 	return removeHook(settingsPath, promptEvent, promptHookTag)
 }
 
+// RemoveClearHook deletes the SessionStart(clear) hook. It reports whether
+// there was one.
+func RemoveClearHook(settingsPath string) (bool, error) {
+	return removeHook(settingsPath, sessionStartEvent, clearHookTag)
+}
+
 func removeHook(settingsPath, event, tag string) (bool, error) {
 	if _, err := os.Stat(settingsPath); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -197,6 +226,12 @@ func HookFor(settingsPath string) (string, error) {
 // PromptHookFor returns the command of the installed prompt news hook, if any.
 func PromptHookFor(settingsPath string) (string, error) {
 	return hookFor(settingsPath, promptEvent, promptHookTag, func(hook) bool { return true })
+}
+
+// ClearHookFor returns the command of the installed SessionStart(clear)
+// hook, if any.
+func ClearHookFor(settingsPath string) (string, error) {
+	return hookFor(settingsPath, sessionStartEvent, clearHookTag, func(hook) bool { return true })
 }
 
 func hookFor(settingsPath, event, tag string, valid func(hook) bool) (string, error) {

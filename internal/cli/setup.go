@@ -171,6 +171,13 @@ func newSetupCommand() *cobra.Command {
 					if removed {
 						note("removed the prompt news hook from %s", settings)
 					}
+					removed, err = install.RemoveClearHook(settings)
+					if err != nil {
+						return err
+					}
+					if removed {
+						note("removed the /clear hook from %s", settings)
+					}
 				} else {
 					action, err := install.AddHook(settings, bin)
 					if err != nil {
@@ -185,6 +192,13 @@ func newSetupCommand() *cobra.Command {
 					}
 					if action != "unchanged" {
 						note("%s the prompt news hook in %s", action, settings)
+					}
+					action, err = install.AddClearHook(settings, bin)
+					if err != nil {
+						return err
+					}
+					if action != "unchanged" {
+						note("%s the /clear hook in %s", action, settings)
 					}
 				}
 				path, err := allowTelegramChat(target, cfg.Telegram)
@@ -209,7 +223,7 @@ func newSetupCommand() *cobra.Command {
 	}
 	cmd.Flags().StringArrayVar(&dirs, "claude-config", nil, "Claude config folder to install into (repeatable; default $CLAUDE_CONFIG_DIR or ~/.claude)")
 	cmd.Flags().BoolVar(&force, "force", false, "replace skill files you edited")
-	cmd.Flags().BoolVar(&noHook, "no-hook", false, "do not install the auto re-arm Stop hook and the prompt news hook, and remove them if present")
+	cmd.Flags().BoolVar(&noHook, "no-hook", false, "do not install the auto re-arm Stop hook, the prompt news hook and the /clear hook, and remove them if present")
 	return cmd
 }
 
@@ -306,6 +320,11 @@ func newUninstallCommand() *cobra.Command {
 					return err
 				} else if removed {
 					fmt.Fprintf(out, "removed the prompt news hook from %s\n", settings)
+				}
+				if removed, err = install.RemoveClearHook(settings); err != nil {
+					return err
+				} else if removed {
+					fmt.Fprintf(out, "removed the /clear hook from %s\n", settings)
 				}
 			}
 			if !purge {

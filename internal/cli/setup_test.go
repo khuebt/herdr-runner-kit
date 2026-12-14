@@ -75,6 +75,7 @@ func TestSetupIsIdempotent(t *testing.T) {
 	for _, want := range []string{
 		"removed the auto re-arm hook from " + filepath.Join(c1, "settings.json"),
 		"removed the prompt news hook from " + filepath.Join(c1, "settings.json"),
+		"removed the /clear hook from " + filepath.Join(c1, "settings.json"),
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("uninstall lacks %q:\n%s", want, out)
@@ -104,8 +105,14 @@ func TestSetupNoHookRemovesBothHooks(t *testing.T) {
 	if got, _ := install.HookFor(settings); got != install.HookCommand(bin) {
 		t.Fatalf("setup installed the Stop hook %q", got)
 	}
+	if got, _ := install.ClearHookFor(settings); got != install.ClearHookCommand(bin) {
+		t.Fatalf("setup installed the /clear hook %q", got)
+	}
+	if out := runCommand(t, "setup", "--claude-config", c1); strings.Contains(out, "hook") {
+		t.Fatalf("a second setup changed a hook:\n%s", out)
+	}
 	out := runCommand(t, "setup", "--claude-config", c1, "--no-hook")
-	for _, want := range []string{"removed the auto re-arm hook from " + settings, "removed the prompt news hook from " + settings} {
+	for _, want := range []string{"removed the auto re-arm hook from " + settings, "removed the prompt news hook from " + settings, "removed the /clear hook from " + settings} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("--no-hook lacks %q:\n%s", want, out)
 		}
@@ -115,6 +122,9 @@ func TestSetupNoHookRemovesBothHooks(t *testing.T) {
 	}
 	if got, _ := install.HookFor(settings); got != "" {
 		t.Fatalf("--no-hook left the Stop hook: %s", got)
+	}
+	if got, _ := install.ClearHookFor(settings); got != "" {
+		t.Fatalf("--no-hook left the /clear hook: %s", got)
 	}
 }
 

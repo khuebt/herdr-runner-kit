@@ -121,6 +121,7 @@ func newDoctorCommand() *cobra.Command {
 				show("skill in "+dir, checkSkill(dir))
 				show("auto re-arm hook in "+dir, checkHook(dir))
 				show("prompt news hook in "+dir, checkPromptHook(dir))
+				show("/clear hook in "+dir, checkClearHook(dir))
 				show("herdr hook in "+dir, checkHerdrHook(dir, settings))
 				show("bypass prompt in "+dir, checkBypass(dir, settings))
 				show("telegram plugin in "+dir, checkTelegramPlugin(dir, settings, tokenSource))
@@ -661,6 +662,21 @@ func checkPromptHook(dir string) checkResult {
 	}
 	bin, err := ownBinary()
 	if err == nil && cmd != install.PromptHookCommand(bin) {
+		return fail("points at another binary: "+cmd, "hrk setup --claude-config "+dir)
+	}
+	return ok("installed")
+}
+
+func checkClearHook(dir string) checkResult {
+	cmd, err := install.ClearHookFor(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		return fail(err.Error(), "")
+	}
+	if cmd == "" {
+		return warn("not installed; a main session stops getting news after /clear", "hrk setup --claude-config "+dir)
+	}
+	bin, err := ownBinary()
+	if err == nil && cmd != install.ClearHookCommand(bin) {
 		return fail("points at another binary: "+cmd, "hrk setup --claude-config "+dir)
 	}
 	return ok("installed")

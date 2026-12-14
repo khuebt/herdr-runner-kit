@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/khuebt/herdr-runner-kit/internal/redact"
+	"github.com/khuebt/herdr-runner-kit/internal/state"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 )
 
@@ -29,10 +30,18 @@ type proc struct {
 // MainSessionIDEnv is the Claude session ID selected by hrk main.
 const MainSessionIDEnv = "HRK_MAIN_SESSION_ID"
 
+// launchSession reports whether sessionID is the session hrk main selected at
+// launch, or one that a /clear of it started and the main's SessionStart
+// hook linked to it. s may be nil, which accepts only the launch session.
+func launchSession(getenv func(string) string, sessionID string, s *state.Store) bool {
+	expected := getenv(MainSessionIDEnv)
+	return expected == "" || sessionID == expected || (s != nil && s.MainSessionParkedFrom(sessionID) == expected)
+}
+
 // MainProcessPID verifies the launch process and any session ID selected at
 // launch. A restored Claude main can instead be recognized by its recorded ID.
-func MainProcessPID(getenv func(string) string, sessionID string) int {
-	if expected := getenv(MainSessionIDEnv); expected != "" && sessionID != expected {
+func MainProcessPID(getenv func(string) string, sessionID string, s *state.Store) int {
+	if !launchSession(getenv, sessionID, s) {
 		return 0
 	}
 	pid, err := strconv.Atoi(getenv("HRK_MAIN"))
@@ -51,8 +60,8 @@ func MainProcessPID(getenv func(string) string, sessionID string) int {
 
 // CanUseRecordedMain permits an already recorded Claude ID to survive a
 // missing launch environment or the disappearance of its old launch process.
-func CanUseRecordedMain(getenv func(string) string, sessionID string) bool {
-	if expected := getenv(MainSessionIDEnv); expected != "" && sessionID != expected {
+func CanUseRecordedMain(getenv func(string) string, sessionID string, s *state.Store) bool {
+	if !launchSession(getenv, sessionID, s) {
 		return false
 	}
 	marker := getenv("HRK_MAIN")

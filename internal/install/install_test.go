@@ -384,3 +384,37 @@ func TestPromptHookCommandNeverBlocksTheMessage(t *testing.T) {
 		t.Fatalf("a missing binary must exit 0: %v", err)
 	}
 }
+
+func TestClearHookIsMatchedToClear(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(userSettings), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := AddClearHook(path, "/bin/hrk"); a != "created" || err != nil {
+		t.Fatalf("clear hook = %s %v", a, err)
+	}
+	data, _ := os.ReadFile(path)
+	for _, want := range []string{`"SessionStart"`, `"matcher": "clear"`, "__mainclear; exit 0 " + clearHookTag, `"a && b > /dev/null"`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("missing %s in:\n%s", want, data)
+		}
+	}
+	if cmd, _ := ClearHookFor(path); cmd != ClearHookCommand("/bin/hrk") {
+		t.Fatalf("ClearHookFor = %q", cmd)
+	}
+	if a, _ := AddClearHook(path, "/bin/hrk"); a != "unchanged" {
+		t.Fatalf("rerun = %s", a)
+	}
+	if a, _ := AddClearHook(path, "/opt/hrk"); a != "updated" {
+		t.Fatalf("moved binary = %s", a)
+	}
+	if data, _ := os.ReadFile(path); strings.Count(string(data), clearHookTag) != 1 || strings.Count(string(data), `"matcher": "clear"`) != 1 {
+		t.Fatalf("hook duplicated:\n%s", data)
+	}
+	if removed, err := RemoveClearHook(path); !removed || err != nil {
+		t.Fatalf("remove = %v %v", removed, err)
+	}
+	if data, _ := os.ReadFile(path); strings.Contains(string(data), "herdr-runner-kit") || strings.Contains(string(data), "SessionStart") || !strings.Contains(string(data), `"a && b > /dev/null"`) {
+		t.Fatalf("after removing the clear hook:\n%s", data)
+	}
+}

@@ -51,6 +51,7 @@ func NewRootCommand() *cobra.Command {
 		newNotifyCommand(),
 		newAutoarmCommand(),
 		newPromptNewsCommand(),
+		newMainClearCommand(),
 		newSetupCommand(),
 		newDoctorCommand(),
 		newUninstallCommand(),

@@ -573,6 +573,7 @@ type hookPayload struct {
 	Cwd            string `json:"cwd"`
 	SessionID      string `json:"session_id"`
 	TranscriptPath string `json:"transcript_path"`
+	Source         string `json:"source"` // SessionStart only: startup, resume, clear or compact
 }
 
 func readHookPayload(cmd *cobra.Command) (hookPayload, error) {
@@ -595,13 +596,14 @@ func trustedMain(ctx context.Context, dir string, payload *hookPayload) (r *runn
 	if runner.InsideRunner(os.Getenv, payload.SessionID, state.OpenForRead(dir)) || harness.MainUsesExtension(task.Harness(os.Getenv(mainNewsHarnessEnv))) {
 		return nil, "", 0, "not-main"
 	}
-	pid = runner.MainProcessPID(os.Getenv, payload.SessionID)
+	store := state.OpenForRead(dir)
+	pid = runner.MainProcessPID(os.Getenv, payload.SessionID, store)
 	parked := ""
-	if pid == 0 && (!runner.CanUseRecordedMain(os.Getenv, payload.SessionID) || !state.MainSessionListed(dir, payload.SessionID)) {
+	if pid == 0 && (!runner.CanUseRecordedMain(os.Getenv, payload.SessionID, store) || !state.MainSessionListed(dir, payload.SessionID)) {
 		// A main Claude parked as a background job runs under a new session id
 		// and a daemon's environment, so none of the launch checks apply to
 		// it: serve it as the same main when its session files say so.
-		if parked = runner.ParkedMainOf(os.Getenv, payload.SessionID, state.OpenForRead(dir)); parked == "" {
+		if parked = runner.ParkedMainOf(os.Getenv, payload.SessionID, store); parked == "" {
 			return nil, "", 0, "not-main"
 		}
 	}
