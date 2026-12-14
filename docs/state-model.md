@@ -112,7 +112,7 @@ A launcher that waits on a startup dialog the user must answer looks at the task
 |---|---|---|---|---|
 | Milestone | none → planned | `applyRoadmap`, `adoptRoadmap`, `EditMilestone` | Valid roadmap order | `approve pack`, `milestone start` with a waived pack, `milestone done` with a roadmap update, `milestone add` |
 | Milestone | planned → in-progress | `StartMilestone` | gates pass, no re-approval pending, none in progress, the one before is done | `milestone start` |
-| Milestone | in-progress → done | `FinishMilestone` | still in progress, close runner done and not stale, tag free, main checkout clean, merge found | `milestone done` |
+| Milestone | in-progress → done | `FinishMilestone` | still in progress, close runner done and not stale (not needed with `--external`, which needs `--merged-commit`), tag free or, with `--external`, on the merged commit, main checkout clean, merge found | `milestone done` |
 | Milestone | done → in-progress | `ReopenMilestone` | `checkReopen`, tag not on origin | `milestone reopen` |
 | Milestone | done → in-progress | `undoDone`, which restores each milestone still as `done` wrote it and keeps one another command changed since | none | `milestone done` when the records commit fails |
 | Done milestone features | duplicates dropped | `healMoved` on every `Load` | none | any command |

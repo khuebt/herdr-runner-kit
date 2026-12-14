@@ -289,6 +289,9 @@ func projectReport(ctx context.Context, s *state.Store, p state.Project) (projec
 		}
 		if _, err := os.Stat(p.Path); err == nil {
 			r.BaseWarning = project.BaseWarning(ctx, p.Path, *rec)
+			if r.Running != nil {
+				r.Merged = project.MergedRelease(ctx, p.Path, *r.Running)
+			}
 			r.ReadAdoption(ctx, p.Path)
 			if rec.Adoption != nil {
 				values, _ := project.CommittedProcess(ctx, p.Path)
@@ -1851,6 +1854,7 @@ func recordNode(r *runner.Runner, t *task.Task, st project.ChainStep) {
 func newMilestoneDoneCommand() *cobra.Command {
 	var o milestoneRun
 	var merged string
+	var external bool
 	cmd := &cobra.Command{
 		Use:   "done <M>",
 		Short: "Record a milestone done once you merged its release branch, and tag it locally",
@@ -1863,36 +1867,45 @@ func newMilestoneDoneCommand() *cobra.Command {
 			"tag tagFormat (v0.N.0 by default) on it. The tag is local: push it yourself if you want " +
 			"it on origin. After a squash or rebase merge, pass the merged commit, which must hold the " +
 			"release notes of the release branch's tip. Release notes merged before a reopen never " +
-			"count as a new release.",
+			"count as a new release. A milestone delivered outside the runner chain, with no close " +
+			"runner, is recorded with --external --merged-commit <sha>: the commit must be on the " +
+			"default branch and hold the milestone's release notes; the checks, the records commit and " +
+			"the local tag are the same, and a local tag already on that commit is accepted.",
 		Example: `  hrk project milestone done M1
-  hrk project milestone done M2 --merged-commit 3f9c2ab`,
+  hrk project milestone done M2 --merged-commit 3f9c2ab
+  hrk project milestone done M3 --external --merged-commit 3f9c2ab`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runMilestone(cmd, &o, func(r *runner.Runner, p state.Project) error {
-				return finishMilestone(cmd.Context(), cmd.OutOrStdout(), r, p, args[0], merged, o)
+				return finishMilestone(cmd.Context(), cmd.OutOrStdout(), r, p, args[0], merged, external, o)
 			})
 		},
 	}
 	cmd.Flags().StringVar(&o.Project, "project", "", projectFlagHelp)
 	cmd.Flags().StringVar(&merged, "merged-commit", "", "after a squash or rebase merge: the commit on the default branch that holds the release")
+	cmd.Flags().BoolVar(&external, "external", false, "the release was merged outside the runner chain, so there is no close runner; needs --merged-commit")
 	return cmd
 }
 
 // finishMilestone records milestone id of p done after its merge and tags
 // it locally.
-func finishMilestone(ctx context.Context, out io.Writer, r *runner.Runner, p state.Project, id, merged string, o milestoneRun) error {
+func finishMilestone(ctx context.Context, out io.Writer, r *runner.Runner, p state.Project, id, merged string, external bool, o milestoneRun) error {
 	tasks, err := r.Store.List()
 	if err != nil {
 		return err
 	}
-	d, err := project.FinishMilestone(ctx, r.Store, p, id, tasks, project.FinishOptions{MergedCommit: merged})
+	d, err := project.FinishMilestone(ctx, r.Store, p, id, tasks, project.FinishOptions{MergedCommit: merged, External: external})
 	if d.Fetch != "" {
 		o.Warn("note: could not fetch origin (" + d.Fetch + "); checked against what was fetched before")
 	}
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "%s %s is done: %s is merged into %s\n", id, oneLineText(d.Milestone.Title), d.Branch, d.DefaultBranch)
+	if external {
+		fmt.Fprintf(out, "%s %s is done: commit %s is on %s\n", id, oneLineText(d.Milestone.Title), shortCommit(d.Merged), d.DefaultBranch)
+	} else {
+		fmt.Fprintf(out, "%s %s is done: %s is merged into %s\n", id, oneLineText(d.Milestone.Title), d.Branch, d.DefaultBranch)
+	}
 	if d.Roadmap > 0 {
 		fmt.Fprintf(out, "roadmap: updated %d milestone(s) from %s\n", d.Roadmap, project.RoadmapUpdatePath(id))
 	}
@@ -1958,12 +1971,14 @@ func newMilestoneCloseCommand() *cobra.Command {
 	var o milestoneRun
 	cmd := &cobra.Command{
 		Use:   "close <M>",
-		Short: "Spawn a new close runner after a reopen or a failed close",
+		Short: "Spawn a new close runner after a reopen or a failed close, or for a milestone with none",
 		Long: "close spawns a new close runner on release/<M>-r<k>, from the current branch of the " +
 			"step the last close runner waited for (the final integrate node, or M0's scaffold), so " +
 			"the new release holds the fixes made there. It is refused unless the milestone is in " +
 			"progress and its close runner failed, stopped, or prepared a release merged before the " +
-			"milestone was reopened.",
+			"milestone was reopened. A milestone in progress with no close runner, delivered outside " +
+			"the chain, gets one that starts from the default branch, without spawning any feature " +
+			"runner.",
 		Example: `  hrk project milestone close M1`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1995,7 +2010,11 @@ func recloseMilestone(ctx context.Context, out io.Writer, r *runner.Runner, p st
 		return err
 	}
 	m := rec.Milestones[slices.IndexFunc(rec.Milestones, func(m project.Milestone) bool { return m.ID == id })]
-	t, err := spawnClose(ctx, r, p, rec, m, def, step, []string{parent.ID}, o)
+	var after []string
+	if parent != nil {
+		after = []string{parent.ID}
+	}
+	t, err := spawnClose(ctx, r, p, rec, m, def, step, after, o)
 	if err != nil {
 		return err
 	}

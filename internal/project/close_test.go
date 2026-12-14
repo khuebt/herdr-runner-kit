@@ -814,3 +814,64 @@ func TestFailedGraduationKeepsAChangeAddedMeanwhile(t *testing.T) {
 		t.Errorf("record = graduated %+v, changes %+v", rec.Graduated, rec.Changes)
 	}
 }
+
+func TestDoneExternalRecordsAMilestoneMergedByHand(t *testing.T) {
+	s, p, _ := closingProject(t, "")
+	ctx := context.Background()
+	external := func(merged string) (Finished, error) {
+		return FinishMilestone(ctx, s, p, "M0", nil, FinishOptions{MergedCommit: merged, External: true, Now: finishedAt})
+	}
+	if _, err := external(""); err == nil || !strings.Contains(err.Error(), "--external needs --merged-commit") {
+		t.Fatalf("external without a commit: %v", err)
+	}
+	if _, err := finish(s, p, nil, ""); err == nil || !strings.Contains(err.Error(), "--external --merged-commit") {
+		t.Fatalf("the refusal does not name --external: %v", err)
+	}
+	branch := run(t, p.Path, "rev-parse", "release/M0")
+	if _, err := external(branch); err == nil || !strings.Contains(err.Error(), "is not on main") {
+		t.Fatalf("a commit not on the default branch: %v", err)
+	}
+	if got := MergedRelease(ctx, p.Path, load(t, s).Milestones[0]); got != "" {
+		t.Fatalf("MergedRelease before the merge: %s", got)
+	}
+	run(t, p.Path, "merge", "-q", "--no-ff", "--no-edit", "release/M0")
+	merged := run(t, p.Path, "rev-parse", "HEAD")
+	if got := MergedRelease(ctx, p.Path, load(t, s).Milestones[0]); got == "" || !ancestor(ctx, p.Path, got, "refs/heads/main") {
+		t.Fatalf("MergedRelease after the merge: %q", got)
+	}
+	run(t, p.Path, "tag", "v0.0.0", merged) // made by hand on the merged commit
+	d, err := external(merged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := load(t, s).Milestones[0]
+	if m.Status != MilestoneDone || m.Tag != "v0.0.0" || d.Commit == "" || d.Commit == merged {
+		t.Fatalf("milestone %+v, finished %+v", m, d)
+	}
+	if got := run(t, p.Path, "rev-parse", "v0.0.0^{commit}"); got != merged {
+		t.Errorf("the accepted tag moved to %s", got)
+	}
+	if got := run(t, p.Path, "log", "-1", "--format=%s"); got != "docs(project): M0 done" {
+		t.Errorf("records commit: %q", got)
+	}
+}
+
+func TestDoneExternalRefusesATagOnAnotherCommit(t *testing.T) {
+	s, p, _ := closingProject(t, "")
+	run(t, p.Path, "merge", "-q", "--no-ff", "--no-edit", "release/M0")
+	merged := run(t, p.Path, "rev-parse", "HEAD")
+	run(t, p.Path, "tag", "v0.0.0", "HEAD~1")
+	_, err := FinishMilestone(context.Background(), s, p, "M0", nil, FinishOptions{MergedCommit: merged, External: true, Now: finishedAt})
+	if err == nil || !strings.Contains(err.Error(), "tag v0.0.0 exists already") || load(t, s).Milestones[0].Status != MilestoneInProgress {
+		t.Fatalf("tag elsewhere: %v", err)
+	}
+}
+
+func TestRecloseWithoutACloseRunnerStartsFromTheDefaultBranch(t *testing.T) {
+	s, p, _ := closingProject(t, "")
+	run(t, p.Path, "branch", "-m", "release/M0", "elsewhere")
+	step, parent, err := Reclose(load(t, s), "demo-app", "M0", nil, func(b string) string { return BranchTaken(context.Background(), p.Path, b) })
+	if err != nil || parent != nil || step.Stage != "M0/close" || step.Branch != "release/M0" || len(step.Node.DependsOn) != 0 {
+		t.Fatalf("step %+v parent %v err %v", step, parent, err)
+	}
+}

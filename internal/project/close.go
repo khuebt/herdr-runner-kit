@@ -1,6 +1,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -85,7 +86,9 @@ func CloseStale(m Milestone, closer *task.Task) bool {
 }
 
 // Reclose checks that milestone id of project name may get a new close
-// runner and lays it out. It is refused unless the milestone is in
+// runner and lays it out. A milestone with no close runner, one delivered
+// outside the chain, gets one that starts from the default branch after no
+// runner; the returned parent is then nil. Otherwise it is refused unless the milestone is in
 // progress and its close runner failed, stopped, or prepared a release
 // that was merged before the milestone was reopened. The new runner starts
 // after the latest done runner of the step the old one waited for, from
@@ -113,7 +116,10 @@ func Reclose(rec Record, name, id string, tasks []*task.Task, taken func(string)
 	closer := latestTask(tasks, name, CloseStage(id))
 	switch {
 	case closer == nil:
-		return ChainStep{}, nil, fmt.Errorf("milestone %s has no close runner yet; it is spawned with the milestone's chain", id)
+		// Delivered outside the chain: the release branch starts from the
+		// default branch, after no runner.
+		step, err := CloseStep(name, id, "", m.Branch, tasks, taken)
+		return step, nil, err
 	case closer.Status == task.Done && !CloseStale(m, closer):
 		return ChainStep{}, nil, fmt.Errorf("the close runner %s of %s is done; merge %s through your pull request, pull, then run hrk project milestone done %s",
 			closer.ID, id, orDash(taskBranch(closer)), id)
@@ -194,7 +200,10 @@ type FinishOptions struct {
 	// release, for a pull request merged by squash or rebase, whose
 	// commits are not the release branch's.
 	MergedCommit string
-	Now          time.Time
+	// External records a milestone whose release was merged outside the
+	// runner chain: there is no close runner, and MergedCommit is required.
+	External bool
+	Now      time.Time
 }
 
 // Finished is a milestone the kit saw merged, recorded, committed and tagged.
@@ -245,22 +254,32 @@ func FinishMilestone(ctx context.Context, s *state.Store, p state.Project, id st
 		return Finished{}, fmt.Errorf("milestone %s is %s; start it with hrk project milestone start %s", id, orDash(m.Status), id)
 	}
 	closer := latestTask(tasks, p.Name, CloseStage(id))
+	d := Finished{Branch: m.Branch}
 	switch {
+	case o.External:
+		if o.MergedCommit == "" {
+			return Finished{}, errors.New("--external needs --merged-commit <sha>, the commit on the default branch that holds the release")
+		}
+		closer = nil
+		d.Branch = cmp.Or(m.Branch, ReleaseBranch(id))
 	case closer == nil:
-		return Finished{}, fmt.Errorf("milestone %s has no close runner yet; its release branch comes from the close runner", id)
+		return Finished{}, fmt.Errorf("milestone %s has no close runner yet; its release branch comes from the close runner; if it was released by hand, record it with hrk project milestone done %s --external --merged-commit <sha>", id, id)
 	case CloseStale(m, closer):
 		return Finished{}, fmt.Errorf("milestone %s was reopened after %s was merged; prepare a new release with hrk project milestone close %s", id, m.Branch, id)
 	case closer.Status != task.Done:
 		return Finished{}, fmt.Errorf("the close runner %s of %s is %s, not done", closer.ID, id, closer.Status)
 	case taskBranch(closer) == "":
 		return Finished{}, fmt.Errorf("the close runner %s of %s has no release branch", closer.ID, id)
+	default:
+		d.Branch = taskBranch(closer)
 	}
-	d := Finished{Branch: taskBranch(closer)}
 	if d.Tag, err = effectiveMilestoneTag(rec, i); err != nil {
 		return Finished{}, err
 	}
-	if _, err := git(ctx, p.Path, "rev-parse", "--verify", "--quiet", "refs/tags/"+d.Tag); err == nil {
-		return Finished{}, fmt.Errorf("tag %s exists already in %s. To change this milestone's planned tag, run hrk project milestone move %s --tag <new-tag> --project %s", d.Tag, p.Path, id, p.Name)
+	tagID, tagErr := git(ctx, p.Path, "rev-parse", "--verify", "--quiet", "refs/tags/"+d.Tag+"^{commit}")
+	tagTaken := fmt.Errorf("tag %s exists already in %s. To change this milestone's planned tag, run hrk project milestone move %s --tag <new-tag> --project %s", d.Tag, p.Path, id, p.Name)
+	if tagErr == nil && !o.External {
+		return Finished{}, tagTaken
 	}
 	unlock, err := s.LockProject(p.Name, "checkout")
 	if err != nil {
@@ -280,6 +299,11 @@ func FinishMilestone(ctx context.Context, s *state.Store, p state.Project, id st
 	if d.Merged, notes, tip, err = findMerge(ctx, p.Path, id, d.Branch, d.DefaultBranch, o.MergedCommit, m.Released); err != nil {
 		return Finished{}, err
 	}
+	// A hand-made tag on the merged commit itself is accepted as the tag.
+	keepTag := tagErr == nil
+	if keepTag && tagID != d.Merged {
+		return Finished{}, tagTaken
+	}
 	if err := checkMainCheckout(ctx, s, p, d.DefaultBranch, "done"); err != nil {
 		return Finished{}, err
 	}
@@ -297,6 +321,9 @@ func FinishMilestone(ctx context.Context, s *state.Store, p state.Project, id st
 		}
 	}
 	decision := Decision{At: stamp(o.Now), Text: fmt.Sprintf("%s done: %s is merged into %s; tagged %s locally", id, d.Branch, d.DefaultBranch, d.Tag)}
+	if o.External {
+		decision.Text = fmt.Sprintf("%s done outside the runner chain: commit %s is on %s; tagged %s locally", id, shortSHA(d.Merged), d.DefaultBranch, d.Tag)
+	}
 	var before, wrote []Milestone
 	if _, err := update(s, p.Name, func(rec *Record) error {
 		before = slices.Clone(rec.Milestones)
@@ -333,7 +360,7 @@ func FinishMilestone(ctx context.Context, s *state.Store, p state.Project, id st
 	if err != nil {
 		return Finished{}, undoDone(ctx, s, p, id, before, wrote, decision, err)
 	}
-	if tip != "" && releaseHeld(ctx, p.Path, tip, d.Merged, d.DefaultBranch) {
+	if closer != nil && tip != "" && releaseHeld(ctx, p.Path, tip, d.Merged, d.DefaultBranch) {
 		// cleanup counts the branches stacked under the release as merged,
 		// even once the release branch is gone. Without the record they are
 		// only listed unmerged, so a failure is not worth failing done. The
@@ -361,6 +388,9 @@ func FinishMilestone(ctx context.Context, s *state.Store, p state.Project, id st
 		if d.Commit, err = git(ctx, p.Path, "rev-parse", "HEAD"); err != nil {
 			return d, err
 		}
+	}
+	if keepTag {
+		return d, nil
 	}
 	args := []string{"tag", "-a", d.Tag, "-m", id + " " + oneLine(m.Title), d.Commit}
 	if out, err := gitCombined(ctx, p.Path, args...); err != nil {
@@ -527,6 +557,28 @@ func findMerge(ctx context.Context, root, id, branch, def, merged string, releas
 	}
 	return "", "", "", fmt.Errorf("%s is not merged into %s: merge %s through your pull request, then pull; after a squash or rebase merge, pass the merged commit with --merged-commit <sha>",
 		branch, def, branch)
+}
+
+// MergedRelease returns the commit on the default branch, local or
+// origin's, whose release notes for the in-progress milestone m were not
+// released by it before, or "" when there is none. It finds a milestone
+// that was merged by hand while the record still says in progress.
+func MergedRelease(ctx context.Context, root string, m Milestone) string {
+	def, err := DefaultBranch(ctx, root)
+	if err != nil || m.Status != MilestoneInProgress {
+		return ""
+	}
+	path := ReleaseNotesPath(m.ID)
+	for _, ref := range []string{"refs/heads/" + def, "refs/remotes/origin/" + def} {
+		c, err := git(ctx, root, "log", "-1", "--format=%H", ref, "--", path)
+		if err != nil || c == "" {
+			continue
+		}
+		if n, err := git(ctx, root, "rev-parse", "--verify", "--quiet", c+":"+path); err == nil && !slices.Contains(m.Released, n) {
+			return c
+		}
+	}
+	return ""
 }
 
 // releaseHeld reports whether all of the release branch's work at tip is
