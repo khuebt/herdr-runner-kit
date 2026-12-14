@@ -355,3 +355,22 @@ func TestMainLaunchKeepsTheRecordedOwnerOnResume(t *testing.T) {
 		t.Errorf("owner = %q, want /elsewhere", got)
 	}
 }
+
+// A main parked into a daemon that a runner started inherits that runner's
+// HRK_TASK; its report must not land on the runner's task.
+func TestReportInAParkedMainIsNotTheStarterRunners(t *testing.T) {
+	s, _ := parkedMainEnv(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	starter := &task.Task{Kind: "fix", Agent: "claude", Title: "starter", Owner: t.TempDir(), Cwd: t.TempDir(), Status: task.Running}
+	if err := s.Create(starter); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HRK_TASK", starter.ID)
+	t.Setenv("HRK_ATTEMPT", "")
+	if _, err := runCLI("report", "done", "--summary", "from the parked main"); err == nil || !strings.Contains(err.Error(), "no task") {
+		t.Errorf("report in a parked main: %v", err)
+	}
+	if got, err := s.Get(starter.ID); err != nil || got.Status != task.Running {
+		t.Errorf("starter runner's task changed: %+v, %v", got, err)
+	}
+}

@@ -36,7 +36,7 @@ func newReportCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.Status = task.Status(args[0])
 			if id == "" {
-				id = os.Getenv("HRK_TASK")
+				id = runnerTask()
 				o.Attempt = runner.AttemptFromEnv(os.Getenv("HRK_ATTEMPT"))
 			} else {
 				o.Manual = true
@@ -166,7 +166,7 @@ func newTurnEndCommand() *cobra.Command {
 				fmt.Fprintln(cmd.ErrOrStderr(), "hrk __turn-end:", err)
 				return nil
 			}
-			block, err := r.TurnEnd(cmd.Context(), os.Getenv("HRK_TASK"), adapter.Harness(), payload)
+			block, err := r.TurnEnd(cmd.Context(), runnerTask(), adapter.Harness(), payload)
 			if err != nil {
 				fmt.Fprintln(cmd.ErrOrStderr(), "hrk __turn-end:", err)
 			}
@@ -200,7 +200,7 @@ func newContextCommand() *cobra.Command {
 				fmt.Fprintln(cmd.ErrOrStderr(), "hrk __context:", err)
 				return nil
 			}
-			out, err := r.ContextHook(cmd.Context(), os.Getenv("HRK_TASK"), adapter.Harness(), payload)
+			out, err := r.ContextHook(cmd.Context(), runnerTask(), adapter.Harness(), payload)
 			if err != nil {
 				fmt.Fprintln(cmd.ErrOrStderr(), "hrk __context:", err)
 			}
@@ -227,7 +227,7 @@ func hookInput(cmd *cobra.Command, name, h string, args []string) (harness.Adapt
 		fmt.Fprintln(cmd.ErrOrStderr(), "hrk "+name+":", err)
 		return nil, nil, false
 	}
-	if payload == nil || os.Getenv("HRK_TASK") == "" {
+	if payload == nil || runnerTask() == "" {
 		return nil, nil, false
 	}
 	return adapter, payload, true

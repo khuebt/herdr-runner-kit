@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 )
@@ -30,7 +29,7 @@ func newPromptGateCommand() *cobra.Command {
 				fmt.Fprintln(cmd.ErrOrStderr(), "hrk __prompt-gate:", err)
 				return nil
 			}
-			block, err := r.GatePrompt(os.Getenv("HRK_TASK"), adapter, payload)
+			block, err := r.GatePrompt(runnerTask(), adapter, payload)
 			if err != nil {
 				fmt.Fprintln(cmd.ErrOrStderr(), "hrk __prompt-gate:", err)
 			}
