@@ -384,3 +384,70 @@ func TestPromptHookCommandNeverBlocksTheMessage(t *testing.T) {
 		t.Fatalf("a missing binary must exit 0: %v", err)
 	}
 }
+
+func TestClearHookIsMatchedToClear(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(userSettings), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := AddClearHook(path, "/bin/hrk"); a != "created" || err != nil {
+		t.Fatalf("clear hook = %s %v", a, err)
+	}
+	data, _ := os.ReadFile(path)
+	for _, want := range []string{`"SessionStart"`, `"matcher": "clear"`, "__mainclear; exit 0 " + clearHookTag, `"a && b > /dev/null"`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("missing %s in:\n%s", want, data)
+		}
+	}
+	if cmd, matched, _ := ClearHookFor(path); cmd != ClearHookCommand("/bin/hrk") || !matched {
+		t.Fatalf("ClearHookFor = %q", cmd)
+	}
+	if a, _ := AddClearHook(path, "/bin/hrk"); a != "unchanged" {
+		t.Fatalf("rerun = %s", a)
+	}
+	if a, _ := AddClearHook(path, "/opt/hrk"); a != "updated" {
+		t.Fatalf("moved binary = %s", a)
+	}
+	if data, _ := os.ReadFile(path); strings.Count(string(data), clearHookTag) != 1 || strings.Count(string(data), `"matcher": "clear"`) != 1 {
+		t.Fatalf("hook duplicated:\n%s", data)
+	}
+	// A hook moved to a group that never fires on /clear is not installed,
+	// and setup moves it back.
+	data, _ = os.ReadFile(path)
+	if err := os.WriteFile(path, []byte(strings.Replace(string(data), `"matcher": "clear"`, `"matcher": "startup"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cmd, matched, _ := ClearHookFor(path); cmd != ClearHookCommand("/opt/hrk") || matched {
+		t.Fatalf("ClearHookFor under another matcher = %q, %t", cmd, matched)
+	}
+	if a, _ := AddClearHook(path, "/opt/hrk"); a != "updated" {
+		t.Fatalf("matcher drift = %s", a)
+	}
+	if data, _ := os.ReadFile(path); !strings.Contains(string(data), `"matcher": "clear"`) || strings.Contains(string(data), `"startup"`) {
+		t.Fatalf("after repairing the matcher:\n%s", data)
+	}
+	if removed, err := RemoveClearHook(path); !removed || err != nil {
+		t.Fatalf("remove = %v %v", removed, err)
+	}
+	if data, _ := os.ReadFile(path); strings.Contains(string(data), "herdr-runner-kit") || strings.Contains(string(data), "SessionStart") || !strings.Contains(string(data), `"a && b > /dev/null"`) {
+		t.Fatalf("after removing the clear hook:\n%s", data)
+	}
+}
+
+// The Stop and prompt hooks fire under any matcher, so a user's group with
+// one may hold them without setup moving them out.
+func TestStopAndPromptHooksIgnoreTheirGroupsMatcher(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	stop, prompt := HookCommand("/bin/hrk"), PromptHookCommand("/bin/hrk")
+	settings := fmt.Sprintf(`{"hooks":{"Stop":[{"matcher":"*","hooks":[{"type":"command","command":%q,"asyncRewake":true,"timeout":%d}]}],`+
+		`"UserPromptSubmit":[{"matcher":"*","hooks":[{"type":"command","command":%q,"timeout":%d}]}]}}`, stop, HookTimeout, prompt, PromptHookTimeout)
+	if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := AddHook(path, "/bin/hrk"); a != "unchanged" || err != nil {
+		t.Fatalf("stop hook = %s %v", a, err)
+	}
+	if a, err := AddPromptHook(path, "/bin/hrk"); a != "unchanged" || err != nil {
+		t.Fatalf("prompt hook = %s %v", a, err)
+	}
+}

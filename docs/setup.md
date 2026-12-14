@@ -15,7 +15,7 @@ hrk setup --claude-config ~/.claude --claude-config ~/.claude2
 - creates the state folder;
 - when the binary still has its old name `herdr-runner-kit`, as after an upgrade from before the rename, adds an `hrk` link beside the `herdr-runner-kit` on your `PATH`;
 - installs the main-agent skill into `<claude config>/skills/herdr-runner-kit/` (`SKILL.md` and `references/commands.md`);
-- adds the auto re-arm Stop hook and the prompt news `UserPromptSubmit` hook to `<claude config>/settings.json`;
+- adds the auto re-arm Stop hook, the prompt news `UserPromptSubmit` hook and the `/clear` `SessionStart` hook to `<claude config>/settings.json`;
 - when Telegram credentials are configured, writes the Telegram plugin's `channels/telegram/access.json` with your chat on an allowlist, if the plugin has no access list yet.
 
 `--claude-config` selects the Claude config folders, and can be repeated. Without it, setup uses `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
@@ -34,14 +34,14 @@ When `~/.agentkit/trust.json` pins Claude and the `claude` binary on `PATH` no l
 
 When another wait is watching, the hook exits. When nothing is running, it exits unless a finished runner of the session is still open. In that case, one hook stays to close the runner on the same schedule as `gc`. Runners that finish while no main session is running stay open until the next `gc`.
 
-- Both `main --exec` and the command printed by `main` set `HRK_MAIN` to the launch process's PID. The Stop hook checks that it runs under that process and, when the launch selected a Claude session ID, that the hook payload has that ID. Only a verified launch can use `HRK_MAIN_OWNER` to keep owner routing stable across directory changes. Runners, whose `HRK_TASK` is set, skip the hook. If verification fails, the hook exits quietly before reading news, moving its cursor or re-arming. A `wait` using an owner's default cursor also exits quietly when its inherited main claim fails verification.
+- Both `main --exec` and the command printed by `main` set `HRK_MAIN` to the launch process's PID. The Stop hook checks that it runs under that process and, when the launch selected a Claude session ID, that the hook payload has that ID, or a session ID that [the /clear hook](#the-clear-hook) linked to it. Only a verified launch can use `HRK_MAIN_OWNER` to keep owner routing stable across directory changes. Runners, whose `HRK_TASK` is set, skip the hook. If verification fails, the hook exits quietly before reading news, moving its cursor or re-arming. A `wait` using an owner's default cursor also exits quietly when its inherited main claim fails verification.
 - The hook records the verified session ID and owner on every turn. The `main-sessions` file in the state folder keeps the newest 4 sessions of each Claude project folder and 64 in all. A compacted or resumed main can use its recorded ID and owner if the launch environment is missing or the old launch process has exited. `hrk main --exec` lists its session ID and owner before it starts Claude; a resume keeps the owner already recorded for the session. A main that Claude moved to the background as a job is recognised from Claude's own session files and registered under the job's new session ID with the same owner, and the link keeps it a main after the original exits. A job whose original exited before any hook served it is not recognised: restart the main with `hrk main --exec --resume`, which `spawn` and `doctor` say in their warning. [Architecture](architecture.md) has the evidence and why the job's `HRK_MAIN*` variables are not trusted.
-- A session herdr restores after a reboot still lacks the Telegram channel and the routing rules, which `main --exec` passes. Exit it and run `hrk main --exec --resume` in the same pane. This resumes the session herdr recorded for that pane, or the current folder's newest recorded session. You can also pass a session ID explicitly, and `hrk main --resume` prints the command. `/clear` creates a new session ID. Restart with `hrk main --exec` to receive news in a fresh conversation.
+- A session herdr restores after a reboot still lacks the Telegram channel and the routing rules, which `main --exec` passes. Exit it and run `hrk main --exec --resume` in the same pane. This resumes the session herdr recorded for that pane, or the current folder's newest recorded session. You can also pass a session ID explicitly, and `hrk main --resume` prints the command. `/clear` keeps news arriving through [the /clear hook](#the-clear-hook).
 - The hook stops when the verified launch process exits or Claude stops the hook's shell, releasing the cursor for the next wait. For a restored session, the hook watches the parent of its shell as the Claude process.
 - It names the binary by absolute path, and does nothing when that binary is gone. Run `setup` again after moving the binary.
 - Claude wakes the agent when a hook exits with 2, which is also how a crashed Go program exits. So `__autoarm` exits with 3 on news, and the hook turns only that into 2. A crash never wakes the agent.
 - `hrk events` records each hook exit as `autoarm-exit` while the event log is writable. `wake-requested` (or `wake-requested-background`) records the handoff to Claude. The foreground `hrk wait` records `woke` after it prints the news and saves the cursor. `notified` records the Telegram notification.
-- Every other key and hook in `settings.json` stays in place. `--no-hook` removes both of the kit's hooks. Setup does not lock `settings.json`, so avoid running it while another tool edits that file.
+- Every other key and hook in `settings.json` stays in place. `--no-hook` removes the kit's three hooks. Setup does not lock `settings.json`, so avoid running it while another tool edits that file.
 
 ### The prompt news hook
 
@@ -52,6 +52,15 @@ When another wait is watching, the hook exits. When nothing is running, it exits
 - The auto re-arm hook keeps quiet news in memory while it waits. If it holds the cursor, the prompt hook asks it to yield with `SIGUSR1`, after checking that the process's command line ends in `__autoarm`. The Stop hook drops what it held, pauses half a second, and waits on from the cursor the prompt hook leaves, so it stays a waiter even if the turn your message starts is interrupted or ends in an API error, which run no Stop hook. A hook from an older install ignores the signal, so the prompt hook waits its 3 seconds, delivers nothing, and leaves the lines to that hook's wake until it ends.
 - A delivery is recorded as a `woke` event naming the tasks, including those of an offered line it repeats, as a wake is, so `hrk events --task` and the report-to-wake timing show it.
 - It never blocks your message: every error ends in exit status 0. It delays the message at most about 3 seconds, the time it waits for the cursor.
+
+### The /clear hook
+
+`setup` also installs a Claude Code `SessionStart` hook with the matcher `clear`. `/clear` (or `/new`) starts a new conversation with a new session id in the same Claude process, while the environment still names the old one in `HRK_MAIN_SESSION_ID`. Without the hook, every launch check refuses the new id: the Stop and prompt news hooks skip the session, `hrk wait` returns nothing, and `hrk spawn` warns that the session is no registered main.
+
+- The hook (`hrk __mainclear`) records the new session id as the same main, with the owner of the launch session, so the owner's news cursor and attached projects follow it. It links the new id to the launch id in `main-parked`, the file a parked main uses, and the launch checks accept a session linked to `HRK_MAIN_SESSION_ID`. The newest session linked to each main stays in `main-sessions` however many other mains of its folder start. A second `/clear` links to the launch id again.
+- Only the Claude process `hrk main` launched may re-bind: the hook needs `source` `clear`, a launch session id, no `HRK_TASK`, a Claude main, and `HRK_MAIN` naming the Claude process that runs the hook itself, not merely an ancestor. A runner, a Claude started from the main's shell and any other session are left alone.
+- It never blocks the new conversation: every outcome ends in exit status 0.
+- `/clear` is not handled in a main that Claude parked as a background job, nor in a main herdr restored without the launch environment: there, run `hrk main --exec --resume` after a `/clear`.
 
 ## Pi and omp main sessions
 
@@ -101,6 +110,7 @@ hrk doctor [--claude-config DIR]…
   - the skill is installed by this version, and unedited;
   - the auto re-arm hook points at this binary;
   - the prompt news hook is installed and points at this binary (a `warn` when missing);
+  - the `/clear` hook is installed and points at this binary (a `warn` when missing);
   - herdr's state hook is registered in `settings.json`, not just present as a script;
   - the `--dangerously-skip-permissions` prompt has been accepted;
   - the Telegram plugin is installed, has an access list, and loads only in the main session (see [telegram.md](telegram.md));
@@ -113,4 +123,4 @@ hrk uninstall [--claude-config DIR]…
 hrk uninstall --purge
 ```
 
-`uninstall` removes the skill files that still match what setup wrote, and the auto re-arm and prompt news hooks. Files you edited are kept and listed. `--purge` also deletes the kit's config folder and state folder after you confirm; `--yes` skips the question. The `hrk` binary, its `herdr-runner-kit` alias and the Telegram plugin's files are left in place.
+`uninstall` removes the skill files that still match what setup wrote, and the auto re-arm, prompt news and `/clear` hooks. Files you edited are kept and listed. `--purge` also deletes the kit's config folder and state folder after you confirm; `--yes` skips the question. The `hrk` binary, its `herdr-runner-kit` alias and the Telegram plugin's files are left in place.

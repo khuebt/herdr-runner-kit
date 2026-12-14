@@ -44,6 +44,40 @@ func TestConfigHarnesses(t *testing.T) {
 	}
 }
 
+func TestCheckClearHook(t *testing.T) {
+	bin, err := ownBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if r := checkClearHook(dir); r.level != "warn" || !strings.Contains(r.detail, "not installed") || r.fix != "hrk setup --claude-config "+dir {
+		t.Errorf("missing = %+v", r)
+	}
+	settings := filepath.Join(dir, "settings.json")
+	if _, err := install.AddClearHook(settings, "/elsewhere/hrk"); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkClearHook(dir); r.level != "fail" || !strings.Contains(r.detail, "points at another binary") {
+		t.Errorf("other binary = %+v", r)
+	}
+	if _, err := install.AddClearHook(settings, bin); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkClearHook(dir); r != ok("installed") {
+		t.Errorf("installed = %+v", r)
+	}
+	data, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(strings.Replace(string(data), `"matcher": "clear"`, `"matcher": "startup"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkClearHook(dir); r.level != "warn" || !strings.Contains(r.detail, "not matched to clear") {
+		t.Errorf("drifted matcher = %+v", r)
+	}
+}
+
 func TestCheckPromptHook(t *testing.T) {
 	bin, err := ownBinary()
 	if err != nil {

@@ -19,13 +19,19 @@ import (
 const (
 	hookTag       = "# herdr-runner-kit auto re-arm"
 	promptHookTag = "# herdr-runner-kit prompt news"
+	clearHookTag  = "# herdr-runner-kit main clear"
 )
 
 // Claude's hook events the kit installs a hook for.
 const (
-	stopEvent   = "Stop"
-	promptEvent = "UserPromptSubmit"
+	stopEvent         = "Stop"
+	promptEvent       = "UserPromptSubmit"
+	sessionStartEvent = "SessionStart"
 )
+
+// clearMatcher limits the SessionStart hook to the new conversation that
+// /clear starts.
+const clearMatcher = "clear"
 
 // PromptHookTimeout is how long, in seconds, Claude lets the prompt hook run.
 // It blocks the user's message, so it must stay short.
@@ -59,11 +65,21 @@ func PromptHookCommand(bin string) string {
 	return fmt.Sprintf("[ -x %s ] || exit 0; %s __promptnews; exit 0 %s", q, q, promptHookTag)
 }
 
+// ClearHookCommand is the SessionStart(clear) hook command for the binary at
+// bin. It never blocks Claude: every outcome of __mainclear ends in 0.
+func ClearHookCommand(bin string) string {
+	q := quoteBin(bin)
+	return fmt.Sprintf("[ -x %s ] || exit 0; %s __mainclear; exit 0 %s", q, q, clearHookTag)
+}
+
 type hook struct {
 	Type        string `json:"type"`
 	Command     string `json:"command"`
 	AsyncRewake bool   `json:"asyncRewake,omitempty"`
 	Timeout     int    `json:"timeout,omitempty"`
+	// matcher is the matcher of the group the hook sits in, so a hook moved
+	// to a group whose matcher never fires does not count as installed.
+	matcher string
 }
 
 // stripOurs removes the kit's hooks, those whose command ends in tag, from
@@ -85,9 +101,13 @@ func stripOurs(groups []json.RawMessage, tag string) ([]json.RawMessage, []hook,
 			out = append(out, g)
 			continue
 		}
+		var matcher string
+		if raw, ok := group.get("matcher"); ok {
+			_ = json.Unmarshal(raw, &matcher)
+		}
 		var kept []json.RawMessage
 		for _, raw := range raws {
-			var h hook
+			h := hook{matcher: matcher}
 			if json.Unmarshal(raw, &h) == nil && strings.HasSuffix(h.Command, tag) {
 				ours = append(ours, h)
 				continue
@@ -126,8 +146,18 @@ func AddPromptHook(settingsPath, bin string) (string, error) {
 	return addHook(settingsPath, promptEvent, promptHookTag, hook{Type: "command", Command: PromptHookCommand(bin), Timeout: PromptHookTimeout})
 }
 
+// AddClearHook adds the SessionStart hook, matched to /clear, that keeps the
+// main session registered when /clear gives it a new session id, the way
+// AddHook adds the Stop hook.
+func AddClearHook(settingsPath, bin string) (string, error) {
+	return addHook(settingsPath, sessionStartEvent, clearHookTag, hook{Type: "command", Command: ClearHookCommand(bin), Timeout: PromptHookTimeout, matcher: clearMatcher})
+}
+
 func addHook(settingsPath, event, tag string, want hook) (string, error) {
-	group, err := marshal(map[string][]hook{"hooks": {want}})
+	group, err := marshal(struct {
+		Matcher string `json:"matcher,omitempty"`
+		Hooks   []hook `json:"hooks"`
+	}{want.matcher, []hook{want}})
 	if err != nil {
 		return "", err
 	}
@@ -140,7 +170,7 @@ func addHook(settingsPath, event, tag string, want hook) (string, error) {
 		// Claude and other tools rewrite settings.json and reorder keys, so
 		// the parsed hook is compared, not its bytes.
 		switch {
-		case len(ours) == 1 && ours[0] == want:
+		case len(ours) == 1 && same(ours[0], want):
 			action = "unchanged"
 			return nil, nil
 		case len(ours) > 0:
@@ -151,9 +181,19 @@ func addHook(settingsPath, event, tag string, want hook) (string, error) {
 		return append(others, group), nil
 	}, func(groups []json.RawMessage) bool {
 		_, ours, err := stripOurs(groups, tag)
-		return err == nil && len(ours) == 1 && ours[0] == want
+		return err == nil && len(ours) == 1 && same(ours[0], want)
 	})
 	return action, err
+}
+
+// same reports whether the installed hook h is the hook want. The group's
+// matcher counts only for a hook that needs one: the Stop and prompt hooks
+// fire under any matcher, so a user's group with "*" may hold them.
+func same(h, want hook) bool {
+	if want.matcher == "" {
+		h.matcher = ""
+	}
+	return h == want
 }
 
 // RemoveHook deletes the auto re-arm hook. It reports whether there was one.
@@ -165,6 +205,12 @@ func RemoveHook(settingsPath string) (bool, error) {
 // was one.
 func RemovePromptHook(settingsPath string) (bool, error) {
 	return removeHook(settingsPath, promptEvent, promptHookTag)
+}
+
+// RemoveClearHook deletes the SessionStart(clear) hook. It reports whether
+// there was one.
+func RemoveClearHook(settingsPath string) (bool, error) {
+	return removeHook(settingsPath, sessionStartEvent, clearHookTag)
 }
 
 func removeHook(settingsPath, event, tag string) (bool, error) {
@@ -197,6 +243,17 @@ func HookFor(settingsPath string) (string, error) {
 // PromptHookFor returns the command of the installed prompt news hook, if any.
 func PromptHookFor(settingsPath string) (string, error) {
 	return hookFor(settingsPath, promptEvent, promptHookTag, func(hook) bool { return true })
+}
+
+// ClearHookFor returns the command of the installed SessionStart(clear)
+// hook, if any, and whether it sits in a group matched to clear, without
+// which /clear never runs it.
+func ClearHookFor(settingsPath string) (cmd string, matched bool, err error) {
+	if cmd, err = hookFor(settingsPath, sessionStartEvent, clearHookTag, func(h hook) bool { return h.matcher == clearMatcher }); cmd != "" || err != nil {
+		return cmd, cmd != "", err
+	}
+	cmd, err = hookFor(settingsPath, sessionStartEvent, clearHookTag, func(hook) bool { return true })
+	return cmd, false, err
 }
 
 func hookFor(settingsPath, event, tag string, valid func(hook) bool) (string, error) {

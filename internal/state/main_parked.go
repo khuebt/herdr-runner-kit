@@ -29,9 +29,11 @@ func readMainParked(path string) []parkedLink {
 	return out
 }
 
-// RecordParkedMain records id, a background job that a main was parked as,
-// like RecordMainTranscript, and links it to the session id of that main, so
-// the job stays a main when the original's own session file is gone. An empty
+// RecordParkedMain records id, a background job that a main was parked as or
+// the new session a /clear in a main started, like RecordMainTranscript, and
+// links it to the session id of that main, so the job stays a main when the
+// original's own session file is gone, and the cleared session passes the
+// launch checks that compare against the original's id. An empty
 // transcript or owner keeps the one recorded before. Links of sessions that
 // main-sessions no longer lists are dropped with each write.
 func (s *Store) RecordParkedMain(id, transcript, owner, parkedFrom string) error {
@@ -65,7 +67,8 @@ func (s *Store) RecordParkedMain(id, transcript, owner, parkedFrom string) error
 }
 
 // MainSessionParkedFrom returns the session id of the main that the listed job
-// id was parked from, as RecordParkedMain recorded it, or "".
+// id was parked from, or that a /clear in that main started id from, as
+// RecordParkedMain recorded it, or "".
 func (s *Store) MainSessionParkedFrom(id string) string {
 	if !MainSessionListed(s.dir, id) {
 		return ""
@@ -76,4 +79,19 @@ func (s *Store) MainSessionParkedFrom(id string) string {
 		}
 	}
 	return ""
+}
+
+// linkedMainSessions returns the newest session linked to each original in
+// main-parked, among the newest mainSessionsMax links, so pruning keeps
+// them listed while the file stays bounded.
+func (s *Store) linkedMainSessions() map[string]bool {
+	links := readMainParked(s.mainParkedPath())
+	links = links[max(0, len(links)-mainSessionsMax):]
+	pinned, seen := map[string]bool{}, map[string]bool{}
+	for i := len(links) - 1; i >= 0; i-- {
+		if l := links[i]; !seen[l.original] {
+			seen[l.original], pinned[l.job] = true, true
+		}
+	}
+	return pinned
 }

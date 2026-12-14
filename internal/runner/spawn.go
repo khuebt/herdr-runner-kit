@@ -607,11 +607,11 @@ func MainOwner(s *state.Store, getenv func(string) string) (string, bool) {
 	if InsideRunner(getenv, sessionID, s) {
 		return "", false
 	}
-	if MainProcessPID(getenv, sessionID) == 0 {
+	if MainProcessPID(getenv, sessionID, s) == 0 {
 		if harness.MainUsesExtension(task.Harness(getenv(MainHarnessEnv))) {
 			return "", false
 		}
-		if CanUseRecordedMain(getenv, sessionID) {
+		if CanUseRecordedMain(getenv, sessionID, s) {
 			owner := s.MainSessionOwner(sessionID)
 			if owner != "" || s.IsMainSession(sessionID) {
 				return owner, true
