@@ -434,3 +434,26 @@ func TestStatusOfAnAdoptionUnderWay(t *testing.T) {
 		t.Errorf("next with an audit at work = %q", next)
 	}
 }
+
+func TestStatusWarnsWhenTheReleaseIsMergedButInProgress(t *testing.T) {
+	rec := Record{Milestones: []Milestone{{ID: "M1", Title: "Export", Status: MilestoneInProgress}}}
+	r := Status(&rec, state.Project{Name: "demo-app", Path: "/work/demo-app"}, nil, time.Now())
+	if strings.Contains(r.Text(), "is merged into the default branch") {
+		t.Fatal("warned with no merged release")
+	}
+	r.Merged = "3f9c2ab0123456789"
+	want := "hrk project milestone done M1 --project demo-app --external --merged-commit 3f9c2ab0123456789"
+	if got := r.Text(); !strings.Contains(got, "warning: the release of M1 is merged into the default branch (3f9c2ab") || !strings.Contains(got, want) {
+		t.Fatalf("no warning with the command:\n%s", got)
+	}
+}
+
+func TestStatusStaysQuietWhileTheCloseRunnerRuns(t *testing.T) {
+	rec := Record{Milestones: []Milestone{{ID: "M1", Title: "Export", Status: MilestoneInProgress}}}
+	closer := &task.Task{ID: "t3", Project: "demo-app", Stage: CloseStage("M1"), Status: task.Running}
+	r := Status(&rec, state.Project{Name: "demo-app", Path: "/work/demo-app"}, []*task.Task{closer}, time.Now())
+	r.Merged = "3f9c2ab0123456789"
+	if got := r.Text(); strings.Contains(got, "--external") || strings.Contains(got, "is merged into the default branch") {
+		t.Fatalf("warned while the close runner runs:\n%s", got)
+	}
+}

@@ -62,6 +62,10 @@ type Report struct {
 	// milestone was reopened.
 	Close      *task.Task
 	CloseStale bool
+	// Merged is the commit on the default branch that holds the release
+	// notes of the running milestone, which the record still says is in
+	// progress, as MergedRelease finds it; the caller reads it.
+	Merged string
 	// Drift lists the approved gates whose content changed since approval.
 	Drift []string
 	// Process is the process checklist held against the committed
@@ -325,6 +329,10 @@ func (r Report) writeLifecycle(b *strings.Builder) {
 		fmt.Fprintf(b, "re-approval needed before the next milestone: %s\n", orDash(oneLine(rec.Reapproval.Reason)))
 	}
 	b.WriteString("milestone: " + r.Milestone() + "\n")
+	if r.Merged != "" && (r.Close == nil || r.Close.Status.Terminal() && r.Close.Status != task.Done) {
+		fmt.Fprintf(b, "warning: the release of %s is merged into the default branch (%s) but the record says in progress; record it: %s\n",
+			r.Running.ID, shortSHA(r.Merged), r.command("milestone done "+r.Running.ID, "--external --merged-commit "+r.Merged))
+	}
 	if r.Running != nil && len(r.Nodes) > 0 {
 		parts := make([]string, 0, len(r.Nodes))
 		for _, t := range r.Nodes {

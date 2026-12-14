@@ -805,12 +805,18 @@ func TestMilestoneDoneReopenAndClose(t *testing.T) {
 	var warn []string
 	o := milestoneRun{Warn: func(line string) { warn = append(warn, line) }}
 
-	if err := finishMilestone(t.Context(), &out, r, p, "M0", "", o); err == nil || !strings.Contains(err.Error(), "release/M0 is not merged into main") {
+	if err := finishMilestone(t.Context(), &out, r, p, "M0", "", false, o); err == nil || !strings.Contains(err.Error(), "release/M0 is not merged into main") {
 		t.Fatalf("done before the merge: %v", err)
 	}
+	if rep, err := projectReport(t.Context(), r.Store, p); err != nil || rep.Merged != "" {
+		t.Fatalf("status before the merge: merged %q, %v", rep.Merged, err)
+	}
 	gitIn(t, p.Path, "merge", "-q", "--no-ff", "--no-edit", "release/M0")
+	if rep, err := projectReport(t.Context(), r.Store, p); err != nil || rep.Merged == "" {
+		t.Fatalf("status after the merge: merged %q, %v", rep.Merged, err)
+	}
 	out.Reset()
-	if err := finishMilestone(t.Context(), &out, r, p, "M0", "", o); err != nil {
+	if err := finishMilestone(t.Context(), &out, r, p, "M0", "", false, o); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"M0 Scaffold is done: release/M0 is merged into main", "tag: v0.0.0 on ", "local only"} {
@@ -835,6 +841,10 @@ func TestMilestoneDoneReopenAndClose(t *testing.T) {
 		}
 	}
 	out.Reset()
+	// The release merged before the reopen is not reported as merged again.
+	if rep, err := projectReport(t.Context(), r.Store, p); err != nil || rep.Merged != "" {
+		t.Fatalf("status after a reopen: merged %q, %v", rep.Merged, err)
+	}
 	if err := recloseMilestone(t.Context(), &out, r, p, "M0", o); err != nil {
 		t.Fatal(err)
 	}
