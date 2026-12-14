@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.1](https://github.com/khuebt/herdr-runner-kit/compare/v0.27.0...v0.27.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* keep a main session registered across /clear ([#188](https://github.com/khuebt/herdr-runner-kit/issues/188)) ([aee5506](https://github.com/khuebt/herdr-runner-kit/commit/aee55067379842fe00f886563d469108b23cb6e7))
+
 ## [0.27.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.26.3...v0.27.0) (2026-12-14)
 
 
