@@ -170,7 +170,7 @@ func addHook(settingsPath, event, tag string, want hook) (string, error) {
 		// Claude and other tools rewrite settings.json and reorder keys, so
 		// the parsed hook is compared, not its bytes.
 		switch {
-		case len(ours) == 1 && ours[0] == want:
+		case len(ours) == 1 && same(ours[0], want):
 			action = "unchanged"
 			return nil, nil
 		case len(ours) > 0:
@@ -181,9 +181,19 @@ func addHook(settingsPath, event, tag string, want hook) (string, error) {
 		return append(others, group), nil
 	}, func(groups []json.RawMessage) bool {
 		_, ours, err := stripOurs(groups, tag)
-		return err == nil && len(ours) == 1 && ours[0] == want
+		return err == nil && len(ours) == 1 && same(ours[0], want)
 	})
 	return action, err
+}
+
+// same reports whether the installed hook h is the hook want. The group's
+// matcher counts only for a hook that needs one: the Stop and prompt hooks
+// fire under any matcher, so a user's group with "*" may hold them.
+func same(h, want hook) bool {
+	if want.matcher == "" {
+		h.matcher = ""
+	}
+	return h == want
 }
 
 // RemoveHook deletes the auto re-arm hook. It reports whether there was one.
@@ -236,9 +246,14 @@ func PromptHookFor(settingsPath string) (string, error) {
 }
 
 // ClearHookFor returns the command of the installed SessionStart(clear)
-// hook, if any.
-func ClearHookFor(settingsPath string) (string, error) {
-	return hookFor(settingsPath, sessionStartEvent, clearHookTag, func(h hook) bool { return h.matcher == clearMatcher })
+// hook, if any, and whether it sits in a group matched to clear, without
+// which /clear never runs it.
+func ClearHookFor(settingsPath string) (cmd string, matched bool, err error) {
+	if cmd, err = hookFor(settingsPath, sessionStartEvent, clearHookTag, func(h hook) bool { return h.matcher == clearMatcher }); cmd != "" || err != nil {
+		return cmd, cmd != "", err
+	}
+	cmd, err = hookFor(settingsPath, sessionStartEvent, clearHookTag, func(hook) bool { return true })
+	return cmd, false, err
 }
 
 func hookFor(settingsPath, event, tag string, valid func(hook) bool) (string, error) {

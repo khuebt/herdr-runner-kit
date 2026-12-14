@@ -668,12 +668,15 @@ func checkPromptHook(dir string) checkResult {
 }
 
 func checkClearHook(dir string) checkResult {
-	cmd, err := install.ClearHookFor(filepath.Join(dir, "settings.json"))
+	cmd, matched, err := install.ClearHookFor(filepath.Join(dir, "settings.json"))
 	if err != nil {
 		return fail(err.Error(), "")
 	}
 	if cmd == "" {
 		return warn("not installed; a main session stops getting news after /clear", "hrk setup --claude-config "+dir)
+	}
+	if !matched {
+		return warn("installed but not matched to clear, so /clear never runs it", "hrk setup --claude-config "+dir)
 	}
 	bin, err := ownBinary()
 	if err == nil && cmd != install.ClearHookCommand(bin) {

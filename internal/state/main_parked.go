@@ -80,3 +80,18 @@ func (s *Store) MainSessionParkedFrom(id string) string {
 	}
 	return ""
 }
+
+// linkedMainSessions returns the newest session linked to each original in
+// main-parked, among the newest mainSessionsMax links, so pruning keeps
+// them listed while the file stays bounded.
+func (s *Store) linkedMainSessions() map[string]bool {
+	links := readMainParked(s.mainParkedPath())
+	links = links[max(0, len(links)-mainSessionsMax):]
+	pinned, seen := map[string]bool{}, map[string]bool{}
+	for i := len(links) - 1; i >= 0; i-- {
+		if l := links[i]; !seen[l.original] {
+			seen[l.original], pinned[l.job] = true, true
+		}
+	}
+	return pinned
+}

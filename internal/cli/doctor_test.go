@@ -66,6 +66,16 @@ func TestCheckClearHook(t *testing.T) {
 	if r := checkClearHook(dir); r != ok("installed") {
 		t.Errorf("installed = %+v", r)
 	}
+	data, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(strings.Replace(string(data), `"matcher": "clear"`, `"matcher": "startup"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkClearHook(dir); r.level != "warn" || !strings.Contains(r.detail, "not matched to clear") {
+		t.Errorf("drifted matcher = %+v", r)
+	}
 }
 
 func TestCheckPromptHook(t *testing.T) {

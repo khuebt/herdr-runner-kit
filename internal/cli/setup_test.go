@@ -105,7 +105,7 @@ func TestSetupNoHookRemovesBothHooks(t *testing.T) {
 	if got, _ := install.HookFor(settings); got != install.HookCommand(bin) {
 		t.Fatalf("setup installed the Stop hook %q", got)
 	}
-	if got, _ := install.ClearHookFor(settings); got != install.ClearHookCommand(bin) {
+	if got, matched, _ := install.ClearHookFor(settings); got != install.ClearHookCommand(bin) || !matched {
 		t.Fatalf("setup installed the /clear hook %q", got)
 	}
 	if out := runCommand(t, "setup", "--claude-config", c1); strings.Contains(out, "hook") {
@@ -123,7 +123,7 @@ func TestSetupNoHookRemovesBothHooks(t *testing.T) {
 	if got, _ := install.HookFor(settings); got != "" {
 		t.Fatalf("--no-hook left the Stop hook: %s", got)
 	}
-	if got, _ := install.ClearHookFor(settings); got != "" {
+	if got, _, _ := install.ClearHookFor(settings); got != "" {
 		t.Fatalf("--no-hook left the /clear hook: %s", got)
 	}
 }

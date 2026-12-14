@@ -262,7 +262,7 @@ func (s *Store) RecordMainTranscript(id, transcript, owner string) error {
 		}
 		return m.ID == id
 	})
-	sessions = pruneMainSessions(append(sessions, MainSession{ID: id, Transcript: transcript, Owner: owner}))
+	sessions = pruneMainSessions(append(sessions, MainSession{ID: id, Transcript: transcript, Owner: owner}), s.linkedMainSessions())
 	var b strings.Builder
 	for _, m := range sessions {
 		b.WriteString(m.ID)
@@ -278,12 +278,22 @@ func (s *Store) RecordMainTranscript(id, transcript, owner string) error {
 }
 
 // pruneMainSessions drops, from sessions (oldest first), what the retention
-// constants leave out, newest first, and keeps the order.
-func pruneMainSessions(sessions []MainSession) []MainSession {
+// constants leave out, newest first, and keeps the order. The ids in pinned
+// are always kept and count toward no limit: a main's newest parked or
+// cleared session must stay listed for its link to count, however many
+// sessions of its folder started since.
+func pruneMainSessions(sessions []MainSession, pinned map[string]bool) []MainSession {
 	perGroup := map[string]int{}
 	keep := make([]bool, len(sessions))
 	total := 0
-	for i := len(sessions) - 1; i >= 0 && total < mainSessionsMax; i-- {
+	for i := len(sessions) - 1; i >= 0; i-- {
+		if pinned[sessions[i].ID] {
+			keep[i] = true
+			continue
+		}
+		if total >= mainSessionsMax {
+			continue
+		}
 		group, limit := "", mainSessionsKept
 		if t := sessions[i].Transcript; t != "" {
 			group, limit = filepath.Dir(t), mainSessionsPerFolder

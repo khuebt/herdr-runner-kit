@@ -399,7 +399,7 @@ func TestClearHookIsMatchedToClear(t *testing.T) {
 			t.Fatalf("missing %s in:\n%s", want, data)
 		}
 	}
-	if cmd, _ := ClearHookFor(path); cmd != ClearHookCommand("/bin/hrk") {
+	if cmd, matched, _ := ClearHookFor(path); cmd != ClearHookCommand("/bin/hrk") || !matched {
 		t.Fatalf("ClearHookFor = %q", cmd)
 	}
 	if a, _ := AddClearHook(path, "/bin/hrk"); a != "unchanged" {
@@ -417,8 +417,8 @@ func TestClearHookIsMatchedToClear(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.Replace(string(data), `"matcher": "clear"`, `"matcher": "startup"`, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if cmd, _ := ClearHookFor(path); cmd != "" {
-		t.Fatalf("ClearHookFor under another matcher = %q", cmd)
+	if cmd, matched, _ := ClearHookFor(path); cmd != ClearHookCommand("/opt/hrk") || matched {
+		t.Fatalf("ClearHookFor under another matcher = %q, %t", cmd, matched)
 	}
 	if a, _ := AddClearHook(path, "/opt/hrk"); a != "updated" {
 		t.Fatalf("matcher drift = %s", a)
@@ -431,5 +431,23 @@ func TestClearHookIsMatchedToClear(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); strings.Contains(string(data), "herdr-runner-kit") || strings.Contains(string(data), "SessionStart") || !strings.Contains(string(data), `"a && b > /dev/null"`) {
 		t.Fatalf("after removing the clear hook:\n%s", data)
+	}
+}
+
+// The Stop and prompt hooks fire under any matcher, so a user's group with
+// one may hold them without setup moving them out.
+func TestStopAndPromptHooksIgnoreTheirGroupsMatcher(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	stop, prompt := HookCommand("/bin/hrk"), PromptHookCommand("/bin/hrk")
+	settings := fmt.Sprintf(`{"hooks":{"Stop":[{"matcher":"*","hooks":[{"type":"command","command":%q,"asyncRewake":true,"timeout":%d}]}],`+
+		`"UserPromptSubmit":[{"matcher":"*","hooks":[{"type":"command","command":%q,"timeout":%d}]}]}}`, stop, HookTimeout, prompt, PromptHookTimeout)
+	if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := AddHook(path, "/bin/hrk"); a != "unchanged" || err != nil {
+		t.Fatalf("stop hook = %s %v", a, err)
+	}
+	if a, err := AddPromptHook(path, "/bin/hrk"); a != "unchanged" || err != nil {
+		t.Fatalf("prompt hook = %s %v", a, err)
 	}
 }

@@ -2,7 +2,10 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,7 +35,13 @@ func clearedMainEnv(t *testing.T, launchID string) (*state.Store, string) {
 
 func runMainClear(t *testing.T, id, source string) string {
 	t.Helper()
-	body, err := json.Marshal(map[string]string{"session_id": id, "cwd": t.TempDir(), "source": source})
+	return runMainClearIn(t, id, source, "")
+}
+
+// runMainClearIn is runMainClear for a session writing transcript.
+func runMainClearIn(t *testing.T, id, source, transcript string) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"session_id": id, "cwd": t.TempDir(), "source": source, "transcript_path": transcript})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +97,37 @@ func TestClearHookAcceptsTheClaudeAboveTheHooksShell(t *testing.T) {
 	}
 }
 
+// A cleared main may stay idle while other mains of its folder start; its
+// session must not fall out of main-sessions, or its link stops counting.
+func TestClearedMainOutlivesTheFoldersRetention(t *testing.T) {
+	s, owner := clearedMainEnv(t, promptMainID)
+	folder := filepath.Join(t.TempDir(), "project")
+	if reason := runMainClearIn(t, clearedSessionID, "clear", filepath.Join(folder, clearedSessionID+".jsonl")); reason != "rebound" {
+		t.Fatalf("clear hook = %s, want rebound", reason)
+	}
+	other := t.TempDir()
+	for i := range 6 {
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
+		if err := s.RecordMainTranscript(id, filepath.Join(folder, id+".jsonl"), other); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CLAUDE_CODE_SESSION_ID", clearedSessionID)
+	if got, isMain := runner.MainOwner(s, os.Getenv); !isMain || got != owner {
+		t.Fatalf("MainOwner after the folder's retention = %q, %t; want %q, true", got, isMain, owner)
+	}
+}
+
+// parentOf is the parent pid of pid, or 0.
+func parentOf(pid int) int {
+	out, err := exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return 0
+	}
+	ppid, _ := strconv.Atoi(strings.TrimSpace(string(out)))
+	return ppid
+}
+
 func TestClearHookRefusesWhatIsNoMain(t *testing.T) {
 	for name, tc := range map[string]struct {
 		source string
@@ -101,8 +141,17 @@ func TestClearHookRefusesWhatIsNoMain(t *testing.T) {
 		// The launch is an ancestor of the hook but not the Claude running it,
 		// as for a Claude started from the main's shell.
 		"another claude": {"clear", func(t *testing.T) { t.Setenv("HRK_MAIN", strconv.Itoa(os.Getpid())) }, "not-main"},
-		"no launch id":   {"clear", func(t *testing.T) { t.Setenv(runner.MainSessionIDEnv, "") }, "not-main"},
-		"a pi main":      {"clear", func(t *testing.T) { t.Setenv(mainNewsHarnessEnv, "pi") }, "not-main"},
+		// The launch is above the Claude that runs the hook, as for a Claude
+		// started from the main's shell, whose hook runs as Claude -> sh -> hrk.
+		"a claude below the main": {"clear", func(t *testing.T) {
+			above := parentOf(hookClaude())
+			if above <= 1 {
+				t.Skip("no great-grandparent process")
+			}
+			t.Setenv("HRK_MAIN", strconv.Itoa(above))
+		}, "not-main"},
+		"no launch id": {"clear", func(t *testing.T) { t.Setenv(runner.MainSessionIDEnv, "") }, "not-main"},
+		"a pi main":    {"clear", func(t *testing.T) { t.Setenv(mainNewsHarnessEnv, "pi") }, "not-main"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := clearedMainEnv(t, promptMainID)
