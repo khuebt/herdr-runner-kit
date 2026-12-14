@@ -17,7 +17,7 @@ jobs:
           TITLE: ${{ github.event.pull_request.title }}
         run: |
           re='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^()[:space:]][^()]*\))?!?: [^[:space:]].*'
-          if ! [[ "$TITLE" =~ $re ]]; then
+          if [[ "$TITLE" == *$'\n'* || "$TITLE" == *$'\r'* ]] || ! [[ "$TITLE" =~ $re ]]; then
             echo "::error::PR title must follow Conventional Commits, e.g. 'fix: handle empty state'. Got: $TITLE"
             exit 1
           fi
