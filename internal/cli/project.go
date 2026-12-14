@@ -58,7 +58,7 @@ func newNewCommand() *cobra.Command {
 			"URLs that hold credentials. Nothing is deleted when a step fails.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			if stdin == (o.BriefFile != "") {
@@ -371,7 +371,7 @@ func newProjectRegisterCommand() *cobra.Command {
 			"written to the repository.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			store, err := openStore()
@@ -413,7 +413,7 @@ func newProjectForgetCommand() *cobra.Command {
 			"to the repository, unless --yes is given.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			store, err := openStore()
@@ -449,7 +449,7 @@ func newProjectRunCommand() *cobra.Command {
   echo "Add a CSV export for admins" | hrk project run change --stdin`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			var err error
@@ -778,7 +778,7 @@ func newProjectShareCommand() *cobra.Command {
 			"committed with the next gate outcome; on a live project, with the next hrk project request sync or release notes.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			field, known := shareTargets[args[0]]
@@ -878,7 +878,7 @@ func newProjectGateCommand(verb string) *cobra.Command {
 		Args:      cobra.ExactArgs(1),
 		ValidArgs: []string{project.GateSpec, project.GatePack},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			o.Gate = args[0]
@@ -1046,7 +1046,7 @@ func newProjectDecideCommand() *cobra.Command {
 			"live project, with the next hrk project request sync or release notes.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			if !stdin {
@@ -1144,7 +1144,7 @@ func newProjectCRDecideCommand() *cobra.Command {
 		Args:      cobra.ExactArgs(2),
 		ValidArgs: project.ChangeOutcomes,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			id, err := project.ParseChangeID(args[0])
@@ -1210,7 +1210,7 @@ func newProjectBacklogCommand() *cobra.Command {
 			"on a live project, with the next hrk project request sync or release notes.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			if !stdin {
@@ -1264,7 +1264,7 @@ func newProjectDepAddCommand() *cobra.Command {
 		Example: `  hrk project dep add "Payment sandbox keys" --owner vendor --milestone M2 --secret-location "1Password: payments sandbox"`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			o.Name = args[0]
@@ -1299,7 +1299,7 @@ func newProjectDepSetCommand() *cobra.Command {
 			"tasks whose reason names it, with the command that releases each.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			id, err := project.ParseDependencyID(args[0])
@@ -1364,7 +1364,7 @@ func newMilestoneEditCommand(action, short string) *cobra.Command {
 			"Live projects have no milestones.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			s, p, err := openProject(name)
@@ -1432,7 +1432,7 @@ func milestoneFlags(cmd *cobra.Command, o *milestoneRun) {
 // runMilestone runs fn for the project of o after the guard, holding the
 // project's milestone lock so two starts or chains never race.
 func runMilestone(cmd *cobra.Command, o *milestoneRun, fn func(*runner.Runner, state.Project) error) error {
-	if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+	if err := refuseInsideRunner(); err != nil {
 		return err
 	}
 	var err error
@@ -2031,7 +2031,7 @@ func newProjectGraduateCommand() *cobra.Command {
   hrk project graduate --export ~/archive/demo-app-discovery --yes`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			s, p, err := openProject(name)

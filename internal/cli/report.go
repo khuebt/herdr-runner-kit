@@ -157,7 +157,7 @@ func newTurnEndCommand() *cobra.Command {
 		Hidden: true,
 		Args:   cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			adapter, payload, ok := hookInput(cmd, "__turn-end", h, args)
+			adapter, payload, id, ok := hookInput(cmd, "__turn-end", h, args)
 			if !ok {
 				return nil
 			}
@@ -166,7 +166,7 @@ func newTurnEndCommand() *cobra.Command {
 				fmt.Fprintln(cmd.ErrOrStderr(), "hrk __turn-end:", err)
 				return nil
 			}
-			block, err := r.TurnEnd(cmd.Context(), runnerTask(), adapter.Harness(), payload)
+			block, err := r.TurnEnd(cmd.Context(), id, adapter.Harness(), payload)
 			if err != nil {
 				fmt.Fprintln(cmd.ErrOrStderr(), "hrk __turn-end:", err)
 			}
@@ -191,7 +191,7 @@ func newContextCommand() *cobra.Command {
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			adapter, payload, ok := hookInput(cmd, "__context", h, args)
+			adapter, payload, id, ok := hookInput(cmd, "__context", h, args)
 			if !ok {
 				return nil
 			}
@@ -200,7 +200,7 @@ func newContextCommand() *cobra.Command {
 				fmt.Fprintln(cmd.ErrOrStderr(), "hrk __context:", err)
 				return nil
 			}
-			out, err := r.ContextHook(cmd.Context(), runnerTask(), adapter.Harness(), payload)
+			out, err := r.ContextHook(cmd.Context(), id, adapter.Harness(), payload)
 			if err != nil {
 				fmt.Fprintln(cmd.ErrOrStderr(), "hrk __context:", err)
 			}
@@ -215,22 +215,23 @@ func newContextCommand() *cobra.Command {
 }
 
 // hookInput reads a hook's input through the adapter of harness h. ok is
-// false when there is nothing to handle: no payload, or no runner task.
-func hookInput(cmd *cobra.Command, name, h string, args []string) (harness.Adapter, []byte, bool) {
+// false when there is nothing to handle: no payload, or no runner task; otherwise it returns the task id.
+func hookInput(cmd *cobra.Command, name, h string, args []string) (harness.Adapter, []byte, string, bool) {
 	adapter, err := harness.For(task.Harness(h))
 	if err != nil {
 		fmt.Fprintln(cmd.ErrOrStderr(), "hrk "+name+":", err)
-		return nil, nil, false
+		return nil, nil, "", false
 	}
 	payload, err := adapter.HookPayload(args, cmd.InOrStdin())
 	if err != nil {
 		fmt.Fprintln(cmd.ErrOrStderr(), "hrk "+name+":", err)
-		return nil, nil, false
+		return nil, nil, "", false
 	}
-	if payload == nil || runnerTask() == "" {
-		return nil, nil, false
+	id := runnerTask()
+	if payload == nil || id == "" {
+		return nil, nil, "", false
 	}
-	return adapter, payload, true
+	return adapter, payload, id, true
 }
 
 func harnessFlagUsage() string {

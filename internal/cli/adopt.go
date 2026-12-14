@@ -51,7 +51,7 @@ func newProjectAdoptCommand() *cobra.Command {
 			if len(args) == 0 {
 				return cmd.Help()
 			}
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			r, err := openRunner()
@@ -211,7 +211,7 @@ func newProjectAdoptDecideCommand() *cobra.Command {
 			"warning, since it is copied into the committed records.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			if gapsFile != "" && (stdin || accept || by != "") {
@@ -540,7 +540,7 @@ func newProjectAdoptApplyCommand() *cobra.Command {
 			"refuse in the checkout as it is, busy included, and changes nothing but what the fetch updates.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			name, err := nameOrFlag(args, flagName)
@@ -765,7 +765,7 @@ func newProjectAdoptFinishCommand() *cobra.Command {
 			"handbook adoption), or the records a failed commit left out.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			name, err := nameOrFlag(args, flagName)

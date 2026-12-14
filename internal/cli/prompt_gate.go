@@ -20,7 +20,7 @@ func newPromptGateCommand() *cobra.Command {
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			adapter, payload, ok := hookInput(cmd, "__prompt-gate", h, args)
+			adapter, payload, id, ok := hookInput(cmd, "__prompt-gate", h, args)
 			if !ok {
 				return nil
 			}
@@ -29,7 +29,7 @@ func newPromptGateCommand() *cobra.Command {
 				fmt.Fprintln(cmd.ErrOrStderr(), "hrk __prompt-gate:", err)
 				return nil
 			}
-			block, err := r.GatePrompt(runnerTask(), adapter, payload)
+			block, err := r.GatePrompt(id, adapter, payload)
 			if err != nil {
 				fmt.Fprintln(cmd.ErrOrStderr(), "hrk __prompt-gate:", err)
 			}
