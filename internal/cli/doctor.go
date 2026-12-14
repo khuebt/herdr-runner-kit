@@ -106,6 +106,9 @@ func newDoctorCommand() *cobra.Command {
 				show(c.Bin, gate(a, checkHelp(ctx, c.Bin, c.Flags...)))
 			}
 			show("git", checkHelp(ctx, "git"))
+			if r, found := checkSecretsPin(); found {
+				show("ak secrets pin", r)
+			}
 			show("runner memory cap", memoryCapCheck(cfg.RunnerMemoryMax, runner.ScopeProblem(ctx, cfg.RunnerMemoryMax, runtime.GOOS)))
 			if runtime.GOOS == "linux" {
 				unit, pref, err := herdrOOMPreference(ctx)
