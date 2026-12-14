@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.26.3...v0.27.0) (2026-12-14)
+
+
+### Features
+
+* warn in hrk main when the ak secrets pin no longer matches the claude binary ([#184](https://github.com/khuebt/herdr-runner-kit/issues/184)) ([ddc6b6d](https://github.com/khuebt/herdr-runner-kit/commit/ddc6b6d7830640aa716f77e370ba31158e69e847))
+
 ## [0.26.3](https://github.com/khuebt/herdr-runner-kit/compare/v0.26.2...v0.26.3) (2026-12-14)
 
 
