@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.3](https://github.com/khuebt/herdr-runner-kit/compare/v0.26.2...v0.26.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* a parked main job no longer reports under the task id of the runner that started the daemon ([#180](https://github.com/khuebt/herdr-runner-kit/issues/180)) ([1c2adf6](https://github.com/khuebt/herdr-runner-kit/commit/1c2adf655d538ad751d226726316a4639f21877f))
+
 ## [0.26.2](https://github.com/khuebt/herdr-runner-kit/compare/v0.26.1...v0.26.2) (2026-12-13)
 
 
