@@ -411,6 +411,21 @@ func TestClearHookIsMatchedToClear(t *testing.T) {
 	if data, _ := os.ReadFile(path); strings.Count(string(data), clearHookTag) != 1 || strings.Count(string(data), `"matcher": "clear"`) != 1 {
 		t.Fatalf("hook duplicated:\n%s", data)
 	}
+	// A hook moved to a group that never fires on /clear is not installed,
+	// and setup moves it back.
+	data, _ = os.ReadFile(path)
+	if err := os.WriteFile(path, []byte(strings.Replace(string(data), `"matcher": "clear"`, `"matcher": "startup"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cmd, _ := ClearHookFor(path); cmd != "" {
+		t.Fatalf("ClearHookFor under another matcher = %q", cmd)
+	}
+	if a, _ := AddClearHook(path, "/opt/hrk"); a != "updated" {
+		t.Fatalf("matcher drift = %s", a)
+	}
+	if data, _ := os.ReadFile(path); !strings.Contains(string(data), `"matcher": "clear"`) || strings.Contains(string(data), `"startup"`) {
+		t.Fatalf("after repairing the matcher:\n%s", data)
+	}
 	if removed, err := RemoveClearHook(path); !removed || err != nil {
 		t.Fatalf("remove = %v %v", removed, err)
 	}

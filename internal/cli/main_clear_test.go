@@ -71,6 +71,23 @@ func TestClearHookKeepsTheMainRegistered(t *testing.T) {
 	}
 }
 
+// In Claude the hook runs as Claude -> sh -> hrk, so the launch process is
+// the grandparent of the hook, which hookClaude finds.
+func TestClearHookAcceptsTheClaudeAboveTheHooksShell(t *testing.T) {
+	s, owner := clearedMainEnv(t, promptMainID)
+	claude := hookClaude()
+	if claude == 0 || claude == os.Getppid() {
+		t.Skip("this test has no grandparent process to stand for Claude")
+	}
+	t.Setenv("HRK_MAIN", strconv.Itoa(claude))
+	if reason := runMainClear(t, clearedSessionID, "clear"); reason != "rebound" {
+		t.Fatalf("clear hook = %s, want rebound", reason)
+	}
+	if got := s.MainSessionOwner(clearedSessionID); got != owner {
+		t.Errorf("cleared session registered with owner %q, want %q", got, owner)
+	}
+}
+
 func TestClearHookRefusesWhatIsNoMain(t *testing.T) {
 	for name, tc := range map[string]struct {
 		source string

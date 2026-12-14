@@ -77,6 +77,9 @@ type hook struct {
 	Command     string `json:"command"`
 	AsyncRewake bool   `json:"asyncRewake,omitempty"`
 	Timeout     int    `json:"timeout,omitempty"`
+	// matcher is the matcher of the group the hook sits in, so a hook moved
+	// to a group whose matcher never fires does not count as installed.
+	matcher string
 }
 
 // stripOurs removes the kit's hooks, those whose command ends in tag, from
@@ -98,9 +101,13 @@ func stripOurs(groups []json.RawMessage, tag string) ([]json.RawMessage, []hook,
 			out = append(out, g)
 			continue
 		}
+		var matcher string
+		if raw, ok := group.get("matcher"); ok {
+			_ = json.Unmarshal(raw, &matcher)
+		}
 		var kept []json.RawMessage
 		for _, raw := range raws {
-			var h hook
+			h := hook{matcher: matcher}
 			if json.Unmarshal(raw, &h) == nil && strings.HasSuffix(h.Command, tag) {
 				ours = append(ours, h)
 				continue
@@ -130,27 +137,27 @@ func stripOurs(groups []json.RawMessage, tag string) ([]json.RawMessage, []hook,
 // or brings an older entry up to date. Every other key and hook is kept in
 // its place. It returns created, updated or unchanged.
 func AddHook(settingsPath, bin string) (string, error) {
-	return addHook(settingsPath, stopEvent, "", hookTag, hook{Type: "command", Command: HookCommand(bin), AsyncRewake: true, Timeout: HookTimeout})
+	return addHook(settingsPath, stopEvent, hookTag, hook{Type: "command", Command: HookCommand(bin), AsyncRewake: true, Timeout: HookTimeout})
 }
 
 // AddPromptHook adds the UserPromptSubmit hook that attaches quiet news to
 // the user's next message, the way AddHook adds the Stop hook.
 func AddPromptHook(settingsPath, bin string) (string, error) {
-	return addHook(settingsPath, promptEvent, "", promptHookTag, hook{Type: "command", Command: PromptHookCommand(bin), Timeout: PromptHookTimeout})
+	return addHook(settingsPath, promptEvent, promptHookTag, hook{Type: "command", Command: PromptHookCommand(bin), Timeout: PromptHookTimeout})
 }
 
 // AddClearHook adds the SessionStart hook, matched to /clear, that keeps the
 // main session registered when /clear gives it a new session id, the way
 // AddHook adds the Stop hook.
 func AddClearHook(settingsPath, bin string) (string, error) {
-	return addHook(settingsPath, sessionStartEvent, clearMatcher, clearHookTag, hook{Type: "command", Command: ClearHookCommand(bin), Timeout: PromptHookTimeout})
+	return addHook(settingsPath, sessionStartEvent, clearHookTag, hook{Type: "command", Command: ClearHookCommand(bin), Timeout: PromptHookTimeout, matcher: clearMatcher})
 }
 
-func addHook(settingsPath, event, matcher, tag string, want hook) (string, error) {
+func addHook(settingsPath, event, tag string, want hook) (string, error) {
 	group, err := marshal(struct {
 		Matcher string `json:"matcher,omitempty"`
 		Hooks   []hook `json:"hooks"`
-	}{matcher, []hook{want}})
+	}{want.matcher, []hook{want}})
 	if err != nil {
 		return "", err
 	}
@@ -231,7 +238,7 @@ func PromptHookFor(settingsPath string) (string, error) {
 // ClearHookFor returns the command of the installed SessionStart(clear)
 // hook, if any.
 func ClearHookFor(settingsPath string) (string, error) {
-	return hookFor(settingsPath, sessionStartEvent, clearHookTag, func(hook) bool { return true })
+	return hookFor(settingsPath, sessionStartEvent, clearHookTag, func(h hook) bool { return h.matcher == clearMatcher })
 }
 
 func hookFor(settingsPath, event, tag string, valid func(hook) bool) (string, error) {
