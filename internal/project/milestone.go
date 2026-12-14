@@ -517,8 +517,12 @@ func planChain(in ChainInput) ([]ChainStep, error) {
 		(l.Status == task.Done || !l.Status.Terminal()) {
 		// milestone close spawned it without the chain: it waited for no
 		// feature, so its release lacks the features this chain spawns.
-		return nil, fmt.Errorf("the close runner %s of %s was spawned outside the chain and waited for no feature; stop it (or let it fail) before chaining %s, since its release would lack the chain's features",
-			l.ID, in.Milestone, in.Milestone)
+		what := "stop it before chaining " + in.Milestone
+		if l.Status == task.Done {
+			what = "merge its release and run hrk project milestone done " + in.Milestone + " --external --merged-commit <sha> instead of chaining"
+		}
+		return nil, fmt.Errorf("the close runner %s of %s was spawned outside the chain and waited for no feature, so its release would lack the chain's features; %s",
+			l.ID, in.Milestone, what)
 	}
 	kept, err := keepStep(&cl, own, ReleaseBranch(in.Milestone), after, nodeChange(nil))
 	if err != nil {

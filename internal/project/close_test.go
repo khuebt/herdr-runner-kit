@@ -918,3 +918,26 @@ func TestChainRefusesACloseRunnerSpawnedOutsideIt(t *testing.T) {
 		t.Fatalf("chain after an out-of-chain close: %v", err)
 	}
 }
+
+func TestRecloseAfterAnOutsideCloseWasDoneAndReopened(t *testing.T) {
+	s, p, _ := closingProject(t, "")
+	ctx := context.Background()
+	taken := func(b string) string { return BranchTaken(ctx, p.Path, b) }
+	created := true
+	// release/M0 was prepared by hand: the close runner of the record waited for nothing.
+	closer := &task.Task{
+		ID: "t9", Project: "demo-app", Stage: CloseStage("M0"), Status: task.Done,
+		Worktree: &task.Worktree{Branch: "release/M0", BranchCreated: &created},
+	}
+	run(t, p.Path, "merge", "-q", "--no-ff", "--no-edit", "release/M0")
+	if _, err := finish(s, p, []*task.Task{closer}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReopenMilestone(ctx, s, p, "M0", "a bug", finishedAt); err != nil {
+		t.Fatal(err)
+	}
+	step, parent, err := Reclose(load(t, s), "demo-app", "M0", []*task.Task{closer}, taken)
+	if err != nil || parent != nil || step.Branch != "release/M0-r1" {
+		t.Fatalf("close after a reopen: %+v parent %v err %v", step, parent, err)
+	}
+}

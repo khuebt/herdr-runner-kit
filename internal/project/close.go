@@ -114,6 +114,11 @@ func Reclose(rec Record, name, id string, tasks []*task.Task, taken func(string)
 		}
 	}
 	closer := latestTask(tasks, name, CloseStage(id))
+	if closer != nil && len(closer.After) == 0 && (closer.Status == task.Failed || closer.Status == task.Stopped || CloseStale(m, closer)) {
+		// A runner spawned outside the chain that ended or was released
+		// already: no parent step to follow, so start over like none.
+		closer = nil
+	}
 	switch {
 	case closer == nil:
 		// Delivered outside the chain: the release branch starts from the
