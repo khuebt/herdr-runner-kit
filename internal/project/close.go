@@ -260,6 +260,9 @@ func FinishMilestone(ctx context.Context, s *state.Store, p state.Project, id st
 		if o.MergedCommit == "" {
 			return Finished{}, errors.New("--external needs --merged-commit <sha>, the commit on the default branch that holds the release")
 		}
+		if closer != nil && !closer.Status.Terminal() {
+			return Finished{}, fmt.Errorf("the close runner %s of %s is %s; stop it first (hrk stop %s), then record the milestone with --external", closer.ID, id, closer.Status, closer.ID)
+		}
 		closer = nil
 		d.Branch = cmp.Or(m.Branch, ReleaseBranch(id))
 	case closer == nil:
@@ -276,7 +279,11 @@ func FinishMilestone(ctx context.Context, s *state.Store, p state.Project, id st
 	if d.Tag, err = effectiveMilestoneTag(rec, i); err != nil {
 		return Finished{}, err
 	}
-	tagID, tagErr := git(ctx, p.Path, "rev-parse", "--verify", "--quiet", "refs/tags/"+d.Tag+"^{commit}")
+	probe := "refs/tags/" + d.Tag
+	if o.External {
+		probe += "^{commit}"
+	}
+	tagID, tagErr := git(ctx, p.Path, "rev-parse", "--verify", "--quiet", probe)
 	tagTaken := fmt.Errorf("tag %s exists already in %s. To change this milestone's planned tag, run hrk project milestone move %s --tag <new-tag> --project %s", d.Tag, p.Path, id, p.Name)
 	if tagErr == nil && !o.External {
 		return Finished{}, tagTaken

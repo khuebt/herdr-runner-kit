@@ -513,6 +513,13 @@ func planChain(in ChainInput) ([]ChainStep, error) {
 	cl := ChainStep{Node: closeNode(in.Milestone, final.Node.ID), Stage: CloseStage(in.Milestone)}
 	own := stageTasks(in.Tasks, in.Project, cl.Stage)
 	after, _ := parentRunners(cl.Node.DependsOn, byNode)
+	if l := latestTask(in.Tasks, in.Project, cl.Stage); l != nil && len(l.After) == 0 && l.Status != task.Queued && l.Status != task.Held &&
+		(l.Status == task.Done || !l.Status.Terminal()) {
+		// milestone close spawned it without the chain: it waited for no
+		// feature, so its release lacks the features this chain spawns.
+		return nil, fmt.Errorf("the close runner %s of %s was spawned outside the chain and waited for no feature; stop it (or let it fail) before chaining %s, since its release would lack the chain's features",
+			l.ID, in.Milestone, in.Milestone)
+	}
 	kept, err := keepStep(&cl, own, ReleaseBranch(in.Milestone), after, nodeChange(nil))
 	if err != nil {
 		return nil, err

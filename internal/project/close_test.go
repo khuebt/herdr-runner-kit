@@ -875,3 +875,46 @@ func TestRecloseWithoutACloseRunnerStartsFromTheDefaultBranch(t *testing.T) {
 		t.Fatalf("step %+v parent %v err %v", step, parent, err)
 	}
 }
+
+func TestMergedReleaseIgnoresAReleaseMergedBeforeAReopen(t *testing.T) {
+	s, p, tasks := closingProject(t, "")
+	ctx := context.Background()
+	run(t, p.Path, "merge", "-q", "--no-ff", "--no-edit", "release/M0")
+	if _, err := finish(s, p, tasks, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReopenMilestone(ctx, s, p, "M0", "a bug", finishedAt); err != nil {
+		t.Fatal(err)
+	}
+	if got := MergedRelease(ctx, p.Path, load(t, s).Milestones[0]); got != "" {
+		t.Fatalf("the old release is reported as merged again: %s", got)
+	}
+}
+
+func TestDoneExternalRefusesWhileTheCloseRunnerIsLive(t *testing.T) {
+	s, p, tasks := closingProject(t, "")
+	run(t, p.Path, "merge", "-q", "--no-ff", "--no-edit", "release/M0")
+	merged := run(t, p.Path, "rev-parse", "HEAD")
+	live := *tasks[1]
+	live.Status = task.Running
+	_, err := FinishMilestone(context.Background(), s, p, "M0", []*task.Task{tasks[0], &live}, FinishOptions{MergedCommit: merged, External: true, Now: finishedAt})
+	if err == nil || !strings.Contains(err.Error(), "stop it first") || load(t, s).Milestones[0].Status != MilestoneInProgress {
+		t.Fatalf("external with a running close runner: %v", err)
+	}
+}
+
+func TestChainRefusesACloseRunnerSpawnedOutsideIt(t *testing.T) {
+	s, p, _ := closingProject(t, "")
+	run(t, p.Path, "branch", "-m", "release/M0", "elsewhere")
+	step, _, err := Reclose(load(t, s), "demo-app", "M0", nil, func(b string) string { return BranchTaken(context.Background(), p.Path, b) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := &task.Task{ID: "t9", Project: "demo-app", Stage: step.Stage, Status: task.Done}
+	in := chainInput([]BlockNode{{ID: "F1", Type: NodeFeature, Title: "Feature"}}, []*task.Task{outside})
+	in.Milestone = "M0"
+	_, err = PlanChain(in)
+	if err == nil || !strings.Contains(err.Error(), "spawned outside the chain") {
+		t.Fatalf("chain after an out-of-chain close: %v", err)
+	}
+}

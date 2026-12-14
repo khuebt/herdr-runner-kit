@@ -329,7 +329,7 @@ func (r Report) writeLifecycle(b *strings.Builder) {
 		fmt.Fprintf(b, "re-approval needed before the next milestone: %s\n", orDash(oneLine(rec.Reapproval.Reason)))
 	}
 	b.WriteString("milestone: " + r.Milestone() + "\n")
-	if r.Merged != "" && (r.Close == nil || r.Close.Status != task.Done) {
+	if r.Merged != "" && (r.Close == nil || r.Close.Status.Terminal() && r.Close.Status != task.Done) {
 		fmt.Fprintf(b, "warning: the release of %s is merged into the default branch (%s) but the record says in progress; record it: %s\n",
 			r.Running.ID, shortSHA(r.Merged), r.command("milestone done "+r.Running.ID, "--external --merged-commit "+r.Merged))
 	}
