@@ -61,7 +61,7 @@ func newInitiativePackCommand() *cobra.Command {
   echo "Phase the rollout by tenant" | hrk project initiative pack GCD-19 --slug ai-agent --stdin`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			var err error
@@ -203,7 +203,7 @@ func newInitiativeGateCommand(verb string) *cobra.Command {
 		Short: v.short, Long: v.long,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			o.Slug = args[0]
@@ -450,7 +450,7 @@ func newInitiativeRunCommand() *cobra.Command {
   hrk project initiative run ai-agent`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			var err error
@@ -803,7 +803,7 @@ func newInitiativeCloseCommand() *cobra.Command {
 		Example: `  hrk project initiative close ai-agent`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			cwd, err := os.Getwd()

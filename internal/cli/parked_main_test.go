@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -9,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/khuebt/herdr-runner-kit/internal/runner"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
@@ -353,5 +357,73 @@ func TestMainLaunchKeepsTheRecordedOwnerOnResume(t *testing.T) {
 	}
 	if got := s.MainSessionOwner(promptOtherID); got != "/elsewhere" {
 		t.Errorf("owner = %q, want /elsewhere", got)
+	}
+}
+
+// A main parked into a daemon that a runner started inherits that runner's
+// HRK_TASK; its report must not land on the runner's task.
+func TestReportInAParkedMainIsNotTheStarterRunners(t *testing.T) {
+	s, _ := parkedMainEnv(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	starter := &task.Task{Kind: "fix", Agent: "claude", Title: "starter", Owner: t.TempDir(), Cwd: t.TempDir(), Status: task.Running}
+	if err := s.Create(starter); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HRK_TASK", starter.ID)
+	t.Setenv("HRK_ATTEMPT", "")
+	if _, err := runCLI("report", "done", "--summary", "from the parked main"); err == nil || !strings.Contains(err.Error(), "no task") {
+		t.Errorf("report in a parked main: %v", err)
+	}
+	if got, err := s.Get(starter.ID); err != nil || got.Status != task.Running {
+		t.Errorf("starter runner's task changed: %+v, %v", got, err)
+	}
+}
+
+// In a parked main that inherited a starter runner's HRK_TASK, the runner
+// hooks stay silent, heavy names the main, and a project command is not
+// refused as a runner's; the link must still hold after the original's
+// session file is gone.
+func TestParkedMainIsNotTheStarterRunnerEverywhere(t *testing.T) {
+	s, owner := parkedMainEnv(t)
+	promptNewsSeed(t, s, owner)
+	if _, reason := runPromptNews(t, parkedSessionID); reason != "delivered" {
+		t.Fatalf("parked job not served: %s", reason)
+	}
+	t.Setenv("HRK_TASK", "t1")
+	for name, check := range map[string]func(t *testing.T){
+		"before": func(*testing.T) {},
+		"after the original exited": func(t *testing.T) {
+			removeOriginalSession(t)
+		},
+	} {
+		check(t)
+		if got := runnerTask(); got != "" {
+			t.Errorf("%s: runnerTask = %q, want empty", name, got)
+		}
+		if err := refuseInsideRunner(); err != nil {
+			t.Errorf("%s: project guard refused a parked main: %v", name, err)
+		}
+		body := `{"session_id":"` + parkedSessionID + `","cwd":"/","prompt":"x","hook_event_name":"UserPromptSubmit"}`
+		for _, cmd := range []*cobra.Command{newTurnEndCommand(), newContextCommand(), newPromptGateCommand()} {
+			var out strings.Builder
+			cmd.SetIn(strings.NewReader(body))
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			if err := cmd.RunE(cmd, nil); err != nil || out.Len() != 0 {
+				t.Errorf("%s: %s in a parked main: %v, output %q", name, cmd.Use, err, out.String())
+			}
+		}
+		marker := filepath.Join(t.TempDir(), "started")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = runHeavy(context.Background(), s, 1, nil, []string{"sh", "-c", `touch "$0"; sleep 0.3`, marker}, nil, &bytes.Buffer{}, &bytes.Buffer{})
+		}()
+		waitUntil(t, "heavy to start", func() bool { _, err := os.Stat(marker); return err == nil })
+		st, _ := s.HeavyStatus(1)
+		<-done
+		if len(st.Holders) != 1 || st.Holders[0].Task != "main" {
+			t.Errorf("%s: heavy holders = %+v, want task main", name, st.Holders)
+		}
 	}
 }

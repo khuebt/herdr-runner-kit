@@ -43,7 +43,7 @@ func newProjectRequestCommand() *cobra.Command {
   hrk project request list`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			if stdin == (o.BriefFile != "") {
@@ -195,7 +195,7 @@ func newProjectRequestStartCommand() *cobra.Command {
   echo "Q1: keep the old filter as the default" | hrk project request start GCD-27 --stdin`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			var notes string
@@ -355,7 +355,7 @@ func newProjectRequestSetCommand() *cobra.Command {
 		Args:      cobra.ExactArgs(2),
 		ValidArgs: project.RequestMoves,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			o.Key, o.Status = strings.TrimSpace(args[0]), args[1]

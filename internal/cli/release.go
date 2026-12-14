@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"strings"
 	"time"
@@ -37,7 +36,7 @@ func newProjectRequestSyncCommand() *cobra.Command {
 		Example: `  git switch -c chore/GCD-30-backlog && hrk project request sync`,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			store, p, err := openProject(name)
@@ -112,7 +111,7 @@ func newProjectReleaseNotesCommand() *cobra.Command {
   hrk project release notes --version v1.3.1 --date 2026-12-14`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			if strings.TrimSpace(version) == "" {

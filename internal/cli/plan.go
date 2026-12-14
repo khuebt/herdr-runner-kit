@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/khuebt/herdr-runner-kit/internal/planrun"
-	"github.com/khuebt/herdr-runner-kit/internal/project"
 	"github.com/khuebt/herdr-runner-kit/internal/runner"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 )
@@ -60,7 +58,7 @@ func newPlanRunCommand() *cobra.Command {
   hrk plan run plans/260101-auth/plan.md --branch feat/auth`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			if o.Parallel < 1 {

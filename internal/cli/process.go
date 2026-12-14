@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -178,7 +177,7 @@ func newProjectProcessSetCommand() *cobra.Command {
   hrk project process set render.roadmap=hand`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			values, err := project.ParseProcessValues(args)
@@ -217,7 +216,7 @@ func newProjectTeamCommand() *cobra.Command {
 			"live project, until the next hrk project request sync or release notes.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			store, p, err := openProject(name)
@@ -299,7 +298,7 @@ func newProjectHandbookApplyCommand() *cobra.Command {
 			"warning. Running it again changes nothing. --dry-run prints the steps and changes nothing.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := project.RefuseInsideRunner(os.Getenv); err != nil {
+			if err := refuseInsideRunner(); err != nil {
 				return err
 			}
 			name := ""

@@ -118,7 +118,7 @@ func runHeavy(ctx context.Context, store *state.Store, slots int, reload func() 
 		}
 	}()
 
-	task := os.Getenv("HRK_TASK")
+	task := runnerTask()
 	if task == "" {
 		task = "main"
 	}
