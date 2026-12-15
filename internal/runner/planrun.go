@@ -483,8 +483,20 @@ func (r *Runner) planDone(ctx context.Context, t *task.Task) error {
 	if err := planrun.SetStatus(plan.File, "completed"); err != nil {
 		r.emit(t, "plan-status-failed", err.Error(), "")
 	}
+	// The run reports to whom its phases report, whichever follow-up gets
+	// here first: a review of a project task reports to the project.
+	owner := t.Owner
+	if fixup != nil {
+		owner = fixup.Owner
+	}
+	for _, ph := range plan.Phases {
+		if q := latest[ph.Number]; q != nil {
+			owner = q.Owner
+			break
+		}
+	}
 	ev := state.Event{
-		Task: t.ID, Owner: t.Owner, Type: "plan-done", Status: t.Status,
+		Task: t.ID, Owner: owner, Type: "plan-done", Status: t.Status,
 		Summary: fmt.Sprintf("plan %s: %d/%d phases done, %d verified in scope", plan.Title, len(plan.Phases), len(plan.Phases), verified) + reviewClause(review, fixup),
 	}
 	if report != "" {

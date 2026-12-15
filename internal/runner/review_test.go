@@ -396,6 +396,67 @@ func TestFailedFinalReviewStillEndsThePlan(t *testing.T) {
 	}
 }
 
+func TestPlanDoneOfAProjectReviewGoesToThePhasesOwner(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name          string
+		review, fixup task.Status
+		reviewFirst   bool
+	}{
+		{"pass, reviewer first", task.Done, task.Done, true},
+		{"pass, fixup first", task.Done, task.Done, false},
+		{"failed review, reviewer first", task.Failed, task.Failed, true},
+		{"failed review, fixup first", task.Failed, task.Failed, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, _, _ := newTestRunner(t)
+			review, fixup := finalReviewFixture(t, r, writeReport(t, "Verdict: pass\n"))
+			labelled := task.LabelOwner(review.Cwd, "a")
+			tasks, err := r.Store.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range tasks {
+				owner := labelled
+				if q.ID == review.ID {
+					owner = task.ProjectOwner("demo")
+				}
+				if _, err := r.Store.Update(q.ID, func(t *task.Task) error { t.Owner = owner; return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			finishTask(t, r, review.ID, c.review, "Verdict: pass")
+			finishTask(t, r, fixup.ID, c.fixup, "skipped: the review passed")
+			order := []string{review.ID, fixup.ID}
+			if !c.reviewFirst {
+				order = []string{fixup.ID, review.ID}
+			}
+			for _, id := range order {
+				q, err := r.Store.Get(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r.planDone(ctx, q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			all, _, err := r.Store.ReadEventsSince(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var owners []string
+			for _, ev := range all {
+				if ev.Type == "plan-done" {
+					owners = append(owners, ev.Owner)
+				}
+			}
+			if len(owners) != 1 || owners[0] != labelled {
+				t.Fatalf("plan-done owners = %q, want one for %q", owners, labelled)
+			}
+		})
+	}
+}
+
 func TestReviewerNeverFallsBackToTheWriter(t *testing.T) {
 	r, _, _ := newTestRunner(t)
 	writer := "claude:claude-opus-5-5:high"
