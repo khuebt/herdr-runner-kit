@@ -13,6 +13,7 @@ import (
 
 	"github.com/khuebt/herdr-runner-kit/internal/config"
 	"github.com/khuebt/herdr-runner-kit/internal/planrun"
+	"github.com/khuebt/herdr-runner-kit/internal/state"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 )
 
@@ -586,5 +587,52 @@ func TestSpawnOwnerResolvesALabelsFolder(t *testing.T) {
 	tk, err := r.Spawn(context.Background(), SpawnOptions{Kind: "research", Prompt: "x", Cwd: plainDir(t), Owner: task.LabelOwner(sub, "b"), Warn: func(string) {}})
 	if err != nil || tk.Owner != task.LabelOwner(repo, "b") {
 		t.Fatalf("--owner b@%s: %+v %v", sub, tk, err)
+	}
+}
+
+// A labelled main's project task and its review report to the project; the
+// repository's unlabelled main, which gets that news, has its cursor from
+// the spawn, and the label is told where the news goes until it attaches.
+func TestALabelledMainsProjectNewsReachesTheUnlabelledMain(t *testing.T) {
+	r, _, e := newTestRunner(t)
+	repo := gitRepo(t)
+	t.Chdir(repo)
+	if _, err := r.Store.ReserveProject("demo-app", repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.CommitProject("demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	labelled := task.LabelOwner(repo, "review")
+	e[MainOwnerEnv], e["HRK_MAIN"] = labelled, strconv.Itoa(os.Getpid())
+	var notes []string
+	warn := func(line string) { notes = append(notes, line) }
+	w := spawnStarting(t, r, SpawnOptions{Kind: "code", Prompt: "x", Project: "demo-app", Warn: warn})
+	if len(notes) != 1 || !strings.Contains(notes[0], "reports to project:demo-app") {
+		t.Fatalf("notes = %q", notes)
+	}
+	rv, err := r.SpawnReview(context.Background(), ReviewSpawn{Writer: w, Warn: warn})
+	if err != nil || rv.Owner != task.ProjectOwner("demo-app") {
+		t.Fatalf("review = %+v, %v", rv, err)
+	}
+	from, ok, err := r.Store.Cursor(state.CursorName(repo))
+	if err != nil || !ok {
+		t.Fatalf("the unlabelled main has no cursor: %v", err)
+	}
+	if err := r.Store.Append(state.Event{Task: rv.ID, Owner: rv.Owner, Type: "needs-human", Question: "Which base?"}); err != nil {
+		t.Fatal(err)
+	}
+	evs, _, err := r.Store.ReadEventsSince(from)
+	if err != nil || !slices.ContainsFunc(evs, func(ev state.Event) bool { return ev.Task == rv.ID && ev.Type == "needs-human" }) {
+		t.Fatalf("the reviewer's question is before the unlabelled main's cursor: %v", err)
+	}
+	// Attached, the project's news reaches the label, and no note is printed.
+	if err := r.Store.SetMainProjects(labelled, []string{"demo-app"}); err != nil {
+		t.Fatal(err)
+	}
+	notes = nil
+	_ = spawnStarting(t, r, SpawnOptions{Kind: "code", Prompt: "x", Project: "demo-app", Warn: warn})
+	if len(notes) != 0 {
+		t.Errorf("notes for an attached project = %q", notes)
 	}
 }

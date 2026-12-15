@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -207,8 +208,14 @@ func (r *Runner) Spawn(ctx context.Context, o SpawnOptions) (*task.Task, error) 
 		}
 		// The owner's first wait must see this task's events. A project
 		// task's news reaches the caller's wait too, so its cursor starts
-		// here as well.
-		for _, owner := range []string{t.Owner, caller} {
+		// here as well, and so does that of the repository's unlabelled
+		// main when a labelled main spawns it: that main gets the project's
+		// news even when the label has not attached the project.
+		owners := []string{t.Owner, caller}
+		if t.Project != "" {
+			owners = append(owners, task.OwnerRoot(caller))
+		}
+		for _, owner := range owners {
 			if err := r.Store.InitCursor(state.CursorName(owner)); err != nil {
 				return err
 			}
@@ -466,6 +473,12 @@ func (r *Runner) newTask(ctx context.Context, o SpawnOptions) (*task.Task, strin
 		owner = task.ProjectOwner(project.Name)
 	default:
 		owner = caller
+	}
+	// A labelled main hears of a project's task only once it attached the
+	// project, so it is told where the news goes.
+	if isMain && label != "" && o.Warn != nil && task.IsProjectOwner(owner) &&
+		!slices.Contains(r.Store.MainProjects(caller), project.Name) {
+		o.Warn(fmt.Sprintf("note: this task reports to %s, which this main has not attached; attach it with hrk main --project %s, or the repository's unlabelled main gets its news", owner, project.Name))
 	}
 	// Whoever the task reports to, a session that no hook serves never learns
 	// of it.
