@@ -340,8 +340,13 @@ func newListCommand() *cobra.Command {
 			}
 			// Without --owner, project tasks show along with the folder's,
 			// as wait watches them.
-			owners := runner.Owners{Owner: owner}
-			if !all && owner == "" {
+			// --all wins over --owner, as it always did.
+			var owners runner.Owners
+			switch {
+			case all:
+			case owner != "":
+				owners.Owner = owner
+			default:
 				owners = defaultOwners(cmd)
 			}
 			live, _ := r.Herdr.AgentList(cmd.Context()) // herdr down: show stored state only

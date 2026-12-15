@@ -349,6 +349,11 @@ func TestDefaultOwnersOfLabelledMains(t *testing.T) {
 	}
 	list([]string{"plain-main", "label-a", "label-b", "web-project", "shop-project"})
 	list([]string{"label-b"}, "--owner", task.LabelOwner(repo, "b"))
+	all := make([]string, 0, len(titles))
+	for _, title := range titles {
+		all = append(all, title)
+	}
+	list(all, "--all", "--owner", task.LabelOwner(repo, "b")) // --all wins, as before
 	shell := &cobra.Command{}
 	shell.SetContext(context.Background())
 	if owners := defaultOwners(shell); !owners.Labels || !owners.Has(a) || owners.Has("/other#a") {
