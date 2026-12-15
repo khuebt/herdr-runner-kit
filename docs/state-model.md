@@ -15,6 +15,7 @@ This page is for contributors. It lists every piece of lifecycle state the kit p
 | Cursor | `<S>/cursor-<name>`, a byte offset; `wait` holds `cursor-<name>.lock` without blocking | offset | `InitCursor` |
 | Offered mark | `<S>/offered-<name>`, JSON: log `offset`, main `transcript` and its `size` | how far the Stop hook offered news for a wake without delivering it; the next hook keeps it only if the transcript shows the wake, then the next offer starts there, while the fetch still starts at the cursor | `SaveOffered` |
 | Main session markers | `<S>/main-sessions`, `<S>/main-parked` (background job to the main it was parked from), `<S>/main-projects-<hash>`, `<S>/main-active-<cursor>` | lists and mtimes | |
+| Stop hook lease | `<S>/main-hook-<cursor>` (the newest Stop hook's PID and start time), `<S>/main-hook-<cursor>.claim` (the newest hook asking for the GC lease), `cursor-<cursor>-gc.lock` (the GC lease, held without blocking) | only the newest hook offers news; the lease passes to it from an older hook that sees its claim | |
 | Cleanup mark | `<S>/<hash>-cleanup` mtime under `cursor-<hash>-cleanup.lock` | time of the last check | |
 | Plan run | no file of its own: the task fields `plan`, `phase`, `phaseStart`, `phaseCheck`, `review` and `fixupOf`; the `status:` line of `plan.md` and of each phase file; the marker `<S>/plans/plan-<hash>.done` | a phase is done when its newest task is done (`PhaseDone`) | `planrun.Read` |
 | Project registry | `<S>/projects.json` under `projects.lock` | reserved, committed | `CheckProjectName` |

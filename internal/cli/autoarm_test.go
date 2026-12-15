@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode"
@@ -102,6 +103,8 @@ func TestAutoarm(t *testing.T) {
 }
 
 func TestAutoarmClosesFinishedRunnersOnTime(t *testing.T) {
+	defer func(d time.Duration) { autoarmIdlePoll = d }(autoarmIdlePoll)
+	autoarmIdlePoll = 20 * time.Millisecond
 	r := testRunner(t)
 	tk := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: "fix", Owner: "/repo", Gate: task.GateAuto, Status: task.Done}
 	tk.Herdr.PaneID, tk.Herdr.TabID = "w1:p1", "w1:t1"
@@ -110,22 +113,101 @@ func TestAutoarmClosesFinishedRunnersOnTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Nothing runs, so wait is idle; the first hook stays until the runner
-	// is due, closes it, and only then exits.
-	first := make(chan string)
+	// is due.
+	first := make(chan string, 1)
 	go func() { first <- autoarm(context.Background(), r, "/repo", &strings.Builder{}) }()
 	time.Sleep(1300 * time.Millisecond)
-	// A later turn's hook leaves at once instead of piling up.
-	if reason := autoarm(context.Background(), r, "/repo", &strings.Builder{}); reason != "locked" {
-		t.Fatalf("second hook: reason %s", reason)
+	// A later turn's hook takes the lease over instead of piling up, and
+	// closes the runner when it is due.
+	second := make(chan string, 1)
+	go func() { second <- autoarm(context.Background(), r, "/repo", &strings.Builder{}) }()
+	if reason := <-first; reason != "handed-over" {
+		t.Fatalf("first hook: reason %s", reason)
 	}
 	if got, _ := r.Store.Get(tk.ID); got.Herdr.Closed {
 		t.Fatal("closed before it was due")
 	}
-	if reason := <-first; reason != "no-news" {
-		t.Fatalf("first hook: reason %s", reason)
+	if reason := <-second; reason != "no-news" {
+		t.Fatalf("second hook: reason %s", reason)
 	}
 	if got, _ := r.Store.Get(tk.ID); !got.Herdr.Closed {
 		t.Fatal("not closed")
+	}
+}
+
+// twoHooksAfterAWake leaves an older hook that holds the GC lease, idle
+// before runners A and B started, and a newer hook that woke the main for
+// A's done while B still runs. It returns A.
+func twoHooksAfterAWake(t *testing.T, r *runner.Runner) *task.Task {
+	t.Helper()
+	defer func(d time.Duration) { t.Cleanup(func() { autoarmIdlePoll = d }) }(autoarmIdlePoll)
+	autoarmIdlePoll = 20 * time.Millisecond
+	newTask := func(title, pane string, status task.Status) *task.Task {
+		tk := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: title, Owner: "/repo", Gate: task.GateAuto, Status: status}
+		tk.Herdr.PaneID, tk.Herdr.TabID = pane, pane+"t"
+		if status == task.Done {
+			tk.FinishedAt = time.Now()
+		}
+		if err := r.Store.Create(tk); err != nil {
+			t.Fatal(err)
+		}
+		return tk
+	}
+	newTask("old", "w1:p1", task.Done)
+	older, done := make(chan string, 1), make(chan struct{})
+	go func() {
+		defer close(done)
+		older <- autoarm(t.Context(), r, "/repo", &strings.Builder{})
+	}()
+	// t.Context ends before cleanups run; the hook must be gone before the
+	// poll is restored and the state removed.
+	t.Cleanup(func() { <-done })
+	gcLock := filepath.Join(r.Store.Dir(), "cursor-"+state.CursorName("/repo")+"-gc.lock")
+	waitUntil(t, "the idle hook", func() bool { _, err := os.Stat(gcLock); return err == nil })
+
+	a := newTask("A", "w1:p2", task.Running)
+	newTask("B", "w1:p3", task.Running)
+	var stderr strings.Builder
+	newer := make(chan string, 1)
+	go func() { newer <- autoarm(t.Context(), r, "/repo", &stderr) }()
+	time.Sleep(300 * time.Millisecond) // the newer hook takes the cursor
+	if _, err := r.Report(a.ID, runner.ReportOptions{Status: task.Done, Summary: "A done"}); err != nil {
+		t.Fatal(err)
+	}
+	if reason := <-newer; reason != "wake-requested" || !strings.Contains(stderr.String(), a.ID+" done · A") {
+		t.Fatalf("newer hook: reason %s, %q", reason, stderr.String())
+	}
+	// Time for the older hook to look several times and gather a burst. It
+	// neither wakes the main again for A nor leaves: it still has the old
+	// runner to close.
+	time.Sleep(10*autoarmIdlePoll + 2*wait.BurstWindow)
+	select {
+	case reason := <-older:
+		t.Fatalf("older hook left: %s", reason)
+	default:
+	}
+	return a
+}
+
+func TestAutoarmOlderHookLeavesTheCursorForTheFetchOfANewerWake(t *testing.T) {
+	r := testRunner(t)
+	a := twoHooksAfterAWake(t, r)
+	res, err := wait.Run(t.Context(), r, wait.Options{Owner: "/repo", AllNews: true, Timeout: 2 * time.Second})
+	if err != nil || len(res.Lines) != 1 || !strings.Contains(res.Lines[0], a.ID+" done · A") {
+		t.Fatalf("fetch: %q, %v", res.Lines, err)
+	}
+}
+
+func TestAutoarmOffersALostWakeAgainBesideAnOlderHook(t *testing.T) {
+	r := testRunner(t)
+	a := twoHooksAfterAWake(t, r)
+	// The wake never reached the session, so the next turn end clears its
+	// mark and offers A again.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var stderr strings.Builder
+	if reason := autoarm(ctx, r, "/repo", &stderr); reason != "wake-requested" || !strings.Contains(stderr.String(), a.ID+" done · A") {
+		t.Fatalf("next hook: reason %s, %q", reason, stderr.String())
 	}
 }
 
@@ -177,6 +259,33 @@ func TestAutoarmSleepingForGCWakesForARunnerStartedOutsideTheTurn(t *testing.T) 
 	}
 	if reason := <-hook; reason != "wake-requested" || !strings.Contains(stderr.String(), tk.ID+" done · from a shell") {
 		t.Fatalf("reason %s, %q", reason, stderr.String())
+	}
+}
+
+func TestAutoarmNewerHookTakesTheCursorFromAnOlderOne(t *testing.T) {
+	r := testRunner(t)
+	tk := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: "fix", Owner: "/repo", Gate: task.GateAuto, Status: task.Running}
+	tk.Herdr.PaneID = "w1:p1"
+	if err := r.Store.Create(tk); err != nil {
+		t.Fatal(err)
+	}
+	yield := make(chan os.Signal, 1)
+	older := make(chan string, 1)
+	go func() { older <- autoarmYielding(t.Context(), r, "/repo", &strings.Builder{}, yield) }()
+	time.Sleep(300 * time.Millisecond) // the older hook watches the runner
+	stopAutoarm = func(context.Context, int) bool { yield <- syscall.SIGUSR1; return true }
+	t.Cleanup(func() { stopAutoarm = signalAutoarm })
+	var stderr strings.Builder
+	newer := make(chan string, 1)
+	go func() { newer <- autoarm(t.Context(), r, "/repo", &stderr) }()
+	if reason := <-older; reason != "superseded" {
+		t.Fatalf("older hook: reason %s", reason)
+	}
+	if _, err := r.Report(tk.ID, runner.ReportOptions{Status: task.Done, Summary: "Fixed"}); err != nil {
+		t.Fatal(err)
+	}
+	if reason := <-newer; reason != "wake-requested" || !strings.Contains(stderr.String(), tk.ID+" done · fix") {
+		t.Fatalf("newer hook: reason %s, %q", reason, stderr.String())
 	}
 }
 
