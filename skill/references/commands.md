@@ -7,7 +7,7 @@ Every command prints short plain text. `hrk <command> --help` lists every flag.
 | Command | Use |
 |---|---|
 | `spawn [flags] --stdin` | Record a task and open its runner. Returns at once. |
-| `list [--all]` | Your tasks and every registered project's, with stored status, herdr's live state, TAB (`open` with when `gc` closes it, `kept until HH:MM`, `kept`, `closed` or `-`), AGE and LAST, the age of the latest event. `--all` shows every owner. |
+| `list [--all]` | Your tasks and every registered project's (in a labelled main: yours and your attached projects'; from a shell: every main of the repository, labelled ones included), with stored status, herdr's live state, TAB (`open` with when `gc` closes it, `kept until HH:MM`, `kept`, `closed` or `-`), AGE and LAST, the age of the latest event. `--all` shows every owner. |
 | `show <id> [--prompt]` | One task as compact text: status, times, tab, `usage:` of a Claude runner, worktree, `git:` line, summary, decisions, question, outputs, last 5 events. The prompt only with `--prompt`. |
 | `show <id> --json [--events N]` | The task as one JSON object, or `{task, events}` with `--events`. Parse this, never the text view. |
 | `peek <id> [--lines N]` | The runner's visible screen (default 30 lines), secrets hidden. Use it instead of `herdr pane read`. |
@@ -35,6 +35,16 @@ Each of your calls re-reads your whole context, about 200k tokens in a long sess
 - A runner's screen: `peek <id>` (text). Never a screenshot: an image stays in your context until the next compaction.
 - The Claude Stop hook checks that its session ID matches the launch ID when known. It verifies the launch ancestry while that process is alive and uses a recorded session ID for a restored or compacted main that lost the launch environment. A main parked by Claude as a background job is recognised as the same main from Claude's session files, not from the job's `HRK_MAIN*` variables, which are the daemon's; a job whose original exited before any hook served it is not recognised. A failed identity check leaves the owner's news pending. `hrk spawn` (for any owner) and `hrk doctor` warn in a Claude session that is no registered main, because its news has no receiver: restart it with `hrk main --exec --resume`, or run `hrk wait` in the background. When a verified hook requests a wake, fetch its news with `hrk wait --all-news --timeout=2s` in the foreground. After `/clear`, the `/clear` hook that `hrk setup` installs records the new session ID as the same main, so news keeps arriving; if `hrk doctor` shows that hook missing, run `hrk setup`, or restart with `hrk main --exec`.
 - For Claude, after a reboot herdr restores the main session without Telegram and without these rules in the system prompt. Tell the user to exit it and run `hrk main --exec --resume` in the same pane; it resumes the session herdr recorded for that pane, else this folder's newest main session, or `--resume <id>` names one.
+
+## Several mains in one repository
+
+`hrk main --exec --name <label>` starts another main of the same repository. A label is 1 to 32 lowercase letters, digits or dashes, starting with a letter or digit, such as `review`. Its owner is `<repository>#<label>` (`HRK_MAIN_OWNER`), with its own cursor:
+- The runners it spawns report to it alone, from any folder; the repository's unlabelled main and its other labelled mains never see their news. Its spawn lines name no other owner.
+- It gets a project's news only for the projects attached to it with `hrk main --project`, never because it works inside the project's repository.
+- It starts without the Telegram channel, since one bot allows one poller; `--telegram` starts it in that main instead of the unlabelled one.
+- `hrk main --name <label>` is refused while a live main holds that label: pick another label.
+- `--resume` keeps the session's label without `--name`; a `--name` that names another label is refused. For pi/omp, `--resume` without `--name` matches every label of the repository and lists them when several match.
+- `--owner <repository>#<label>` names a labelled main in `spawn`, `wait`, `list`, `cleanup`, `gc` and `usage`. In a labelled main, `list`, `cleanup` and `gc` default to its own tasks and its attached projects'.
 
 ## Pi and omp main lifecycle
 

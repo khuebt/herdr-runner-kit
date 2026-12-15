@@ -17,6 +17,7 @@ import (
 	"github.com/khuebt/herdr-runner-kit/internal/runner"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
+	"github.com/khuebt/herdr-runner-kit/internal/wait"
 )
 
 func mainLaunchEnv(t *testing.T) *state.Store {
@@ -503,5 +504,70 @@ func TestMainResumeKeepsTheLabel(t *testing.T) {
 	}
 	if out, err := printMain(t, "--agent", "pi", "--resume", "--name", "b"); err != nil || !exports(out, b) {
 		t.Fatalf("pi resume --name b: %s %v", out, err)
+	}
+}
+
+func TestMainRefusesALiveLabel(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	labelled := task.LabelOwner(cwd, "a")
+	unlock, err := s.LockCursor(state.CursorName(labelled), "hook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{"claude", "pi"} {
+		if _, err := printMain(t, "--agent", agent, "--name", "a"); err == nil || !strings.Contains(err.Error(), "pick another --name") {
+			t.Fatalf("%s: a live label was not refused: %v", agent, err)
+		}
+	}
+	if _, err := printMain(t, "--agent", "claude", "--name", "b"); err != nil {
+		t.Fatalf("another label: %v", err)
+	}
+	unlock()
+	if _, err := printMain(t, "--agent", "claude", "--name", "a"); err != nil {
+		t.Fatalf("a free label: %v", err)
+	}
+	// A pi or omp main between deliveries holds only its lease.
+	start, err := wait.ProcessStart(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveMainNews(state.MainNews{
+		Version: state.MainNewsVersion, Owner: labelled, Cursor: state.CursorName(labelled), Generation: 1, ActiveSince: time.Now(),
+		Lease: &state.MainNewsLease{PID: os.Getpid(), ProcessStart: start, Nonce: "n"}, Log: state.MainNewsLog{Digest: state.NewsDigest(nil)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := printMain(t, "--agent", "pi", "--name", "a"); err == nil || !strings.Contains(err.Error(), "lease") {
+		t.Fatalf("a live lease was not refused: %v", err)
+	}
+	// Unlabelled mains keep today's behaviour.
+	unlock, err = s.LockCursor(state.CursorName(cwd), "hook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if _, err := printMain(t, "--agent", "claude"); err != nil {
+		t.Fatalf("unlabelled: %v", err)
+	}
+}
+
+func TestLabelledMainStartsTelegramOnlyWhenAsked(t *testing.T) {
+	mainLaunchEnv(t)
+	for _, tc := range []struct {
+		args    []string
+		channel bool
+	}{
+		{[]string{"--agent", "claude"}, true},
+		{[]string{"--name", "a"}, false},
+		{[]string{"--name", "a", "--telegram"}, true},
+	} {
+		out, err := printMain(t, tc.args...)
+		if err != nil || strings.Contains(out, "--channels") != tc.channel || strings.Contains(out, "--settings") != tc.channel {
+			t.Errorf("%q: channel %v in %s (%v)", tc.args, tc.channel, out, err)
+		}
+	}
+	if _, err := printMain(t, "--agent", "pi", "--telegram"); err == nil {
+		t.Error("--telegram accepted for a pi main")
 	}
 }

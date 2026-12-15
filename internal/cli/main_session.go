@@ -49,7 +49,7 @@ const mainSettings = `{"enabledPlugins":{"` + telegramPlugin + `":true}}`
 var claudeSessionUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 func newMainCommand() *cobra.Command {
-	var run, resume, noProjects bool
+	var run, resume, noProjects, withTelegram bool
 	var projects []string
 	var agent, name string
 	cmd := &cobra.Command{
@@ -68,7 +68,12 @@ func newMainCommand() *cobra.Command {
 			"After a reboot, herdr restores the main session without Telegram or the skill: " +
 			"exit it and run hrk main --exec --resume in that pane, which resumes the session " +
 			"herdr recorded for the pane, else this folder's newest main session, or the one " +
-			"whose id follows. --agent pi or omp starts an interactive main with embedded " +
+			"whose id follows; it keeps the session's --name label. --name <label> starts " +
+			"another main of the same repository, with owner <repository>#<label>: it gets " +
+			"only the news of the runners it spawns and of the projects --project attaches " +
+			"to it, never by repository containment, and starts without the Telegram channel " +
+			"unless --telegram asks for it. A label held by a live main is refused. " +
+			"--agent pi or omp starts an interactive main with embedded " +
 			"routing rules and durable news, without Claude setup. These mains support " +
 			"outgoing Telegram only; incoming Telegram is unsupported. Authenticate the " +
 			"selected runtime first. Bare agents use runtime defaults; model and effort " +
@@ -87,6 +92,9 @@ func newMainCommand() *cobra.Command {
 				return err
 			}
 			if harness.MainUsesExtension(spec.Harness) {
+				if withTelegram {
+					return errors.New("--telegram starts the Telegram channel of a Claude main; pi and omp mains have none")
+				}
 				return runExtensionMain(cmd, spec, args, run, resume, projects, noProjects, name)
 			}
 			var sessionID string
@@ -124,20 +132,34 @@ func newMainCommand() *cobra.Command {
 				owner = task.LabelOwner(owner, name)
 				attachTo = owner
 			}
+			st, err := openStore()
+			if err != nil {
+				return err
+			}
 			// A resumed session keeps the owner it was recorded with, label
 			// included, so its env matches what its hooks serve.
-			if st, err := openStore(); err == nil {
-				if recorded := st.MainSessionOwner(sessionID); recorded != "" {
-					if err := sameLabel(recorded, name); err != nil {
-						return err
-					}
-					owner, attachTo = recorded, recorded
+			if recorded := st.MainSessionOwner(sessionID); recorded != "" {
+				if err := sameLabel(recorded, name); err != nil {
+					return err
 				}
+				owner, attachTo = recorded, recorded
+			}
+			if err := refuseLiveLabel(st, owner); err != nil {
+				return err
 			}
 			if err := attachProjects(cmd, attachTo, projects, noProjects); err != nil {
 				return err
 			}
-			argv := []string{"claude", "--settings", mainSettings, "--channels", telegramChannel}
+			// One bot allows one poller, so a labelled main, often a second
+			// main, starts the channel only when asked.
+			argv := []string{"claude"}
+			channel := withTelegram
+			if _, label := task.SplitOwner(owner); label == "" {
+				channel = true
+			}
+			if channel {
+				argv = append(argv, "--settings", mainSettings, "--channels", telegramChannel)
+			}
 			argv = append(argv, harness.MainArgs(spec, "", "", "")[1:]...)
 			targets, err := claudeConfigs(nil)
 			if err != nil {
@@ -175,10 +197,8 @@ func newMainCommand() *cobra.Command {
 			env = withEnv(env, runner.MainSessionIDEnv, sessionID)
 			// Listed before Claude starts, so a main parked before its first
 			// turn is already a registered main the job can be linked to.
-			if st, err := openStore(); err == nil {
-				_ = recordMainLaunch(st, sessionID, owner)
-			}
-			if os.Getenv("TELEGRAM_BOT_TOKEN") == "" {
+			_ = recordMainLaunch(st, sessionID, owner)
+			if channel && os.Getenv("TELEGRAM_BOT_TOKEN") == "" {
 				if cfg, err := loadConfig(); err == nil {
 					if creds, err := telegram.Resolve(cfg.Telegram, os.Getenv); err == nil {
 						env = withEnv(env, "TELEGRAM_BOT_TOKEN", creds.Token)
@@ -194,6 +214,7 @@ func newMainCommand() *cobra.Command {
 	cmd.Flags().StringArrayVar(&projects, "project", nil, "also get this project's news, by name or by a path inside its repository (repeatable); replaces the attached projects")
 	cmd.Flags().BoolVar(&noProjects, "no-projects", false, "clear the attached projects")
 	cmd.Flags().StringVar(&name, "name", "", "label of another main of the same repository, such as review: the main gets only the news of the runners it spawns and of the projects --project attaches to it")
+	cmd.Flags().BoolVar(&withTelegram, "telegram", false, "start the Telegram channel in a labelled Claude main too, which starts without it; run it in one main per bot")
 	cmd.MarkFlagsMutuallyExclusive("project", "no-projects")
 	cmd.AddCommand(newMainNewsCommand())
 	return cmd
@@ -232,6 +253,9 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		}
 		// The session's recorded owner, label included, even without --name.
 		session, owner = m.Transcript, m.Owner
+	}
+	if err := refuseLiveLabel(s, owner); err != nil {
+		return err
 	}
 	if err := attachProjects(cmd, owner, projects, none); err != nil {
 		return err
@@ -443,6 +467,38 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner string, name
 		return none, fmt.Errorf("cannot resume main session %s: %w", m.ID, err)
 	}
 	return m, nil
+}
+
+// refuseLiveLabel refuses to launch a labelled main while a live main holds
+// that owner's news: a hook or wait holding its cursor, or a pi or omp main
+// whose delivery lease names a live process. An unlabelled owner keeps
+// today's behaviour.
+// shortcut: a Claude main that spawned nothing yet holds nothing, so it is not
+// seen; record the main's PID at launch if that ever matters.
+func refuseLiveLabel(s *state.Store, owner string) error {
+	if _, label := task.SplitOwner(owner); label == "" {
+		return nil
+	}
+	held := ""
+	unlock, err := s.LockCursor(state.CursorName(owner), "main-probe")
+	var holder *state.HeldError
+	switch {
+	case errors.As(err, &holder):
+		held = holder.Error()
+	case err != nil:
+		return err
+	default:
+		unlock()
+	}
+	if n, err := s.ReadMainNews(owner); held == "" && err == nil && n != nil && n.Lease != nil {
+		if start, err := wait.ProcessStart(n.Lease.PID); err == nil && start != "" && start == n.Lease.ProcessStart {
+			held = fmt.Sprintf("its news lease is held by pid %d", n.Lease.PID)
+		}
+	}
+	if held != "" {
+		return fmt.Errorf("main %s is already live (%s); pick another --name", owner, held)
+	}
+	return nil
 }
 
 // sameLabel refuses a --name that is not the label of the owner a resumed

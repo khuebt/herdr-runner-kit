@@ -28,6 +28,8 @@ An upgrade within the same schema needs no migration and is always allowed.
 
 Do not go back to a release with report contract 2 while a runner that handed off (attempt 2 or later) is open: the older binary rejects `report handoff` and drops the task's `attempt`, so a report from the ended session would count again. Let those runners finish, or stop them, first. Do not go back to a release with report contract 1 while runners started by a contract 2 binary are open: the older binary keeps only the last question of a round and rejects `--decision`. See [report-contract.md](report-contract.md#compatibility).
 
+Labelled mains (`hrk main --name`) need no migration: the label is part of the owner string the state already stores. Before going back to a release without `--name`, stop the labelled mains and let their runners finish: an older binary has no `--name`, refuses `spawn --owner <root>#<label>`, and gives a labelled main no project news, but corrupts nothing.
+
 Project records now use `manifestVersion: 10` in kit state and in the committed `handbook/product/project.md` snapshot. Version 10 adds each milestone's optional planned release tag and recorded patch tags. Older records still load and are written as version 10 on their next change. Binaries that only support earlier versions ask you to upgrade before reading version 10.
 
 Before setting any `render.*` ownership key, upgrade every kit that commits records in the repository to at least this release. Ownership is stored in the committed process standard. Older kits ignore those keys even when they use a separate local record. They can recreate an `off` file or replace a `hand` file that still carries the generated marker.

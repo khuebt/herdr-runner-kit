@@ -296,3 +296,62 @@ func TestStopWarnsOfDependents(t *testing.T) {
 		t.Errorf("t2 error %q", got.Error)
 	}
 }
+
+// TestDefaultOwnersOfLabelledMains: from a shell, list, cleanup and gc take
+// the folder's repository with every labelled main of it; from a labelled
+// main, its own tasks and its attached projects'; --owner stays exact.
+func TestDefaultOwnersOfLabelledMains(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	for key, value := range map[string]string{
+		"HRK_STATE_DIR": stateDir, "XDG_CONFIG_HOME": t.TempDir(), "HRK_TASK": "", "HRK_MAIN": "",
+		runner.MainOwnerEnv: "", runner.MainSessionIDEnv: "", "CLAUDE_CODE_SESSION_ID": "", mainNewsHarnessEnv: "",
+	} {
+		t.Setenv(key, value)
+	}
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+	store, err := state.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := task.LabelOwner(repo, "a")
+	titles := map[string]string{
+		repo: "plain-main", a: "label-a", task.LabelOwner(repo, "b"): "label-b",
+		"/other": "other-main", "/other#a": "other-label", "project:web": "web-project", "project:shop": "shop-project",
+	}
+	for owner, title := range titles {
+		if err := store.Create(&task.Task{Owner: owner, Title: title, Status: task.Done}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SetMainProjects(a, []string{"shop"}); err != nil {
+		t.Fatal(err)
+	}
+	list := func(want []string, args ...string) {
+		t.Helper()
+		out, err := runCLI(append([]string{"list"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, title := range titles {
+			if strings.Contains(out, title) != slices.Contains(want, title) {
+				t.Errorf("list %q: %s shown = %v in\n%s", args, title, !slices.Contains(want, title), out)
+			}
+		}
+	}
+	list([]string{"plain-main", "label-a", "label-b", "web-project", "shop-project"})
+	list([]string{"label-b"}, "--owner", task.LabelOwner(repo, "b"))
+	shell := &cobra.Command{}
+	shell.SetContext(context.Background())
+	if owners := defaultOwners(shell); !owners.Labels || !owners.Has(a) || owners.Has("/other#a") {
+		t.Errorf("shell owners = %+v", owners)
+	}
+	t.Setenv("HRK_MAIN", strconv.Itoa(os.Getpid()))
+	t.Setenv(runner.MainOwnerEnv, a)
+	list([]string{"label-a", "shop-project"})
+	t.Setenv(runner.MainOwnerEnv, repo)
+	list([]string{"plain-main", "web-project", "shop-project"})
+}

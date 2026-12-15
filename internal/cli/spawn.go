@@ -75,7 +75,7 @@ func newSpawnCommand() *cobra.Command {
 	f.StringVar(&o.Ticket, "ticket", "", "ticket key the runner's commits carry, such as ABC-123, placed as the project's commit.format says; needs a project task (default: none for a task without a stage)")
 	f.StringVar(&o.Project, "project", "", "registered project the task works for; it runs in the project's folder and reports to project:<name> (default: the project holding --cwd, if any)")
 	f.BoolVar(&review, "review", false, "chain a read-only review runner on another harness after this flow or code task (default: the kind's review)")
-	f.StringVar(&o.Owner, "owner", "", "main session the task reports to: the absolute path of its folder, or project:<name> (default: this main session, else the main repository of the current folder, even from a linked worktree, or project:<name> for a project task)")
+	f.StringVar(&o.Owner, "owner", "", "main session the task reports to: the absolute path of its folder, with #<label> for a main started with hrk main --name, or project:<name> (default: this main session, else the main repository of the current folder, even from a linked worktree, or project:<name> for a project task)")
 	return cmd
 }
 
