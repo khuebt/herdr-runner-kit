@@ -761,3 +761,48 @@ func TestMainRefusesARegistryItCannotRead(t *testing.T) {
 		}
 	}
 }
+
+func TestALabelThatBecameAFolderIsRefused(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	labelled := task.LabelOwner(cwd, "late")
+	id := "5d1c2b7a-3e4f-4a5b-8c6d-7e8f9a0b1c2d"
+	if err := s.RecordMainTranscript(id, "", labelled); err != nil {
+		t.Fatal(err)
+	}
+	start, err := wait.ProcessStart(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordMainLive(labelled, state.MainLive{PID: os.Getpid(), ProcessStart: start}); err != nil {
+		t.Fatal(err)
+	}
+	// Before the folder exists, a wait on the label works.
+	r := testRunner(t)
+	r.Store = s
+	if _, err := wait.Run(context.Background(), r, wait.Options{Owner: labelled, Window: time.Millisecond, Timeout: time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(labelled, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := printMain(t, "--resume", id); err == nil || !strings.Contains(err.Error(), "rename the folder") {
+		t.Errorf("a resume of the label: %v", err)
+	}
+	if _, err := wait.Run(context.Background(), r, wait.Options{Owner: labelled, Window: time.Millisecond, Timeout: time.Millisecond}); err == nil || !strings.Contains(err.Error(), "rename the folder") {
+		t.Errorf("a wait on the label: %v", err)
+	}
+	t.Chdir(labelled)
+	if _, err := printMain(t, "--agent", "claude"); err == nil || !strings.Contains(err.Error(), "rename the folder") {
+		t.Errorf("a main of the folder: %v", err)
+	}
+	// A folder whose name only looks like a label, never claimed, is fine.
+	other := cwd + "#plain"
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(other)
+	if _, err := printMain(t, "--agent", "claude"); err != nil {
+		t.Errorf("a main of an unclaimed folder: %v", err)
+	}
+}

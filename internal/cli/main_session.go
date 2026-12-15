@@ -498,6 +498,9 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner string, name
 // shortcut: a printed launch (no --exec) records no process, so only its
 // pi/omp lease shows it; have the printed shell record it if that matters.
 func claimLabel(s *state.Store, owner string, claim bool) error {
+	if err := s.CheckLabelFolder(owner); err != nil {
+		return err
+	}
 	if _, label := task.SplitOwner(owner); label == "" {
 		return nil
 	}
