@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -48,17 +49,17 @@ const mainSettings = `{"enabledPlugins":{"` + telegramPlugin + `":true}}`
 var claudeSessionUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 func newMainCommand() *cobra.Command {
-	var run, resume, noProjects bool
+	var run, resume, noProjects, withTelegram bool
 	var projects []string
-	var agent string
+	var agent, name string
 	cmd := &cobra.Command{
 		Use:   "main [--resume [<session-id-or-file>]]",
 		Short: "Print, or run, the main session (Claude by default)",
 		Long: "main prints the command that starts the main Claude Code session with the " +
 			"Telegram channel and the main-agent skill in its system prompt. With --exec it " +
 			"runs it and passes the kit's bot token to the Telegram plugin. The plugin is " +
-			"enabled for this session only, so no other Claude session polls the bot. Run " +
-			"only one such session per bot: it answers tasks of every repository. The " +
+			"enabled for this session only; that does not stop another session that polls " +
+			"the same bot, so run only one such session per bot: it answers tasks of every repository. The " +
 			"session gets the news of its folder's tasks, of the project whose repository " +
 			"holds the folder, and of each project --project attaches. The attached " +
 			"projects are kept for the folder, so its auto re-arm hook, hrk wait and a later " +
@@ -67,7 +68,15 @@ func newMainCommand() *cobra.Command {
 			"After a reboot, herdr restores the main session without Telegram or the skill: " +
 			"exit it and run hrk main --exec --resume in that pane, which resumes the session " +
 			"herdr recorded for the pane, else this folder's newest main session, or the one " +
-			"whose id follows. --agent pi or omp starts an interactive main with embedded " +
+			"whose id follows; it keeps the session's --name label for an id or transcript path. " +
+			"Without an id or pane session, --resume --name <label> takes the folder's newest main " +
+			"of that label, and --resume alone refuses, listing the labels, when the folder's mains " +
+			"carry several. --name <label> starts " +
+			"another main of the same repository, with owner <label>@<repository>: it gets " +
+			"only the news of the runners it spawns and of the projects --project attaches " +
+			"to it, never by repository containment, and starts without the Telegram channel " +
+			"unless --telegram asks for it. A label whose main, started with --exec, still runs is refused. " +
+			"--agent pi or omp starts an interactive main with embedded " +
 			"routing rules and durable news, without Claude setup. These mains support " +
 			"outgoing Telegram only; incoming Telegram is unsupported. Authenticate the " +
 			"selected runtime first. Bare agents use runtime defaults; model and effort " +
@@ -78,17 +87,88 @@ func newMainCommand() *cobra.Command {
 			if len(args) > 0 && !resume {
 				return errors.New("a session id needs --resume")
 			}
+			if cmd.Flags().Changed("name") && !task.ValidLabel(name) {
+				return fmt.Errorf("--name %q: a label is 1 to 32 lowercase letters, digits or dashes, starting with a letter or digit", name)
+			}
 			spec, err := harness.ParseMainSpec(agent)
 			if err != nil {
 				return err
 			}
 			if harness.MainUsesExtension(spec.Harness) {
-				return runExtensionMain(cmd, spec, args, run, resume, projects, noProjects)
+				if withTelegram {
+					return errors.New("--telegram starts the Telegram channel of a Claude main; pi and omp mains have none")
+				}
+				return runExtensionMain(cmd, spec, args, run, resume, projects, noProjects, name)
 			}
-			if err := attachProjects(cmd, currentOwner(cmd), projects, noProjects); err != nil {
+			var sessionID string
+			var session []string
+			if resume {
+				id, err := resumeID(args, func() string { return paneSession(cmd.Context()) }, name)
+				if err != nil {
+					return err
+				}
+				session = []string{"--resume", id}
+				// Claude also accepts names and an absolute transcript path.
+				// Names have no known ID until Claude resolves them.
+				if filepath.IsAbs(id) && filepath.Ext(id) == ".jsonl" {
+					id = strings.TrimSuffix(filepath.Base(id), ".jsonl")
+				}
+				if claudeSessionUUID.MatchString(id) {
+					sessionID = strings.ToLower(id)
+				} else if name == "" {
+					fmt.Fprintf(cmd.ErrOrStderr(), "note: %s is no session id or transcript path, so its recorded label is not known before Claude starts; to resume a labelled main, pass its --name\n", id)
+				}
+			} else {
+				var id [16]byte
+				_, _ = rand.Read(id[:])
+				id[6] = (id[6] & 0x0f) | 0x40 // version 4
+				id[8] = (id[8] & 0x3f) | 0x80 // RFC variant
+				sessionID = fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+				session = []string{"--session-id", sessionID}
+			}
+			cwd, err := os.Getwd()
+			if err != nil {
 				return err
 			}
-			argv := []string{"claude", "--settings", mainSettings, "--channels", telegramChannel}
+			// The launched main's owner; projects go to the main this runs in,
+			// unless --name names another.
+			owner, attachTo := runner.CallerOwner(cmd.Context(), cwd), currentOwner(cmd)
+			if name != "" {
+				owner = task.LabelOwner(owner, name)
+				attachTo = owner
+			}
+			st, err := openStore()
+			if err != nil {
+				return err
+			}
+			// A resumed session keeps the owner it was recorded with, label
+			// included, so its env matches what its hooks serve.
+			recorded, err := st.LookupMainSessionOwner(sessionID)
+			if err != nil {
+				return err
+			}
+			if recorded != "" {
+				if err := sameLabel(recorded, name); err != nil {
+					return err
+				}
+				owner, attachTo = recorded, recorded
+			}
+			if err := claimLabel(st, owner, run); err != nil {
+				return err
+			}
+			if err := attachProjects(cmd, attachTo, projects, noProjects); err != nil {
+				return err
+			}
+			// One bot allows one poller, so a labelled main, often a second
+			// main, starts the channel only when asked.
+			argv := []string{"claude"}
+			channel := withTelegram
+			if _, label := task.SplitOwner(owner); label == "" {
+				channel = true
+			}
+			if channel {
+				argv = append(argv, "--settings", mainSettings, "--channels", telegramChannel)
+			}
 			argv = append(argv, harness.MainArgs(spec, "", "", "")[1:]...)
 			targets, err := claudeConfigs(nil)
 			if err != nil {
@@ -100,34 +180,7 @@ func newMainCommand() *cobra.Command {
 			} else {
 				fmt.Fprintf(cmd.ErrOrStderr(), "note: no skill at %s, so the session starts without the routing rules; run hrk setup, or set CLAUDE_CONFIG_DIR\n", skillFile)
 			}
-			var sessionID string
-			if resume {
-				id, err := resumeID(args, func() string { return paneSession(cmd.Context()) })
-				if err != nil {
-					return err
-				}
-				argv = append(argv, "--resume", id)
-				// Claude also accepts names and an absolute transcript path.
-				// Names have no known ID until Claude resolves them.
-				if filepath.IsAbs(id) && filepath.Ext(id) == ".jsonl" {
-					id = strings.TrimSuffix(filepath.Base(id), ".jsonl")
-				}
-				if claudeSessionUUID.MatchString(id) {
-					sessionID = strings.ToLower(id)
-				}
-			} else {
-				var id [16]byte
-				_, _ = rand.Read(id[:])
-				id[6] = (id[6] & 0x0f) | 0x40 // version 4
-				id[8] = (id[8] & 0x3f) | 0x80 // RFC variant
-				sessionID = fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
-				argv = append(argv, "--session-id", sessionID)
-			}
-			cwd, err := os.Getwd()
-			if err != nil {
-				return err
-			}
-			owner := runner.CallerOwner(cmd.Context(), cwd)
+			argv = append(argv, session...)
 			if !run {
 				shown := append([]string{"sh", "-c", `export HRK_MAIN=$$; exec "$@"`, "hrk-main"}, argv...)
 				for i := range shown {
@@ -153,10 +206,10 @@ func newMainCommand() *cobra.Command {
 			env = withEnv(env, runner.MainSessionIDEnv, sessionID)
 			// Listed before Claude starts, so a main parked before its first
 			// turn is already a registered main the job can be linked to.
-			if st, err := openStore(); err == nil {
-				_ = recordMainLaunch(st, sessionID, owner)
+			if err := recordMainLaunch(st, sessionID, owner); err != nil {
+				return fmt.Errorf("register the main session: %w", err)
 			}
-			if os.Getenv("TELEGRAM_BOT_TOKEN") == "" {
+			if channel && os.Getenv("TELEGRAM_BOT_TOKEN") == "" {
 				if cfg, err := loadConfig(); err == nil {
 					if creds, err := telegram.Resolve(cfg.Telegram, os.Getenv); err == nil {
 						env = withEnv(env, "TELEGRAM_BOT_TOKEN", creds.Token)
@@ -171,6 +224,8 @@ func newMainCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&resume, "resume", false, "resume a main session after a reboot: the one whose id follows, else the one herdr recorded for this pane, else this folder's newest")
 	cmd.Flags().StringArrayVar(&projects, "project", nil, "also get this project's news, by name or by a path inside its repository (repeatable); replaces the attached projects")
 	cmd.Flags().BoolVar(&noProjects, "no-projects", false, "clear the attached projects")
+	cmd.Flags().StringVar(&name, "name", "", "label of another main of the same repository, such as review: the main gets only the news of the runners it spawns and of the projects --project attaches to it")
+	cmd.Flags().BoolVar(&withTelegram, "telegram", false, "start the Telegram channel in a labelled Claude main too, which starts without it; run it in one main per bot")
 	cmd.MarkFlagsMutuallyExclusive("project", "no-projects")
 	cmd.AddCommand(newMainNewsCommand())
 	return cmd
@@ -180,7 +235,7 @@ func newMainCommand() *cobra.Command {
 // into an interactive shell that forks commands. No credential is serialized.
 const mainInteractiveShell = `case "$0" in /*) trap 'if [ -f "$0" ] && [ ! -L "$0" ] && [ ! -s "$0" ]; then /bin/rm -f -- "$0"; fi' EXIT;; esac; test -t 0 && test -t 1 || { echo 'main requires an interactive terminal on stdin and stdout' >&2; exit 1; }; unset CLAUDE_CODE_SESSION_ID HRK_MAIN_SESSION_ID; umask 077; export HRK_MAIN=$$; exec "$@"`
 
-func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, run, resume bool, projects []string, none bool) error {
+func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, run, resume bool, projects []string, none bool, name string) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -190,8 +245,8 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		return err
 	}
 	owner := currentOwner(cmd)
-	if err := attachProjects(cmd, owner, projects, none); err != nil {
-		return err
+	if name != "" {
+		owner = task.LabelOwner(task.OwnerRoot(owner), name)
 	}
 	s, err := openStore()
 	if err != nil {
@@ -203,10 +258,18 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		if len(args) == 0 && os.Getenv("HERDR_PANE_ID") != "" {
 			pane, _ = herdr.New().PaneAgentSession(cmd.Context(), os.Getenv("HERDR_PANE_ID"))
 		}
-		session, err = resolveMainResume(s, spec.Harness, owner, cwd, args, pane)
+		m, err := resolveMainResume(s, spec.Harness, owner, name != "", cwd, args, pane)
 		if err != nil {
 			return err
 		}
+		// The session's recorded owner, label included, even without --name.
+		session, owner = m.Transcript, m.Owner
+	}
+	if err := claimLabel(s, owner, run); err != nil {
+		return err
+	}
+	if err := attachProjects(cmd, owner, projects, none); err != nil {
+		return err
 	}
 	var binary string
 	if run {
@@ -346,14 +409,21 @@ func reserveMainTranscript(dir, nonce string) (string, func(), error) {
 	return path, cleanup, nil
 }
 
-func resolveMainResume(s *state.Store, selected task.Harness, owner, cwd string, args []string, pane herdr.PaneSession) (string, error) {
+// resolveMainResume picks the registered session hrk main --resume resumes.
+// A session id, file or pane identity picks among the sessions of every
+// label of owner's root, and with named a session of another label than
+// owner's is refused. Without such a pick it takes the newest session of
+// owner with named, else of the root, refusing with their list when several
+// labels have sessions.
+func resolveMainResume(s *state.Store, selected task.Harness, owner string, named bool, cwd string, args []string, pane herdr.PaneSession) (state.MainSession, error) {
+	none := state.MainSession{}
 	sessions, err := s.TypedMainSessions()
 	if err != nil {
-		return "", err
+		return none, err
 	}
 	var eligible []state.MainSession
 	for _, m := range sessions {
-		if m.Harness == selected && m.Owner == owner && m.Cwd == cwd {
+		if m.Harness == selected && m.Cwd == cwd && task.OwnerRoot(m.Owner) == task.OwnerRoot(owner) {
 			eligible = append(eligible, m)
 		}
 	}
@@ -361,11 +431,11 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner, cwd string,
 	if len(args) > 0 {
 		ref = args[0]
 		if ref == "" {
-			return "", errors.New("main resume needs a non-empty session id or file")
+			return none, errors.New("main resume needs a non-empty session id or file")
 		}
 		path, err = filepath.Abs(ref)
 		if err != nil {
-			return "", err
+			return none, err
 		}
 	} else if pane.Agent == string(selected) && (pane.Kind == "id" || pane.Kind == "path" && filepath.IsAbs(pane.Value)) {
 		ref, path, kind = pane.Value, pane.Value, pane.Kind
@@ -378,34 +448,135 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner, cwd string,
 			}
 		}
 		if len(matches) > 1 {
-			return "", fmt.Errorf("ambiguous registered main session %q", ref)
+			return none, fmt.Errorf("ambiguous registered main session %q", ref)
 		}
 		if len(args) > 0 && len(matches) == 0 {
-			return "", fmt.Errorf("main session %q is not registered for %s, owner %s and cwd %s", ref, selected, owner, cwd)
+			return none, fmt.Errorf("main session %q is not registered for %s, owner %s and cwd %s", ref, selected, owner, cwd)
+		}
+		// The pane's own session is never swapped for another one.
+		for _, m := range sessions {
+			if len(matches) == 0 && m.Harness == selected && (kind != "path" && m.ID == ref || kind != "id" && m.Transcript == path) {
+				return none, fmt.Errorf("this pane's %s session %s was started in %s and reports to %s; if that folder still exists, run hrk main --agent %s --resume there, or pass another session id", selected, m.ID, m.Cwd, m.Owner, selected)
+			}
 		}
 	}
+	if len(matches) == 1 && named && matches[0].Owner != owner {
+		return none, fmt.Errorf("main session owner cannot change: session %s reports to %s; resume it without --name", matches[0].ID, matches[0].Owner)
+	}
 	if len(matches) == 0 {
+		var labels []string
 		for _, m := range eligible {
+			if named && m.Owner != owner {
+				continue
+			}
+			if _, label := task.SplitOwner(m.Owner); !slices.Contains(labels, label) {
+				labels = append(labels, label)
+			}
 			if len(matches) == 0 || m.UpdatedAt.After(matches[0].UpdatedAt) {
 				matches = []state.MainSession{m}
 			}
 		}
+		if len(labels) > 1 {
+			return none, fmt.Errorf("registered %s main sessions of %s have several labels: %s; pass --name <label>, or the session id", selected, task.OwnerRoot(owner), labelList(labels))
+		}
 	}
 	if len(matches) == 0 {
-		return "", fmt.Errorf("no registered %s main session for owner %s and cwd %s", selected, owner, cwd)
+		return none, fmt.Errorf("no registered %s main session for owner %s and cwd %s", selected, owner, cwd)
 	}
 	m := matches[0]
 	if _, err := harness.VerifyMainTranscript(harness.MainTranscriptTarget{Harness: m.Harness, ID: m.ID, File: m.Transcript, Cwd: m.Cwd}, nil); err != nil {
-		return "", fmt.Errorf("cannot resume main session %s: %w", m.ID, err)
+		return none, fmt.Errorf("cannot resume main session %s: %w", m.ID, err)
 	}
-	return m.Transcript, nil
+	return m, nil
+}
+
+// claimLabel refuses to launch a labelled main while a main of that owner
+// runs: one hrk main --exec recorded, or a pi or omp main whose delivery
+// lease names a running process. A record of a process that is gone is
+// ignored. With claim, it then records this process, which exec turns into
+// the main. The check and the claim hold the owner's own lock, so of two
+// launches at once the second sees the first. An unlabelled owner keeps
+// today's behaviour.
+// shortcut: a printed launch (no --exec) records no process, so only its
+// pi/omp lease shows it; have the printed shell record it if that matters.
+func claimLabel(s *state.Store, owner string, claim bool) error {
+	if _, label := task.SplitOwner(owner); label == "" {
+		return nil
+	}
+	unlock, err := s.LockMainLive(owner)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	pid := 0
+	live, ok, err := s.ReadMainLive(owner)
+	if err != nil {
+		return err
+	}
+	if ok {
+		if alive, err := processAlive(live.PID, live.ProcessStart); err != nil {
+			return err
+		} else if alive {
+			pid = live.PID
+		}
+	}
+	if pid == 0 {
+		n, err := s.ReadMainNews(owner)
+		if err != nil {
+			return err
+		}
+		if n != nil && n.Lease != nil {
+			if alive, err := processAlive(n.Lease.PID, n.Lease.ProcessStart); err != nil {
+				return err
+			} else if alive {
+				pid = n.Lease.PID
+			}
+		}
+	}
+	if pid != 0 {
+		return fmt.Errorf("main %s is already running (pid %d); pick another --name", owner, pid)
+	}
+	if !claim {
+		return nil
+	}
+	start, err := wait.ProcessStart(os.Getpid())
+	if err != nil {
+		return err
+	}
+	return s.RecordMainLive(owner, state.MainLive{PID: os.Getpid(), ProcessStart: start})
+}
+
+// processAlive reports whether pid still runs as the process that started at
+// start, so a reused PID does not count.
+func processAlive(pid int, start string) (bool, error) {
+	got, err := wait.ProcessStart(pid)
+	return got != "" && got == start, err
+}
+
+// sameLabel refuses a --name that is not the label of the owner a resumed
+// session was recorded with; an empty name keeps that label.
+func sameLabel(recorded, name string) error {
+	if _, label := task.SplitOwner(recorded); name != "" && name != label {
+		return fmt.Errorf("main session owner cannot change: the session reports to %s; resume it without --name", recorded)
+	}
+	return nil
+}
+
+// labelList names labels sorted, the unlabelled main as (none).
+func labelList(labels []string) string {
+	out := make([]string, len(labels))
+	for i, label := range labels {
+		out[i] = cmp.Or(label, "(none)")
+	}
+	slices.Sort(out)
+	return strings.Join(out, ", ")
 }
 
 // resumeID is the session id hrk main --resume resumes: args[0], else the
 // Claude session herdr recorded for the pane, which pane returns, else the
 // newest recorded main session whose transcript is in the current folder's
-// Claude project folder.
-func resumeID(args []string, pane func() string) (string, error) {
+// Claude project folder, of label name when it is given.
+func resumeID(args []string, pane func() string, name string) (string, error) {
 	if len(args) > 0 {
 		return args[0], nil
 	}
@@ -420,10 +591,19 @@ func resumeID(args []string, pane func() string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if id := newestMainSession(s.MainSessions(), cwd); id != "" {
-		return id, nil
+	owner := ""
+	if name != "" {
+		owner = task.LabelOwner(runner.CallerOwner(context.Background(), cwd), name)
 	}
-	return "", fmt.Errorf("no main session of %s is recorded; pass its id: hrk main --exec --resume <session-id>", cwd)
+	// Only Claude's registry: a damaged pi/omp one must not block a Claude resume.
+	sessions, err := s.ClaudeMainSessions()
+	if err != nil {
+		return "", err
+	}
+	if id, err := newestMainSession(sessions, cwd, owner); id != "" || err != nil {
+		return id, err
+	}
+	return "", fmt.Errorf("no main session of %s is recorded; pass its id: hrk main --exec --resume <session-id>", cmp.Or(owner, cwd))
 }
 
 // paneSession returns the Claude session herdr recorded for the pane hrk
@@ -438,21 +618,34 @@ func paneSession(ctx context.Context) string {
 }
 
 // newestMainSession returns the newest of sessions whose transcript lives in
-// the Claude project folder of dir, or "". Claude names that folder after
-// dir with every character but letters and digits turned into a dash.
-func newestMainSession(sessions []state.MainSession, dir string) string {
+// the Claude project folder of dir, of owner when it is not empty, or "".
+// Without owner, sessions of several labels there are refused with their
+// list. Claude names that folder after dir with every character but letters
+// and digits turned into a dash.
+func newestMainSession(sessions []state.MainSession, dir, owner string) (string, error) {
 	name := strings.Map(func(r rune) rune {
 		if r < utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
 			return r
 		}
 		return '-'
 	}, dir)
+	id := ""
+	var labels []string
 	for _, m := range slices.Backward(sessions) {
-		if m.Harness == "" && m.Transcript != "" && filepath.Base(filepath.Dir(m.Transcript)) == name {
-			return m.ID
+		if m.Harness != "" || m.Transcript == "" || filepath.Base(filepath.Dir(m.Transcript)) != name || owner != "" && m.Owner != owner {
+			continue
+		}
+		if id == "" {
+			id = m.ID
+		}
+		if _, label := task.SplitOwner(m.Owner); !slices.Contains(labels, label) {
+			labels = append(labels, label)
 		}
 	}
-	return ""
+	if len(labels) > 1 {
+		return "", fmt.Errorf("main sessions of %s have several labels: %s; pass --name <label>, or the session id", dir, labelList(labels))
+	}
+	return id, nil
 }
 
 // attachProjects replaces the projects attached to the current folder's main
@@ -466,6 +659,11 @@ func attachProjects(cmd *cobra.Command, owner string, projects []string, none bo
 	names := s.MainProjects(owner)
 	if none || len(projects) > 0 {
 		if names, err = resolveProjects(s, projects); err != nil {
+			return err
+		}
+		// A main without a cursor yet would start its first wait at the end
+		// of the log, past the news the projects write from now on.
+		if err := s.InitCursor(state.CursorName(owner)); err != nil {
 			return err
 		}
 		if err := s.SetMainProjects(owner, names); err != nil {
@@ -487,7 +685,9 @@ func attachProjects(cmd *cobra.Command, owner string, projects []string, none bo
 // resumed session keeps the owner its tasks already report to, whatever
 // folder it is resumed from.
 func recordMainLaunch(s *state.Store, sessionID, owner string) error {
-	if s.MainSessionOwner(sessionID) != "" {
+	if recorded, err := s.LookupMainSessionOwner(sessionID); err != nil {
+		return err
+	} else if recorded != "" {
 		owner = ""
 	}
 	return s.RecordMainTranscript(sessionID, "", owner)
@@ -817,7 +1017,7 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 			case <-time.After(max(time.Until(due), time.Until(retry))):
 			}
 			retry = time.Now().Add(runner.GCRetry)
-			if _, err := r.GC(ctx, runner.Owners{Owner: owner, Projects: true}, runner.GCAge, false, false); err != nil {
+			if _, err := r.GC(ctx, mainOwners(r.Store, owner), runner.GCAge, false, false); err != nil {
 				return "error"
 			}
 		default:

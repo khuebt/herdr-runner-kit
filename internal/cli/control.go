@@ -16,6 +16,7 @@ import (
 	"github.com/khuebt/herdr-runner-kit/internal/runner"
 	"github.com/khuebt/herdr-runner-kit/internal/state"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
+	"github.com/khuebt/herdr-runner-kit/internal/wait"
 )
 
 // maxPromptBytes bounds --stdin text; a longer prompt is an error, never cut.
@@ -226,7 +227,7 @@ func newGCCommand() *cobra.Command {
 			case owner != "":
 				owners.Owner = owner
 			case !all:
-				owners = runner.Owners{Owner: currentOwner(cmd), Projects: true}
+				owners = defaultOwners(cmd)
 			}
 			closed, err := r.GC(cmd.Context(), owners, olderThan, removeWorktree, kept)
 			if len(closed) > 0 {
@@ -241,7 +242,7 @@ func newGCCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&removeWorktree, "remove-worktree", false, "also remove clean worktrees (branches are kept)")
 	cmd.Flags().BoolVar(&kept, "kept", false, "also close kept runners whose task finished at least --older-than ago")
 	cmd.Flags().BoolVar(&all, "all", false, "close runners of every main session")
-	cmd.Flags().StringVar(&owner, "owner", "", "close runners of this main session only (default: the main repository of the current folder, plus the tasks of every project)")
+	cmd.Flags().StringVar(&owner, "owner", "", "close runners of this main session only, such as /repo or review@/repo (default: "+defaultOwnersHelp+")")
 	cmd.MarkFlagsMutuallyExclusive("owner", "all")
 	return cmd
 }
@@ -252,7 +253,8 @@ func newCleanupCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cleanup [id]...",
 		Short: "List finished worktrees and branches left behind, and remove the merged ones with --yes",
-		Long: "cleanup fetches origin, then lists the finished worktree tasks of this main session and of every project whose " +
+		Long: "cleanup fetches origin, then lists the finished worktree tasks of this main session (from a shell, of the " +
+			"current repository's mains, labelled ones included) and of every project (a labelled main: its attached ones) whose " +
 			"worktree or branch is still there: merged (safe to remove), unmerged, dirty or kept. With --yes " +
 			"it removes the worktree and deletes the local branch of each merged one, or of the given " +
 			"ids. Unmerged branches and worktrees with changes are never removed.",
@@ -273,7 +275,7 @@ func newCleanupCommand() *cobra.Command {
 			// as in list.
 			owners := runner.Owners{Owner: owner}
 			if owner == "" {
-				owners = runner.Owners{Owner: currentOwner(cmd), Projects: true}
+				owners = defaultOwners(cmd)
 			}
 			items, err := r.Cleanable(cmd.Context(), owners, !noFetch)
 			if err != nil {
@@ -315,7 +317,7 @@ func newCleanupCommand() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, "remove the worktree and branch of each merged task")
 	cmd.Flags().BoolVar(&noFetch, "no-fetch", false, "compare with the local refs, without fetching origin")
-	cmd.Flags().StringVar(&owner, "owner", "", "main session whose tasks to clean (default: the main repository of the current folder, plus the tasks of every project)")
+	cmd.Flags().StringVar(&owner, "owner", "", "main session whose tasks to clean, such as /repo or review@/repo (default: "+defaultOwnersHelp+")")
 	return cmd
 }
 
@@ -338,9 +340,14 @@ func newListCommand() *cobra.Command {
 			}
 			// Without --owner, project tasks show along with the folder's,
 			// as wait watches them.
-			projects := owner == ""
-			if !all && owner == "" {
-				owner = currentOwner(cmd)
+			// --all wins over --owner, as it always did.
+			var owners runner.Owners
+			switch {
+			case all:
+			case owner != "":
+				owners.Owner = owner
+			default:
+				owners = defaultOwners(cmd)
 			}
 			live, _ := r.Herdr.AgentList(cmd.Context()) // herdr down: show stored state only
 			last, err := lastEvents(r.Store)
@@ -351,7 +358,7 @@ func newListCommand() *cobra.Command {
 			now := time.Now()
 			fmt.Fprintln(w, "ID\tKIND\tAGENT\tSTATUS\tLIVE\tTAB\tAGE\tLAST\tTITLE")
 			for _, t := range tasks {
-				if !all && t.Owner != owner && (!projects || !task.IsProjectOwner(t.Owner)) {
+				if !owners.Has(t.Owner) {
 					continue
 				}
 				state := "-"
@@ -376,7 +383,7 @@ func newListCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "show tasks of every main session")
-	cmd.Flags().StringVar(&owner, "owner", "", "show tasks of this main session only (default: the main repository of the current folder, plus the tasks of every project)")
+	cmd.Flags().StringVar(&owner, "owner", "", "show tasks of this main session only, such as /repo or review@/repo (default: "+defaultOwnersHelp+")")
 	return cmd
 }
 
@@ -711,6 +718,38 @@ func currentOwner(cmd *cobra.Command) string {
 		}
 	}
 	return folderOwner(cmd)
+}
+
+// defaultOwnersHelp describes defaultOwners in flag help.
+const defaultOwnersHelp = "in a labelled main, its own tasks and those of its attached projects; else this main session, " +
+	"or from a shell the main repository of the current folder with every labelled main of it, plus the tasks of every project"
+
+// defaultOwners selects the tasks list, cleanup and gc show without --owner
+// or --all: a labelled main's own and its attached projects'; an unlabelled
+// main's and every project's; from a shell, those of the folder's repository
+// and every labelled main of it, and every project's.
+func defaultOwners(cmd *cobra.Command) runner.Owners {
+	s, err := openStore()
+	if err == nil {
+		if owner, _ := runner.MainOwner(s, os.Getenv); owner != "" {
+			return mainOwners(s, owner)
+		}
+	}
+	return runner.Owners{Owner: folderOwner(cmd), Projects: true, Labels: true}
+}
+
+// mainOwners selects the tasks of the main session of owner: a labelled
+// main's own and its attached projects', any other main's and every
+// project's.
+func mainOwners(s *state.Store, owner string) runner.Owners {
+	if _, label := task.SplitOwner(owner); label == "" {
+		return runner.Owners{Owner: owner, Projects: true}
+	}
+	var also []string
+	for _, name := range wait.AttachedProjects(s, owner) {
+		also = append(also, task.ProjectOwner(name))
+	}
+	return runner.Owners{Owner: owner, Also: also}
 }
 
 func folderOwner(cmd *cobra.Command) string {

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -545,6 +546,111 @@ func TestWaitSeesTheProjectHoldingItsFolder(t *testing.T) {
 	got := get(t, ch)
 	if got.err != nil || len(got.res.Lines) != 1 || !strings.HasPrefix(got.res.Lines[0], proj.ID+" done") {
 		t.Fatalf("lines = %q, err = %v", got.res.Lines, got.err)
+	}
+}
+
+// TestLabelledMainsOfOneRepositoryGetOnlyTheirOwnNews: two labelled mains of
+// one repository each spawn a runner, in a plain repository and in one
+// registered as a project; each gets only its own runner's news, once, and
+// the other main's cursor does not move.
+func TestLabelledMainsOfOneRepositoryGetOnlyTheirOwnNews(t *testing.T) {
+	for _, registered := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "project"}[registered], func(t *testing.T) {
+			r, _ := newTestRunner(t)
+			repo, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("git", "-C", repo, "init", "-q", "-b", "main").CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v %s", err, out)
+			}
+			t.Chdir(repo)
+			if registered {
+				if _, err := r.Store.ReserveProject("demo-app", repo); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.Store.CommitProject("demo-app"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.StartLauncher = func(string) (int, error) { return 4242, nil }
+			r.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+			a, b := task.LabelOwner(repo, "a"), task.LabelOwner(repo, "b")
+			spawn := func(main string) *task.Task {
+				t.Helper()
+				env := map[string]string{
+					"HERDR_ENV": "1", "HERDR_WORKSPACE_ID": "w1", "CLAUDE_CONFIG_DIR": t.TempDir(),
+					"HRK_MAIN": strconv.Itoa(os.Getpid()), runner.MainOwnerEnv: main,
+				}
+				r.Getenv = func(key string) string { return env[key] }
+				tk, err := r.Spawn(context.Background(), runner.SpawnOptions{Kind: "research", Prompt: "x"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tk.Owner != main {
+					t.Fatalf("owner = %q, want the spawning main's %q", tk.Owner, main)
+				}
+				setRunning(t, r, tk.ID)
+				return tk
+			}
+			taskA, taskB := spawn(a), spawn(b)
+			r.Getenv = func(string) string { return "" }
+			for _, o := range []string{a, b, repo} {
+				if err := r.Store.InitCursor(state.CursorName(o)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cursorB, _, err := r.Store.Cursor(state.CursorName(b))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ch := start(r, Options{Owner: a, Window: time.Millisecond})
+			waitBlocked()
+			report(t, r, taskA.ID, "a's work")
+			if got := get(t, ch); got.err != nil || len(got.res.Lines) != 1 || !strings.HasPrefix(got.res.Lines[0], taskA.ID+" done") {
+				t.Fatalf("a: lines = %q, err = %v", got.res.Lines, got.err)
+			}
+			if moved, _, _ := r.Store.Cursor(state.CursorName(b)); moved != cursorB {
+				t.Fatalf("b's cursor moved from %d to %d", cursorB, moved)
+			}
+			ch = start(r, Options{Owner: b, Window: time.Millisecond})
+			waitBlocked()
+			report(t, r, taskB.ID, "b's work")
+			if got := get(t, ch); got.err != nil || len(got.res.Lines) != 1 || !strings.HasPrefix(got.res.Lines[0], taskB.ID+" done") {
+				t.Fatalf("b: lines = %q, err = %v", got.res.Lines, got.err)
+			}
+			// a got its line once, and the repository's unlabelled main none.
+			addTask(t, r, task.Running, a)
+			addTask(t, r, task.Running, repo)
+			for _, o := range []string{a, repo} {
+				if got := get(t, start(r, Options{Owner: o, Window: time.Millisecond, Timeout: 200 * time.Millisecond})); !got.res.TimedOut {
+					t.Fatalf("%s got news: %+v", o, got.res)
+				}
+			}
+		})
+	}
+}
+
+func TestLabelledMainGetsOnlyAttachedProjects(t *testing.T) {
+	r, _ := newTestRunner(t)
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Store.ReserveProject("demo-app", repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.CommitProject("demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	attached, plain := task.LabelOwner(repo, "a"), task.LabelOwner(repo, "b")
+	if err := r.Store.SetMainProjects(attached, []string{"demo-app"}); err != nil {
+		t.Fatal(err)
+	}
+	for o, want := range map[string][]string{repo: {"demo-app"}, attached: {"demo-app"}, plain: nil} {
+		if got := AttachedProjects(r.Store, o); !slices.Equal(got, want) {
+			t.Errorf("AttachedProjects(%s) = %q, want %q", o, got, want)
+		}
 	}
 }
 

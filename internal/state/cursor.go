@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/khuebt/herdr-runner-kit/internal/fsutil"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 )
 
@@ -128,6 +129,8 @@ func (s *Store) ClearOffered(name string) error {
 // InitCursor saves the current end of the log as the cursor of a watcher
 // that has none yet. spawn calls it before writing the task's first event, so
 // a main session's first wait sees everything its tasks report.
+// The cursor is created only if absent, so an initialiser that loses a race
+// never rewinds a cursor a delivery has already moved.
 func (s *Store) InitCursor(name string) error {
 	if _, ok, err := s.Cursor(name); err != nil || ok {
 		return err
@@ -136,8 +139,17 @@ func (s *Store) InitCursor(name string) error {
 	if err != nil {
 		return err
 	}
-	return s.SaveCursor(name, end)
+	initCursorRace()
+	path := s.cursorPath(name)
+	if _, err := fsutil.CreateExclusive(path, []byte(strconv.FormatInt(end, 10)+"\n"), filePerm); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
 }
+
+// initCursorRace runs between InitCursor's look and its write; tests use it
+// to move the cursor in between.
+var initCursorRace = func() {}
 
 // EventsEnd returns the size of the event log.
 func (s *Store) EventsEnd() (int64, error) {
@@ -184,10 +196,11 @@ func (s *Store) LockCursor(name, holder string) (func(), error) {
 }
 
 // Retention of RecordMainTranscript. Main sessions are grouped by the Claude
-// project folder of their transcript, so a folder's newest main session is
-// never pushed out by main sessions of other folders: each folder keeps its
-// newest few, sessions without a transcript share one group of their own,
-// and mainSessionsMax only bounds the whole file. The auto re-arm hook moves
+// project folder of their transcript and by their owner, so a folder's newest
+// main session is never pushed out by main sessions of other folders, nor by
+// the labelled mains (hrk main --name) of its own: each group keeps its
+// newest few, sessions without a transcript share one group per owner, and
+// mainSessionsMax only bounds the whole file. The auto re-arm hook moves
 // a main session's id to the end on every turn, so only a main session idle
 // while others of its own folder start falls out.
 const (
@@ -221,7 +234,17 @@ func (s *Store) MainSessions() []MainSession {
 }
 
 func readMainSessions(path string) []MainSession {
-	data, _ := os.ReadFile(path)
+	out, _ := readMainSessionsFile(path)
+	return out
+}
+
+// readMainSessionsFile reads the legacy Claude registry; a missing one is
+// empty, one that cannot be read is an error.
+func readMainSessionsFile(path string) ([]MainSession, error) {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("read the registered main sessions: %w", err)
+	}
 	var out []MainSession
 	for line := range strings.SplitSeq(string(data), "\n") {
 		id, rest, _ := strings.Cut(line, "\t")
@@ -230,7 +253,7 @@ func readMainSessions(path string) []MainSession {
 			out = append(out, MainSession{ID: id, Transcript: strings.TrimSpace(transcript), Owner: strings.TrimSpace(owner)})
 		}
 	}
-	return out
+	return out, nil
 }
 
 // RecordMainSession remembers the Claude session id of a main session,
@@ -251,7 +274,11 @@ func (s *Store) RecordMainTranscript(id, transcript, owner string) error {
 		return err
 	}
 	defer unlock()
-	sessions := readMainSessions(s.mainSessionsPath())
+	// A registry that cannot be read is never replaced by one without its rows.
+	sessions, err := readMainSessionsFile(s.mainSessionsPath())
+	if err != nil {
+		return err
+	}
 	if n := len(sessions); n > 0 && sessions[n-1].ID == id && (transcript == "" || sessions[n-1].Transcript == transcript) &&
 		(owner == "" || sessions[n-1].Owner == owner) {
 		return nil
@@ -298,6 +325,7 @@ func pruneMainSessions(sessions []MainSession, pinned map[string]bool) []MainSes
 		if t := sessions[i].Transcript; t != "" {
 			group, limit = filepath.Dir(t), mainSessionsPerFolder
 		}
+		group += "\x00" + sessions[i].Owner
 		if perGroup[group]++; perGroup[group] <= limit {
 			keep[i] = true
 			total++
@@ -310,6 +338,24 @@ func pruneMainSessions(sessions []MainSession, pinned map[string]bool) []MainSes
 		}
 	}
 	return out
+}
+
+// ClaudeMainSessions reads Claude's registry alone, oldest first; an error
+// means it exists but cannot be read.
+func (s *Store) ClaudeMainSessions() ([]MainSession, error) {
+	return readMainSessionsFile(s.mainSessionsPath())
+}
+
+// LookupMainSessionOwner is MainSessionOwner for a caller that must not
+// mistake a registry it cannot read for one without id.
+func (s *Store) LookupMainSessionOwner(id string) (string, error) {
+	sessions, err := readMainSessionsFile(s.mainSessionsPath())
+	for _, m := range sessions {
+		if id != "" && m.ID == id {
+			return m.Owner, nil
+		}
+	}
+	return "", err
 }
 
 // MainSessionOwner returns the owner recorded for main session id, or "".

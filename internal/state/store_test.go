@@ -420,6 +420,35 @@ func TestMainSessionsKeepEachFolderNewest(t *testing.T) {
 	}
 }
 
+func TestMainSessionsKeepEachLabelledMainOfAFolder(t *testing.T) {
+	s := openStore(t)
+	// The launch record of a labelled main, before its hook adds the
+	// transcript, then other mains of the same folder and their /clear.
+	if err := s.RecordMainTranscript("review", "", "review@/repo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordMainTranscript("review", "/h/.claude/projects/repo/review.jsonl", ""); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 10 {
+		id := fmt.Sprintf("plain%d", i)
+		if err := s.RecordMainTranscript(id, "/h/.claude/projects/repo/"+id+".jsonl", "/repo"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 10 {
+		if err := s.RecordMainTranscript(fmt.Sprintf("launch%d", i), "", "/repo"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.MainSessionOwner("review") != "review@/repo" {
+		t.Fatalf("the labelled main was pushed out by its folder's other mains: %+v", s.MainSessions())
+	}
+	if s.IsMainSession("plain5") || !s.IsMainSession("plain6") || s.IsMainSession("launch1") || !s.IsMainSession("launch2") {
+		t.Fatalf("each owner keeps its newest few: %+v", s.MainSessions())
+	}
+}
+
 func TestMainSessionsReadLegacyLinesAndIgnoreUnlisted(t *testing.T) {
 	s := openStore(t)
 	if err := os.WriteFile(filepath.Join(s.Dir(), "main-sessions"), []byte("old\nmid\t/p/a/mid.jsonl\n"), 0o600); err != nil {
@@ -522,5 +551,49 @@ func TestParkedMainLinksGoWithTheirSession(t *testing.T) {
 	data, _ := os.ReadFile(filepath.Join(s.Dir(), "main-parked"))
 	if string(data) != "new\torig\n" {
 		t.Errorf("main-parked = %q", data)
+	}
+}
+
+func TestLateInitCursorKeepsADeliveredCursor(t *testing.T) {
+	s := openStore(t)
+	if err := s.Append(Event{Type: "done", Task: "t1"}); err != nil {
+		t.Fatal(err)
+	}
+	// A delivery moves the cursor while the initialiser is between its look
+	// and its write.
+	initCursorRace = func() {
+		if err := s.SaveCursor("c", 220); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { initCursorRace = func() {} })
+	if err := s.InitCursor("c"); err != nil {
+		t.Fatal(err)
+	}
+	if off, ok, err := s.Cursor("c"); err != nil || !ok || off != 220 {
+		t.Fatalf("cursor = %d, %v, %v; want the delivered 220", off, ok, err)
+	}
+}
+
+func TestAnUnreadableRegistryIsNeverOverwritten(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	s := openStore(t)
+	if err := s.RecordMainTranscript("first", "", "/repo"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.Dir(), mainSessionsFile)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordMainTranscript("second", "", "review@/repo"); err == nil {
+		t.Fatal("recorded over a registry it could not read")
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s.MainSessionOwner("first") != "/repo" {
+		t.Fatalf("the earlier row was lost: %+v", s.MainSessions())
 	}
 }

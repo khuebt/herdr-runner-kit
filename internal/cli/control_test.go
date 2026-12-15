@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -104,16 +105,34 @@ func TestSpawnLineNamesTheBase(t *testing.T) {
 func TestSpawnLineNamesAnotherOwner(t *testing.T) {
 	dir := t.TempDir()
 	tk := &task.Task{ID: "t1", Status: task.Starting, Agent: "claude", Kind: "research", Title: "x", Cwd: dir, Owner: dir}
-	if got := otherOwner(context.Background(), tk); got != "" {
+	if got := otherOwner(context.Background(), tk, ""); got != "" {
 		t.Errorf("the folder's own owner shown: %q", got)
 	}
 	tk.Owner = "/repo"
-	if got, want := ownedSpawnLine(tk, otherOwner(context.Background(), tk)), "t1 starting · claude · research · reports to /repo · x"; got != want {
+	if got, want := ownedSpawnLine(tk, otherOwner(context.Background(), tk, "")), "t1 starting · claude · research · reports to /repo · x"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	tk.Project, tk.Owner = "shop", task.ProjectOwner("shop")
-	if got := otherOwner(context.Background(), tk); got != "" {
+	if got := otherOwner(context.Background(), tk, ""); got != "" {
 		t.Errorf("a project task's own owner shown: %q", got)
+	}
+	// A labelled main's spawn in its own repository reports to it, unnamed;
+	// another label, or the label from another folder, is named.
+	tk.Project, tk.Owner = "", task.LabelOwner(dir, "review")
+	if got := otherOwner(context.Background(), tk, tk.Owner); got != "" {
+		t.Errorf("the calling labelled main shown: %q", got)
+	}
+	if got := otherOwner(context.Background(), tk, task.LabelOwner(dir, "other")); got != tk.Owner {
+		t.Errorf("another label = %q, want it named", got)
+	}
+	tk.Project = "shop" // a project task of the labelled main's own repository
+	if got := otherOwner(context.Background(), tk, tk.Owner); got != "" {
+		t.Errorf("the calling labelled main shown for its project task: %q", got)
+	}
+	tk.Project = ""
+	tk.Cwd = t.TempDir()
+	if got := otherOwner(context.Background(), tk, tk.Owner); got != tk.Owner {
+		t.Errorf("a spawn from a scratchpad = %q, want the labelled owner named", got)
 	}
 }
 
@@ -282,4 +301,140 @@ func TestStopWarnsOfDependents(t *testing.T) {
 	if got, _ := store.Get("t2"); got.Error != "parent t1 stopped" {
 		t.Errorf("t2 error %q", got.Error)
 	}
+}
+
+// TestDefaultOwnersOfLabelledMains: from a shell, list, cleanup and gc take
+// the folder's repository with every labelled main of it; from a labelled
+// main, its own tasks and its attached projects'; --owner stays exact.
+func TestDefaultOwnersOfLabelledMains(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	for key, value := range map[string]string{
+		"HRK_STATE_DIR": stateDir, "XDG_CONFIG_HOME": t.TempDir(), "HRK_TASK": "", "HRK_MAIN": "",
+		runner.MainOwnerEnv: "", runner.MainSessionIDEnv: "", "CLAUDE_CODE_SESSION_ID": "", mainNewsHarnessEnv: "",
+	} {
+		t.Setenv(key, value)
+	}
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+	store, err := state.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := task.LabelOwner(repo, "a")
+	titles := map[string]string{
+		repo: "plain-main", a: "label-a", task.LabelOwner(repo, "b"): "label-b",
+		"/other": "other-main", "a@/other": "other-label", "project:web": "web-project", "project:shop": "shop-project",
+	}
+	for owner, title := range titles {
+		if err := store.Create(&task.Task{Owner: owner, Title: title, Status: task.Done}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SetMainProjects(a, []string{"shop"}); err != nil {
+		t.Fatal(err)
+	}
+	list := func(want []string, args ...string) {
+		t.Helper()
+		out, err := runCLI(append([]string{"list"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, title := range titles {
+			if strings.Contains(out, title) != slices.Contains(want, title) {
+				t.Errorf("list %q: %s shown = %v in\n%s", args, title, !slices.Contains(want, title), out)
+			}
+		}
+	}
+	list([]string{"plain-main", "label-a", "label-b", "web-project", "shop-project"})
+	list([]string{"label-b"}, "--owner", task.LabelOwner(repo, "b"))
+	all := make([]string, 0, len(titles))
+	for _, title := range titles {
+		all = append(all, title)
+	}
+	list(all, "--all", "--owner", task.LabelOwner(repo, "b")) // --all wins, as before
+	shell := &cobra.Command{}
+	shell.SetContext(context.Background())
+	if owners := defaultOwners(shell); !owners.Labels || !owners.Has(a) || owners.Has("a@/other") {
+		t.Errorf("shell owners = %+v", owners)
+	}
+	t.Setenv("HRK_MAIN", strconv.Itoa(os.Getpid()))
+	t.Setenv(runner.MainOwnerEnv, a)
+	list([]string{"label-a", "shop-project"})
+	t.Setenv(runner.MainOwnerEnv, repo)
+	list([]string{"plain-main", "web-project", "shop-project"})
+}
+
+// gc and cleanup without --owner take the default owners list does: from a
+// plain shell the repository's mains, labelled ones included, and every
+// project; inside a labelled main its own and its attached projects'.
+func TestGCAndCleanupDefaultToTheMainsOwners(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	bin := t.TempDir()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git:", err)
+	}
+	if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{
+		"HRK_STATE_DIR": stateDir, "XDG_CONFIG_HOME": t.TempDir(), "HRK_TASK": "", "HRK_MAIN": "",
+		runner.MainOwnerEnv: "", runner.MainSessionIDEnv: "", "CLAUDE_CODE_SESSION_ID": "", mainNewsHarnessEnv: "",
+		"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "PATH": bin,
+	} {
+		t.Setenv(key, value)
+	}
+	// A herdr that fails, so gc names every runner it tries to close and
+	// never reaches a real one.
+	if err := os.WriteFile(filepath.Join(bin, "herdr"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+	store, err := state.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := task.LabelOwner(repo, "a")
+	ids := map[string]string{}
+	for _, owner := range []string{repo, a, task.LabelOwner(repo, "b"), "/other", task.ProjectOwner("web"), task.ProjectOwner("shop")} {
+		tk := &task.Task{
+			Kind: "code", Agent: "codex", Prompt: "x", Owner: owner, Gate: task.GateAuto, Status: task.Done,
+			UseWorktree: true, Worktree: &task.Worktree{Path: t.TempDir(), Branch: "feat/x"}, FinishedAt: time.Now().Add(-time.Hour),
+		}
+		tk.Herdr.PaneID = "w1:p1"
+		if err := store.Create(tk); err != nil {
+			t.Fatal(err)
+		}
+		ids[owner] = tk.ID
+	}
+	if err := store.SetMainProjects(a, []string{"shop"}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want []string, args ...string) {
+		t.Helper()
+		out, err := runCLI(args...)
+		if err != nil {
+			out += err.Error()
+		}
+		for owner, id := range ids {
+			if got := regexp.MustCompile(`\b` + id + `\b`).MatchString(out); got != slices.Contains(want, owner) {
+				t.Errorf("%v: %s of %s named = %v in\n%s", args, id, owner, got, out)
+			}
+		}
+	}
+	shell := []string{repo, a, task.LabelOwner(repo, "b"), task.ProjectOwner("web"), task.ProjectOwner("shop")}
+	check(shell, "cleanup", "--no-fetch")
+	check(shell, "gc", "--older-than", "1m")
+	t.Setenv("HRK_MAIN", strconv.Itoa(os.Getpid()))
+	t.Setenv(runner.MainOwnerEnv, a)
+	labelled := []string{a, task.ProjectOwner("shop")}
+	check(labelled, "cleanup", "--no-fetch")
+	check(labelled, "gc", "--older-than", "1m")
 }

@@ -1763,6 +1763,67 @@ func TestSpawnOwnerIsTheCallersFolder(t *testing.T) {
 	}
 }
 
+func TestSpawnOwnerKeepsTheLabelOfALabelledMain(t *testing.T) {
+	r, _, e := newTestRunner(t)
+	repo := gitRepo(t)
+	// A spawn from a labelled main reports to it, from any folder.
+	t.Chdir(repo)
+	e[MainOwnerEnv] = task.LabelOwner(repo, "a")
+	e["HRK_MAIN"] = strconv.Itoa(os.Getpid())
+	if tk := spawnStarting(t, r, SpawnOptions{Kind: "research", Prompt: "x"}); tk.Owner != e[MainOwnerEnv] {
+		t.Fatalf("owner = %q, want the labelled main's %q", tk.Owner, e[MainOwnerEnv])
+	}
+	// In a registered project's repository its own spawn stays a project
+	// task that reports to the labelled main; --project reports to the project.
+	if _, err := r.Store.ReserveProject("demo-app", repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.CommitProject("demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	if tk := spawnStarting(t, r, SpawnOptions{Kind: "research", Prompt: "x"}); tk.Owner != e[MainOwnerEnv] || tk.Project != "demo-app" {
+		t.Fatalf("owner = %q, project = %q; want the labelled main's %q in demo-app", tk.Owner, tk.Project, e[MainOwnerEnv])
+	}
+	if tk := spawnStarting(t, r, SpawnOptions{Kind: "research", Prompt: "x", Project: "demo-app"}); tk.Owner != task.ProjectOwner("demo-app") {
+		t.Fatalf("--project owner = %q", tk.Owner)
+	}
+	if err := r.Store.ForgetProject("demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	delete(e, MainOwnerEnv)
+	delete(e, "HRK_MAIN")
+	sub := filepath.Join(repo, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	labelled := task.LabelOwner(repo, "review")
+	if err := r.Store.RecordMainTranscript("main-review", "", labelled); err != nil {
+		t.Fatal(err)
+	}
+	var warnings []string
+	warn := func(s string) { warnings = append(warnings, s) }
+	// A path inside the repository names the repository's labelled main.
+	tk := spawnStarting(t, r, SpawnOptions{Kind: "research", Prompt: "x", Cwd: plainDir(t), Owner: task.LabelOwner(sub, "review"), Warn: warn})
+	if tk.Owner != labelled || len(warnings) != 0 {
+		t.Fatalf("owner = %q, warnings = %v; want %q without a warning", tk.Owner, warnings, labelled)
+	}
+	// A label no main session holds still warns.
+	tk = spawnStarting(t, r, SpawnOptions{Kind: "research", Prompt: "x", Cwd: plainDir(t), Owner: task.LabelOwner(repo, "other"), Warn: warn})
+	if tk.Owner != task.LabelOwner(repo, "other") || len(warnings) != 1 {
+		t.Fatalf("owner = %q, warnings = %v", tk.Owner, warnings)
+	}
+	if _, err := r.Spawn(context.Background(), SpawnOptions{Kind: "research", Prompt: "x", Owner: "review@/no/such/folder"}); err == nil {
+		t.Fatal("a label on a missing folder was accepted")
+	}
+	// A main herdr restored without its launch environment keeps the label
+	// recorded for its session id.
+	e["CLAUDE_CODE_SESSION_ID"] = "main-review"
+	t.Chdir(plainDir(t))
+	if tk := spawnStarting(t, r, SpawnOptions{Kind: "research", Prompt: "x"}); tk.Owner != labelled {
+		t.Fatalf("restored session's spawn owner = %q, want %q", tk.Owner, labelled)
+	}
+}
+
 func TestSpawnFromAScratchpadReportsToTheMainSession(t *testing.T) {
 	r, _, e := newTestRunner(t)
 	repo := gitRepo(t)

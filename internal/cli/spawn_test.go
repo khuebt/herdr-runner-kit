@@ -2,14 +2,21 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/khuebt/herdr-runner-kit/internal/project"
 	"github.com/khuebt/herdr-runner-kit/internal/runner"
+	"github.com/khuebt/herdr-runner-kit/internal/state"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
+	"github.com/khuebt/herdr-runner-kit/internal/wait"
 )
 
 func spawnOptions(kind string) runner.SpawnOptions {
@@ -166,5 +173,200 @@ func TestSpawnSuggestsABranchFromThePattern(t *testing.T) {
 		if got, _ := spawn("GCD-25", ""); strings.Contains(got, "branch.pattern") || strings.Contains(got, "Ignore") || strings.Contains(got, "\x1b") {
 			t.Errorf("pattern %q printed:\n%s", pattern, got)
 		}
+	}
+}
+
+func TestSpawnReviewKeepsAnExplicitOwner(t *testing.T) {
+	r, _, repo, _ := planRunner(t, map[string]string{"phase-01-a.md": phaseFile(1, "[]", "a/")})
+	r.StartLauncher = func(string) (int, error) { return 4242, nil }
+	r.Config.Review.Agent = "claude:claude-opus-5-5:high"
+	if _, err := r.Store.ReserveProject("demo", repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.CommitProject("demo"); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	var out, errOut bytes.Buffer
+	// Without --owner a project task's review reports to the project; with
+	// it, both the task and its review report to the owner it names.
+	if err := spawnTask(t.Context(), r, spawnOptions("code"), &yes, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if rv := getTask(t, r, "t2"); rv.Owner != task.ProjectOwner("demo") {
+		t.Errorf("review of an implicit project task reports to %q", rv.Owner)
+	}
+	o := spawnOptions("code")
+	o.Owner = task.LabelOwner(repo, "a")
+	if err := spawnTask(t.Context(), r, o, &yes, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"t3", "t4"} {
+		if got := getTask(t, r, id); got.Owner != o.Owner {
+			t.Errorf("%s (%s) reports to %q, want %q", id, got.Title, got.Owner, o.Owner)
+		}
+	}
+}
+
+// A question sent to a project reaches the first wait of the main of the
+// project's repository, whoever spawned it and whatever owner it named, and
+// a labelled main that has not attached the project is told where it goes
+// with a command that keeps its attached projects.
+func TestProjectNewsOfALabelledMainReachesTheProjectsMain(t *testing.T) {
+	r, _, a, _ := planRunner(t, map[string]string{"phase-01-a.md": phaseFile(1, "[]", "a/")})
+	r.StartLauncher = func(string) (int, error) { return 4242, nil }
+	r.Config.Review.Agent = "claude:claude-opus-5-5:high"
+	b, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, b, "init", "-q", "-b", "main")
+	gitIn(t, b, "commit", "-q", "--allow-empty", "-m", "init")
+	for name, path := range map[string]string{"demo": a, "beta": b} {
+		if _, err := r.Store.ReserveProject(name, path); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Store.CommitProject(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	label := task.LabelOwner(a, "review")
+	env := map[string]string{"HERDR_ENV": "1", "HERDR_WORKSPACE_ID": "w1", runner.MainOwnerEnv: label, "HRK_MAIN": strconv.Itoa(os.Getpid())}
+	r.Getenv = func(k string) string { return env[k] }
+	ask := func(id string) {
+		t.Helper()
+		if _, err := r.Store.Update(id, func(t *task.Task) error {
+			t.Status, t.Herdr.PaneID = task.Running, "w1:p-"+t.ID
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Report(id, runner.ReportOptions{Status: task.NeedsHuman, Questions: []string{"Which base?"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	firstWait := func(owner, id string) {
+		t.Helper()
+		res, err := wait.Run(context.Background(), r, wait.Options{Owner: owner, Window: time.Millisecond, Timeout: time.Second})
+		if err != nil || !slices.ContainsFunc(res.Lines, func(l string) bool { return strings.HasPrefix(l, id+" needs-human") }) {
+			t.Fatalf("first wait of %s: %+v %v", owner, res, err)
+		}
+	}
+	run := func(o runner.SpawnOptions, review bool) (string, []*task.Task) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		o.Prompt, o.Warn = "write the parser", func(line string) { fmt.Fprintln(&errOut, line) }
+		before, _ := r.Store.List()
+		if err := spawnTask(t.Context(), r, o, &review, &out, &errOut); err != nil {
+			t.Fatal(err)
+		}
+		after, _ := r.Store.List()
+		return errOut.String(), after[len(before):]
+	}
+
+	// spawn --project beta from the unattached label in A.
+	notes, made := run(runner.SpawnOptions{Kind: "research", Project: "beta"}, false)
+	if !strings.Contains(notes, "reports to project:beta") || !strings.Contains(notes, "the main of "+b) || !strings.Contains(notes, "hrk main --project beta ") {
+		t.Errorf("notes:\n%s", notes)
+	}
+	ask(made[0].ID)
+	firstWait(b, made[0].ID)
+
+	// spawn --cwd B --review: the writer reports to the label, its review
+	// to beta, and the review's note says so.
+	notes, made = run(runner.SpawnOptions{Kind: "code", Cwd: b}, true)
+	if len(made) != 2 || made[0].Owner != label || made[1].Owner != task.ProjectOwner("beta") || strings.Count(notes, "reports to project:beta") != 1 {
+		t.Fatalf("tasks %+v, notes:\n%s", made, notes)
+	}
+	ask(made[1].ID)
+	firstWait(b, made[1].ID)
+
+	// --owner project:demo from A still starts A's main's cursor.
+	_, made = run(runner.SpawnOptions{Kind: "research", Owner: task.ProjectOwner("demo")}, false)
+	ask(made[0].ID)
+	firstWait(a, made[0].ID)
+
+	// One spawn call prints the note once, though its review gets it too.
+	notes, made = run(runner.SpawnOptions{Kind: "code", Project: "demo"}, true)
+	if len(made) != 2 || strings.Count(notes, "reports to project:demo") != 1 {
+		t.Errorf("tasks %d, notes:\n%s", len(made), notes)
+	}
+
+	// A damaged cursor of the project's repository is another main's: the
+	// spawn still goes ahead.
+	if err := os.WriteFile(filepath.Join(r.Store.Dir(), "cursor-"+state.CursorName(b)), []byte("garbled\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(runner.SpawnOptions{Kind: "research", Project: "beta"}, false)
+	if err := os.Remove(filepath.Join(r.Store.Dir(), "cursor-"+state.CursorName(b))); err != nil {
+		t.Fatal(err)
+	}
+
+	// Attached projects silence the note, and the command keeps them.
+	if err := r.Store.SetMainProjects(label, []string{"beta"}); err != nil {
+		t.Fatal(err)
+	}
+	if notes, _ = run(runner.SpawnOptions{Kind: "research", Owner: task.ProjectOwner("beta")}, false); strings.Contains(notes, "reports to") {
+		t.Errorf("notes for an attached project:\n%s", notes)
+	}
+	if err := r.Store.SetMainProjects(label, []string{"demo"}); err != nil {
+		t.Fatal(err)
+	}
+	if notes, _ = run(runner.SpawnOptions{Kind: "research", Owner: task.ProjectOwner("beta")}, false); !strings.Contains(notes, "hrk main --project demo --project beta ") {
+		t.Errorf("notes with demo attached:\n%s", notes)
+	}
+}
+
+// A label's own task with no project delivery reads no other main's cursor.
+func TestALabelsOwnTaskIgnoresTheRepositorysCursor(t *testing.T) {
+	r, _, a, _ := planRunner(t, map[string]string{"phase-01-a.md": phaseFile(1, "[]", "a/")})
+	r.StartLauncher = func(string) (int, error) { return 4242, nil }
+	if _, err := r.Store.ReserveProject("demo", a); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.CommitProject("demo"); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"HERDR_ENV": "1", "HERDR_WORKSPACE_ID": "w1", runner.MainOwnerEnv: task.LabelOwner(a, "review"), "HRK_MAIN": strconv.Itoa(os.Getpid())}
+	r.Getenv = func(k string) string { return env[k] }
+	if err := os.WriteFile(filepath.Join(r.Store.Dir(), "cursor-"+state.CursorName(a)), []byte("garbled\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	var out, errOut bytes.Buffer
+	if err := spawnTask(t.Context(), r, spawnOptions("code"), &no, &out, &errOut); err != nil {
+		t.Fatalf("a label's own task: %v", err)
+	}
+}
+
+// Without labels nothing changes: an unlabelled main's project task starts
+// no cursor of the project's repository, so the first main started there
+// later begins at the end of the log, as before.
+func TestAnUnlabelledMainsProjectTaskLeavesTheProjectsMainIdle(t *testing.T) {
+	r, _, a, _ := planRunner(t, map[string]string{"phase-01-a.md": phaseFile(1, "[]", "a/")})
+	r.StartLauncher = func(string) (int, error) { return 4242, nil }
+	b, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, b, "init", "-q", "-b", "main")
+	gitIn(t, b, "commit", "-q", "--allow-empty", "-m", "init")
+	if _, err := r.Store.ReserveProject("beta", b); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.CommitProject("beta"); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"HERDR_ENV": "1", "HERDR_WORKSPACE_ID": "w1", runner.MainOwnerEnv: a, "HRK_MAIN": strconv.Itoa(os.Getpid())}
+	r.Getenv = func(k string) string { return env[k] }
+	o := spawnOptions("research")
+	o.Project = "beta"
+	no := false
+	var out, errOut bytes.Buffer
+	if err := spawnTask(t.Context(), r, o, &no, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := r.Store.Cursor(state.CursorName(b)); err != nil || ok {
+		t.Fatalf("the project's repository got a cursor: %v %v", ok, err)
 	}
 }

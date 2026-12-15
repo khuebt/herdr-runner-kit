@@ -80,7 +80,10 @@ type ReviewSpawn struct {
 	After      []string
 	Final      bool
 	Agent      string // reviewer agent spec; empty asks ReviewerAgent
-	Warn       func(string)
+	// Owner is the owner the writer's spawn named on purpose (--owner), if
+	// any. A review of a project task reports to the project unless one was.
+	Owner string
+	Warn  func(string)
 }
 
 // SpawnReview records a review task queued after the work it reviews.
@@ -93,9 +96,15 @@ func (r *Runner) SpawnReview(ctx context.Context, o ReviewSpawn) (*task.Task, er
 			return nil, err
 		}
 	}
+	// A labelled main's own project task reports to it, its review to the
+	// project, as every project chain's does.
+	owner := w.Owner
+	if w.Project != "" {
+		owner = o.Owner
+	}
 	so := SpawnOptions{
 		Kind: w.Kind, Agent: agent, Worktree: new(false), Skill: r.Config.Review.Skill,
-		Cwd: w.Cwd, Owner: w.Owner, Project: w.Project, Language: w.Language, Warn: o.Warn,
+		Cwd: w.Cwd, Owner: owner, Project: w.Project, Language: w.Language, Warn: o.Warn,
 	}
 	writer := agentKey(w.Agent, w.ClaudeConfigDir)
 	var subject string

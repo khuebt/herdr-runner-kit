@@ -6,11 +6,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/khuebt/herdr-runner-kit/internal/config"
+	"github.com/khuebt/herdr-runner-kit/internal/planrun"
+	"github.com/khuebt/herdr-runner-kit/internal/state"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 )
 
@@ -394,6 +397,72 @@ func TestFailedFinalReviewStillEndsThePlan(t *testing.T) {
 	}
 }
 
+func TestPlanDoneOfAProjectReviewGoesToThePhasesOwner(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name          string
+		review, fixup task.Status
+		reviewFirst   bool
+	}{
+		{"pass, reviewer first", task.Done, task.Done, true},
+		{"pass, fixup first", task.Done, task.Done, false},
+		{"failed review, reviewer first", task.Failed, task.Failed, true},
+		{"failed review, fixup first", task.Failed, task.Failed, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, _, _ := newTestRunner(t)
+			review, fixup := finalReviewFixture(t, r, writeReport(t, "Verdict: pass\n"))
+			labelled := task.LabelOwner(review.Cwd, "a")
+			tasks, err := r.Store.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The phase, the review and the fixup each report elsewhere; the
+			// phase's owner gets plan-done.
+			for _, q := range tasks {
+				owner := labelled
+				switch q.ID {
+				case review.ID:
+					owner = task.ProjectOwner("demo")
+				case fixup.ID:
+					owner = task.LabelOwner(review.Cwd, "fixup")
+				}
+				if _, err := r.Store.Update(q.ID, func(t *task.Task) error { t.Owner = owner; return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			finishTask(t, r, review.ID, c.review, "Verdict: pass")
+			finishTask(t, r, fixup.ID, c.fixup, "skipped: the review passed")
+			order := []string{review.ID, fixup.ID}
+			if !c.reviewFirst {
+				order = []string{fixup.ID, review.ID}
+			}
+			for _, id := range order {
+				q, err := r.Store.Get(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r.planDone(ctx, q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			all, _, err := r.Store.ReadEventsSince(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var owners []string
+			for _, ev := range all {
+				if ev.Type == "plan-done" {
+					owners = append(owners, ev.Owner)
+				}
+			}
+			if len(owners) != 1 || owners[0] != labelled {
+				t.Fatalf("plan-done owners = %q, want one for %q", owners, labelled)
+			}
+		})
+	}
+}
+
 func TestReviewerNeverFallsBackToTheWriter(t *testing.T) {
 	r, _, _ := newTestRunner(t)
 	writer := "claude:claude-opus-5-5:high"
@@ -461,5 +530,109 @@ func TestLaunchRecordsTheStartOfEveryTask(t *testing.T) {
 	prompt := lastCall(fake, "agent", "prompt")
 	if len(prompt) < 4 || !strings.Contains(prompt[3], "Review range: run git log --oneline aaa..HEAD") || !strings.Contains(prompt[3], got.Review.File) {
 		t.Errorf("first prompt = %q", prompt)
+	}
+}
+
+// TestReviewOfALabelledMainsProjectTaskReportsToTheProject: a labelled
+// main's own spawn in a registered repository reports to it, but its review
+// chain, a single task's or a plan's, reports to the project, unless the
+// writer's spawn named an owner on purpose.
+func TestReviewOfALabelledMainsProjectTaskReportsToTheProject(t *testing.T) {
+	r, _, e := newTestRunner(t)
+	repo := gitRepo(t)
+	t.Chdir(repo)
+	if _, err := r.Store.ReserveProject("demo-app", repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.CommitProject("demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	labelled := task.LabelOwner(repo, "a")
+	e[MainOwnerEnv], e["HRK_MAIN"] = labelled, strconv.Itoa(os.Getpid())
+	w := spawnStarting(t, r, SpawnOptions{Kind: "code", Prompt: "x"})
+	if w.Owner != labelled || w.Project != "demo-app" {
+		t.Fatalf("writer owner = %q, project = %q", w.Owner, w.Project)
+	}
+	plan := &planrun.Plan{Title: "p", Dir: filepath.Join(repo, "plans", "p"), File: filepath.Join(repo, "plans", "p", "plan.md")}
+	for _, o := range []ReviewSpawn{{Writer: w}, {Writer: w, Plan: plan, After: []string{w.ID}}, {Writer: w, Plan: plan, After: []string{w.ID}, Final: true}} {
+		rv, err := r.SpawnReview(context.Background(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rv.Owner != task.ProjectOwner("demo-app") {
+			t.Errorf("review (plan %v) owner = %q, want the project's", o.Plan != nil, rv.Owner)
+		}
+	}
+	// spawn --owner names the owner on purpose, and its review keeps it.
+	named := spawnStarting(t, r, SpawnOptions{Kind: "code", Prompt: "x", Owner: labelled})
+	rv, err := r.SpawnReview(context.Background(), ReviewSpawn{Writer: named, Owner: labelled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rv.Owner != labelled {
+		t.Errorf("review of an --owner spawn = %q, want %q", rv.Owner, labelled)
+	}
+}
+
+func TestSpawnOwnerResolvesALabelsFolder(t *testing.T) {
+	r, _, _ := newTestRunner(t)
+	repo := gitRepo(t)
+	sub := filepath.Join(repo, "sub")
+	for _, dir := range []string{sub, repo + "#b"} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// b@sub names label b of sub's repository, whatever folders sit beside it.
+	tk, err := r.Spawn(context.Background(), SpawnOptions{Kind: "research", Prompt: "x", Cwd: plainDir(t), Owner: task.LabelOwner(sub, "b"), Warn: func(string) {}})
+	if err != nil || tk.Owner != task.LabelOwner(repo, "b") {
+		t.Fatalf("--owner b@%s: %+v %v", sub, tk, err)
+	}
+}
+
+// A labelled main's project task and its review report to the project; the
+// repository's unlabelled main, which gets that news, has its cursor from
+// the spawn, and the label is told where the news goes until it attaches.
+func TestALabelledMainsProjectNewsReachesTheUnlabelledMain(t *testing.T) {
+	r, _, e := newTestRunner(t)
+	repo := gitRepo(t)
+	t.Chdir(repo)
+	if _, err := r.Store.ReserveProject("demo-app", repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.CommitProject("demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	labelled := task.LabelOwner(repo, "review")
+	e[MainOwnerEnv], e["HRK_MAIN"] = labelled, strconv.Itoa(os.Getpid())
+	var notes []string
+	warn := func(line string) { notes = append(notes, line) }
+	w := spawnStarting(t, r, SpawnOptions{Kind: "code", Prompt: "x", Project: "demo-app", Warn: warn})
+	if len(notes) != 1 || !strings.Contains(notes[0], "reports to project:demo-app") {
+		t.Fatalf("notes = %q", notes)
+	}
+	rv, err := r.SpawnReview(context.Background(), ReviewSpawn{Writer: w, Warn: warn})
+	if err != nil || rv.Owner != task.ProjectOwner("demo-app") {
+		t.Fatalf("review = %+v, %v", rv, err)
+	}
+	from, ok, err := r.Store.Cursor(state.CursorName(repo))
+	if err != nil || !ok {
+		t.Fatalf("the unlabelled main has no cursor: %v", err)
+	}
+	if err := r.Store.Append(state.Event{Task: rv.ID, Owner: rv.Owner, Type: "needs-human", Question: "Which base?"}); err != nil {
+		t.Fatal(err)
+	}
+	evs, _, err := r.Store.ReadEventsSince(from)
+	if err != nil || !slices.ContainsFunc(evs, func(ev state.Event) bool { return ev.Task == rv.ID && ev.Type == "needs-human" }) {
+		t.Fatalf("the reviewer's question is before the unlabelled main's cursor: %v", err)
+	}
+	// Attached, the project's news reaches the label, and no note is printed.
+	if err := r.Store.SetMainProjects(labelled, []string{"demo-app"}); err != nil {
+		t.Fatal(err)
+	}
+	notes = nil
+	_ = spawnStarting(t, r, SpawnOptions{Kind: "code", Prompt: "x", Project: "demo-app", Warn: warn})
+	if len(notes) != 0 {
+		t.Errorf("notes for an attached project = %q", notes)
 	}
 }

@@ -642,3 +642,40 @@ func TestDeliveryLeaseBlocksLegacyBeforeAnyPending(t *testing.T) {
 		t.Fatalf("closed lease blocks legacy: %v", err)
 	}
 }
+
+// TestDeliveryLeasesOfTwoLabelledMainsAreIndependent: pi/omp mains of two
+// labels of one repository each hold their own lease and get only their own
+// news.
+func TestDeliveryLeasesOfTwoLabelledMainsAreIndependent(t *testing.T) {
+	r, _ := newTestRunner(t)
+	a, b := task.LabelOwner(owner, "a"), task.LabelOwner(owner, "b")
+	acquire := func(o string, lease state.MainNewsLease) (*Delivery, error) {
+		target := deliveryTarget()
+		target.Owner = o
+		return AcquireDelivery(r, Options{Owner: o, Window: time.Millisecond, Timeout: 300 * time.Millisecond}, lease, target)
+	}
+	da, err := acquire(a, deliveryIdentity(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(da.Disconnect)
+	db, err := acquire(b, deliveryIdentity(t))
+	if err != nil {
+		t.Fatalf("b's lease beside a's: %v", err)
+	}
+	t.Cleanup(db.Disconnect)
+	competitor := deliveryIdentity(t)
+	competitor.Nonce = "another-main-of-a"
+	if _, err := acquire(a, competitor); !errors.Is(err, state.ErrAlreadyWaiting) {
+		t.Fatalf("a second main of a: %v", err)
+	}
+	if err := r.Store.Append(state.Event{Task: "t1", Owner: a, Type: "done", Summary: "a's work"}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := da.Prepare(context.Background()); err != nil || p == nil || len(p.Lines) != 1 || !strings.Contains(p.Lines[0], "a's work") {
+		t.Fatalf("a's batch: %+v %v", p, err)
+	}
+	if p, err := db.Prepare(context.Background()); err != nil || p != nil {
+		t.Fatalf("b got a batch: %+v %v", p, err)
+	}
+}

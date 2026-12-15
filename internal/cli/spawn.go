@@ -75,13 +75,23 @@ func newSpawnCommand() *cobra.Command {
 	f.StringVar(&o.Ticket, "ticket", "", "ticket key the runner's commits carry, such as ABC-123, placed as the project's commit.format says; needs a project task (default: none for a task without a stage)")
 	f.StringVar(&o.Project, "project", "", "registered project the task works for; it runs in the project's folder and reports to project:<name> (default: the project holding --cwd, if any)")
 	f.BoolVar(&review, "review", false, "chain a read-only review runner on another harness after this flow or code task (default: the kind's review)")
-	f.StringVar(&o.Owner, "owner", "", "main session the task reports to: the absolute path of its folder, or project:<name> (default: this main session, else the main repository of the current folder, even from a linked worktree, or project:<name> for a project task)")
+	f.StringVar(&o.Owner, "owner", "", "main session the task reports to: the absolute path of its folder, <label>@<path> for a main started with hrk main --name, or project:<name> (default: this main session, else the main repository of the current folder, even from a linked worktree, or project:<name> for a project task, unless a labelled main spawns it without --project)")
 	return cmd
 }
 
 // spawnTask spawns o and, when the kind or flag asks, the review runner
 // queued after it, printing one line per task.
 func spawnTask(ctx context.Context, r *runner.Runner, o runner.SpawnOptions, review *bool, out, errOut io.Writer) error {
+	// The task and its review often get the same note; it is printed once.
+	if warn := o.Warn; warn != nil {
+		seen := map[string]bool{}
+		o.Warn = func(line string) {
+			if !seen[line] {
+				seen[line] = true
+				warn(line)
+			}
+		}
+	}
 	want, err := r.WantsReview(o.Kind, review)
 	if err != nil {
 		return err
@@ -90,7 +100,8 @@ func spawnTask(ctx context.Context, r *runner.Runner, o runner.SpawnOptions, rev
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintln(out, ownedSpawnLine(t, otherOwner(ctx, t))); err != nil {
+	caller, _ := runner.MainOwner(r.Store, r.Getenv)
+	if _, err := fmt.Fprintln(out, ownedSpawnLine(t, otherOwner(ctx, t, caller))); err != nil {
 		return err
 	}
 	if t.Project != "" {
@@ -100,11 +111,11 @@ func spawnTask(ctx context.Context, r *runner.Runner, o runner.SpawnOptions, rev
 		}
 	}
 	if want {
-		rt, err := r.SpawnReview(ctx, runner.ReviewSpawn{Writer: t, Warn: o.Warn})
+		rt, err := r.SpawnReview(ctx, runner.ReviewSpawn{Writer: t, Owner: o.Owner, Warn: o.Warn})
 		if err != nil {
 			return fmt.Errorf("%s started, but its review could not be queued: %w", t.ID, err)
 		}
-		if _, err := fmt.Fprintln(out, ownedSpawnLine(rt, otherOwner(ctx, rt))); err != nil {
+		if _, err := fmt.Fprintln(out, ownedSpawnLine(rt, otherOwner(ctx, rt, caller))); err != nil {
 			return err
 		}
 	}
@@ -200,12 +211,15 @@ func parallelNote(s *state.Store, name string, warn func(string)) {
 
 // otherOwner returns t's owner when it is not the one t's folder, or its
 // project, implies, as when a main session spawns from a scratchpad, else "".
-func otherOwner(ctx context.Context, t *task.Task) string {
-	want := task.ProjectOwner(t.Project)
-	if t.Project == "" {
-		want = runner.CallerOwner(ctx, t.Cwd)
+// The labelled owner of caller, the main session that spawns, counts as its
+// folder's when the folder is in that main's repository, project or not.
+func otherOwner(ctx context.Context, t *task.Task, caller string) string {
+	folder := runner.CallerOwner(ctx, t.Cwd)
+	want := folder
+	if t.Project != "" {
+		want = task.ProjectOwner(t.Project)
 	}
-	if t.Owner == want {
+	if t.Owner == want || t.Owner == caller && task.OwnerRoot(caller) == folder {
 		return ""
 	}
 	return t.Owner

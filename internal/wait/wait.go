@@ -524,7 +524,9 @@ func beforeAttach(ev state.Event, o Options) bool {
 
 // AttachedProjects names the projects whose news reaches the main session
 // of owner besides its own: the registered project whose repository holds
-// owner, and those hrk main --project attached to it. A registry that
+// owner, and those hrk main --project attached to it. A labelled main
+// (hrk main --name) gets only the attached ones, so another main of the same
+// repository does not get the same project news twice. A registry that
 // cannot be read leaves only the attached ones.
 func AttachedProjects(s *state.Store, owner string) []string {
 	return Options{Owner: owner}.attach(s).Projects
@@ -537,8 +539,10 @@ func (o Options) attach(s *state.Store) Options {
 		return o
 	}
 	names := slices.Clone(o.Projects)
-	if p, ok, err := s.ProjectFor(o.Owner); err == nil && ok && !slices.Contains(names, p.Name) {
-		names = append(names, p.Name)
+	if _, label := task.SplitOwner(o.Owner); label == "" {
+		if p, ok, err := s.ProjectFor(o.Owner); err == nil && ok && !slices.Contains(names, p.Name) {
+			names = append(names, p.Name)
+		}
 	}
 	o.since = map[string]time.Time{}
 	for _, p := range s.MainProjectsSince(o.Owner) {

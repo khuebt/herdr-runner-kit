@@ -4,6 +4,8 @@ package task
 
 import (
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -181,6 +183,34 @@ func ProjectOwner(name string) string { return projectOwnerPrefix + name }
 func IsProjectOwner(owner string) bool { return strings.HasPrefix(owner, projectOwnerPrefix) }
 
 const projectOwnerPrefix = "project:"
+
+// labelPattern is the form of a main session label, hrk main --name.
+var labelPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// ValidLabel reports whether label can name a main session of a repository.
+func ValidLabel(label string) bool { return labelPattern.MatchString(label) }
+
+// LabelOwner is the owner of the main session label of the repository at
+// root: label@root. A folder's owner is an absolute path and a project's
+// starts with project:, so a labelled owner is told apart by its text alone,
+// whatever folders exist now or later.
+func LabelOwner(root, label string) string { return label + "@" + root }
+
+// SplitOwner splits a labelled owner label@root into its root and label. Any
+// other owner comes back whole with an empty label.
+func SplitOwner(owner string) (root, label string) {
+	label, root, ok := strings.Cut(owner, "@")
+	if !ok || !ValidLabel(label) || !filepath.IsAbs(root) {
+		return owner, ""
+	}
+	return root, label
+}
+
+// OwnerRoot is owner without its label.
+func OwnerRoot(owner string) string {
+	root, _ := SplitOwner(owner)
+	return root
+}
 
 // Task is the durable record stored in tasks/<id>/task.json.
 type Task struct {

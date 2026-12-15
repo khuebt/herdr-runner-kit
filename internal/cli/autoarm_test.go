@@ -129,6 +129,32 @@ func TestAutoarmClosesFinishedRunnersOnTime(t *testing.T) {
 	}
 }
 
+func TestAutoarmOfALabelledMainClosesOnlyItsOwnRunners(t *testing.T) {
+	r := testRunner(t)
+	const main = "a@/repo"
+	if err := r.Store.SetMainProjects(main, []string{"shop"}); err != nil {
+		t.Fatal(err)
+	}
+	var tasks []*task.Task
+	for i, owner := range []string{main, task.ProjectOwner("shop"), task.ProjectOwner("web"), "b@/repo"} {
+		tk := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: "fix", Owner: owner, Gate: task.GateAuto, Status: task.Done}
+		tk.Herdr.PaneID, tk.Herdr.TabID = fmt.Sprintf("w1:p%d", i), fmt.Sprintf("w1:t%d", i)
+		tk.FinishedAt = time.Now().Add(-runner.GCAge - time.Minute)
+		if err := r.Store.Create(tk); err != nil {
+			t.Fatal(err)
+		}
+		tasks = append(tasks, tk)
+	}
+	if reason := autoarm(context.Background(), r, main, &strings.Builder{}); reason != "no-news" {
+		t.Fatalf("reason %s", reason)
+	}
+	for i, want := range []bool{true, true, false, false} {
+		if got, _ := r.Store.Get(tasks[i].ID); got.Herdr.Closed != want {
+			t.Errorf("%s of %s: closed = %v, want %v", tasks[i].ID, tasks[i].Owner, got.Herdr.Closed, want)
+		}
+	}
+}
+
 func TestWaitClosesDueRunnersWhileOthersRun(t *testing.T) {
 	r := testRunner(t)
 	busy := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: "busy", Owner: "/repo", Gate: task.GateAuto, Status: task.Running}
@@ -584,7 +610,7 @@ func TestNewestMainSession(t *testing.T) {
 		"/home/u/.herdr/wt/my_repo": "e",
 		"/home/u/none":              "",
 	} {
-		if got := newestMainSession(sessions, dir); got != want {
+		if got, _ := newestMainSession(sessions, dir, ""); got != want {
 			t.Errorf("%s: got %q, want %q", dir, got, want)
 		}
 	}
@@ -644,17 +670,38 @@ func TestMainResumePrintsTheResumeCommand(t *testing.T) {
 	}
 }
 
+func TestNewestMainSessionOfALabel(t *testing.T) {
+	const folder = "/h/.claude/projects/-repo/"
+	sessions := []state.MainSession{
+		{ID: "review", Transcript: folder + "review.jsonl", Owner: "review@/repo"},
+		{ID: "plain-old", Transcript: folder + "plain-old.jsonl", Owner: "/repo"},
+		{ID: "plain", Transcript: folder + "plain.jsonl", Owner: "/repo"},
+	}
+	if got, err := newestMainSession(sessions, "/repo", "review@/repo"); err != nil || got != "review" {
+		t.Errorf("--name review: %q, %v", got, err)
+	}
+	if got, err := newestMainSession(sessions, "/repo", "other@/repo"); err != nil || got != "" {
+		t.Errorf("--name other: %q, %v", got, err)
+	}
+	if _, err := newestMainSession(sessions, "/repo", ""); err == nil || !strings.Contains(err.Error(), "(none), review") {
+		t.Errorf("several labels without --name: %v", err)
+	}
+	if got, err := newestMainSession(sessions[1:], "/repo", ""); err != nil || got != "plain" {
+		t.Errorf("one label: %q, %v", got, err)
+	}
+}
+
 func TestResumeIDPrefersThePaneSession(t *testing.T) {
 	t.Setenv("HRK_STATE_DIR", filepath.Join(t.TempDir(), "state"))
-	if id, err := resumeID([]string{"given"}, func() string { return "pane-id" }); err != nil || id != "given" {
+	if id, err := resumeID([]string{"given"}, func() string { return "pane-id" }, ""); err != nil || id != "given" {
 		t.Errorf("an id given: %q, %v", id, err)
 	}
-	if id, err := resumeID(nil, func() string { return "pane-id" }); err != nil || id != "pane-id" {
+	if id, err := resumeID(nil, func() string { return "pane-id" }, ""); err != nil || id != "pane-id" {
 		t.Errorf("in a herdr pane: %q, %v", id, err)
 	}
 	// Without a pane session, nor a main session of this folder, the error
 	// says how to name one.
-	if _, err := resumeID(nil, func() string { return "" }); err == nil || !strings.Contains(err.Error(), "hrk main --exec --resume <session-id>") {
+	if _, err := resumeID(nil, func() string { return "" }, ""); err == nil || !strings.Contains(err.Error(), "hrk main --exec --resume <session-id>") {
 		t.Errorf("nothing to resume: %v", err)
 	}
 }
@@ -701,10 +748,10 @@ func TestNewestMainSessionIgnoresTypedIdentities(t *testing.T) {
 			{Harness: task.Pi, ID: id, Transcript: "/claude/projects/-repo/pi.jsonl"},
 			{Harness: task.Omp, ID: "newer", Transcript: "/claude/projects/-repo/omp.jsonl"},
 		}
-		if got := newestMainSession(sessions, "/repo"); got != id {
+		if got, _ := newestMainSession(sessions, "/repo", ""); got != id {
 			t.Fatalf("resume = %q, want Claude %q", got, id)
 		}
-		if got := newestMainSession(sessions[1:], "/repo"); got != "" {
+		if got, _ := newestMainSession(sessions[1:], "/repo", ""); got != "" {
 			t.Fatalf("typed identity used for Claude resume: %q", got)
 		}
 	}

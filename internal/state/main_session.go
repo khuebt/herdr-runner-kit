@@ -23,10 +23,12 @@ type mainSessionRecords struct {
 }
 
 // ReadMainSessions merges the legacy and typed projections without hiding
-// malformed typed metadata. On error only the legacy records are returned.
+// an error of either: the records of the one that could be read are
+// returned with the error.
 func (s *Store) ReadMainSessions() ([]MainSession, error) {
+	legacy, lerr := readMainSessionsFile(s.mainSessionsPath())
 	typed, err := s.TypedMainSessions()
-	return append(readMainSessions(s.mainSessionsPath()), typed...), err
+	return append(legacy, typed...), errors.Join(lerr, err)
 }
 
 // TypedMainSessions reads the versioned companion to the legacy Claude TSV.
@@ -136,8 +138,62 @@ func validateMainSession(m MainSession) error {
 		if err := CheckProjectName(strings.TrimPrefix(m.Owner, task.ProjectOwner(""))); err != nil {
 			return err
 		}
-	} else if !filepath.IsAbs(m.Owner) || filepath.Clean(m.Owner) != m.Owner {
-		return fmt.Errorf("main session owner must be an absolute path or project owner")
+	} else if root := task.OwnerRoot(m.Owner); !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		// A labelled owner splits only on a valid label, so the root is checked.
+		return fmt.Errorf("main session owner must be an absolute path, <label>@<absolute path>, or project owner")
 	}
 	return nil
+}
+
+// MainLive is the process a main session runs as, recorded by hrk main
+// --exec, which keeps its PID through exec, so a later launch of the same
+// owner can tell whether that main still runs. ProcessStart guards against
+// PID reuse.
+type MainLive struct {
+	PID          int    `json:"pid"`
+	ProcessStart string `json:"processStart"`
+}
+
+func (s *Store) mainLivePath(owner string) string {
+	return filepath.Join(s.dir, "main-live-"+CursorName(owner)+".json")
+}
+
+// LockMainLive takes the lock that serialises the check and the claim of
+// owner's main, apart from the owner's cursor, blocking until it is free.
+func (s *Store) LockMainLive(owner string) (func(), error) {
+	return s.Lock("main-live-" + CursorName(owner))
+}
+
+// RecordMainLive records the process of the main session of owner,
+// replacing the record of an earlier launch. Hold LockMainLive.
+func (s *Store) RecordMainLive(owner string, live MainLive) error {
+	data, err := json.Marshal(live)
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(s.mainLivePath(owner), data); err != nil {
+		return fmt.Errorf("record the running main of %s: %w", owner, err)
+	}
+	return nil
+}
+
+// ReadMainLive returns the process recorded for the main session of owner,
+// and false when none is. A record that cannot be read is an error, never
+// taken for none.
+func (s *Store) ReadMainLive(owner string) (MainLive, bool, error) {
+	var live MainLive
+	data, err := os.ReadFile(s.mainLivePath(owner))
+	if errors.Is(err, fs.ErrNotExist) {
+		return live, false, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &live)
+	}
+	if err == nil && (live.PID <= 0 || live.ProcessStart == "") {
+		err = errors.New("no pid or process start")
+	}
+	if err != nil {
+		return MainLive{}, false, fmt.Errorf("read the running main of %s from %s: %w", owner, s.mainLivePath(owner), err)
+	}
+	return live, true, nil
 }

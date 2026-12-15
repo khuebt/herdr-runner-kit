@@ -27,7 +27,8 @@ func newUsageCommand() *cobra.Command {
 		Long: "usage reads the token usage of each task's agent sessions and their subagents from " +
 			"their transcripts, so a running task counts too; a task whose transcript is gone shows " +
 			"the usage stored at its finish. Only Claude runners have usage; the others show -. " +
-			"Tasks of the current folder's main session and every project are listed, as by list, " +
+			"Tasks of this main session (else of the current folder's main repository, without its labelled " +
+			"mains) and of every project are listed, " +
 			"and --since and --until keep those that finished in the window, or started in it while " +
 			"running. --main adds recorded main sessions, counting supported calls in the window; " +
 			"unsupported main usage stays visible and makes totals partial. " +
@@ -86,7 +87,7 @@ func newUsageCommand() *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&since, "since", "", "only tasks and main calls from this time on: an age such as 24h or 7d, or a time such as 2026-10-17 or 2026-10-17 09:30")
 	f.StringVar(&until, "until", "", "only tasks and main calls up to this time, in --since's forms")
-	f.StringVar(&owner, "owner", "", "only tasks of this main session (default: the main repository of the current folder, plus the tasks of every project)")
+	f.StringVar(&owner, "owner", "", "only tasks of this main session, such as /repo or review@/repo for a labelled main (default: this main session, else the main repository of the current folder, plus the tasks of every project)")
 	f.BoolVar(&all, "all", false, "tasks of every main session")
 	f.StringVar(&by, "by", "task", "one row per task, or per owner")
 	f.BoolVar(&withMain, "main", false, "add the recorded main sessions")

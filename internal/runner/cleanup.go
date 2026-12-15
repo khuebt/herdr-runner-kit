@@ -67,17 +67,21 @@ const scratchDir = "plans/"
 // maxListedPaths is how many untracked paths a dirty verdict names.
 const maxListedPaths = 5
 
-// Owners selects tasks by owner: one main session's folder, and with
-// Projects the tasks of every project too. An empty Owner selects every
-// task.
+// Owners selects tasks by owner: one main session's folder, with Projects
+// the tasks of every project too, with Labels those of every labelled main
+// of that folder (hrk main --name), and those of the owners in Also. An
+// empty Owner selects every task.
 type Owners struct {
 	Owner    string
 	Projects bool
+	Labels   bool
+	Also     []string
 }
 
 // Has reports whether o selects the tasks of owner.
 func (o Owners) Has(owner string) bool {
-	return o.Owner == "" || owner == o.Owner || (o.Projects && task.IsProjectOwner(owner))
+	return o.Owner == "" || owner == o.Owner || (o.Projects && task.IsProjectOwner(owner)) ||
+		(o.Labels && task.OwnerRoot(owner) == o.Owner) || slices.Contains(o.Also, owner)
 }
 
 // Cleanable lists the owners' finished worktree tasks with a worktree or
