@@ -727,17 +727,24 @@ func defaultOwners(cmd *cobra.Command) runner.Owners {
 	s, err := openStore()
 	if err == nil {
 		if owner, _ := runner.MainOwner(s, os.Getenv); owner != "" {
-			if _, label := task.SplitOwner(owner); label != "" {
-				var also []string
-				for _, name := range wait.AttachedProjects(s, owner) {
-					also = append(also, task.ProjectOwner(name))
-				}
-				return runner.Owners{Owner: owner, Also: also}
-			}
-			return runner.Owners{Owner: owner, Projects: true}
+			return mainOwners(s, owner)
 		}
 	}
 	return runner.Owners{Owner: folderOwner(cmd), Projects: true, Labels: true}
+}
+
+// mainOwners selects the tasks of the main session of owner: a labelled
+// main's own and its attached projects', any other main's and every
+// project's.
+func mainOwners(s *state.Store, owner string) runner.Owners {
+	if _, label := task.SplitOwner(owner); label == "" {
+		return runner.Owners{Owner: owner, Projects: true}
+	}
+	var also []string
+	for _, name := range wait.AttachedProjects(s, owner) {
+		also = append(also, task.ProjectOwner(name))
+	}
+	return runner.Owners{Owner: owner, Also: also}
 }
 
 func folderOwner(cmd *cobra.Command) string {

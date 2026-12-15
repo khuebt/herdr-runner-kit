@@ -959,7 +959,7 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 			case <-time.After(max(time.Until(due), time.Until(retry))):
 			}
 			retry = time.Now().Add(runner.GCRetry)
-			if _, err := r.GC(ctx, runner.Owners{Owner: owner, Projects: true}, runner.GCAge, false, false); err != nil {
+			if _, err := r.GC(ctx, mainOwners(r.Store, owner), runner.GCAge, false, false); err != nil {
 				return "error"
 			}
 		default:

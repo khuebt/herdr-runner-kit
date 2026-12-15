@@ -129,6 +129,32 @@ func TestAutoarmClosesFinishedRunnersOnTime(t *testing.T) {
 	}
 }
 
+func TestAutoarmOfALabelledMainClosesOnlyItsOwnRunners(t *testing.T) {
+	r := testRunner(t)
+	const main = "/repo#a"
+	if err := r.Store.SetMainProjects(main, []string{"shop"}); err != nil {
+		t.Fatal(err)
+	}
+	var tasks []*task.Task
+	for i, owner := range []string{main, task.ProjectOwner("shop"), task.ProjectOwner("web"), "/repo#b"} {
+		tk := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: "fix", Owner: owner, Gate: task.GateAuto, Status: task.Done}
+		tk.Herdr.PaneID, tk.Herdr.TabID = fmt.Sprintf("w1:p%d", i), fmt.Sprintf("w1:t%d", i)
+		tk.FinishedAt = time.Now().Add(-runner.GCAge - time.Minute)
+		if err := r.Store.Create(tk); err != nil {
+			t.Fatal(err)
+		}
+		tasks = append(tasks, tk)
+	}
+	if reason := autoarm(context.Background(), r, main, &strings.Builder{}); reason != "no-news" {
+		t.Fatalf("reason %s", reason)
+	}
+	for i, want := range []bool{true, true, false, false} {
+		if got, _ := r.Store.Get(tasks[i].ID); got.Herdr.Closed != want {
+			t.Errorf("%s of %s: closed = %v, want %v", tasks[i].ID, tasks[i].Owner, got.Herdr.Closed, want)
+		}
+	}
+}
+
 func TestWaitClosesDueRunnersWhileOthersRun(t *testing.T) {
 	r := testRunner(t)
 	busy := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: "busy", Owner: "/repo", Gate: task.GateAuto, Status: task.Running}
