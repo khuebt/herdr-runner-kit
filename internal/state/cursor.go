@@ -274,7 +274,11 @@ func (s *Store) RecordMainTranscript(id, transcript, owner string) error {
 		return err
 	}
 	defer unlock()
-	sessions := readMainSessions(s.mainSessionsPath())
+	// A registry that cannot be read is never replaced by one without its rows.
+	sessions, err := readMainSessionsFile(s.mainSessionsPath())
+	if err != nil {
+		return err
+	}
 	if n := len(sessions); n > 0 && sessions[n-1].ID == id && (transcript == "" || sessions[n-1].Transcript == transcript) &&
 		(owner == "" || sessions[n-1].Owner == owner) {
 		return nil

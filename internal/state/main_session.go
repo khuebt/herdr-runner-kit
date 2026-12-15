@@ -23,7 +23,8 @@ type mainSessionRecords struct {
 }
 
 // ReadMainSessions merges the legacy and typed projections without hiding
-// malformed typed metadata. On error only the legacy records are returned.
+// an error of either: the records of the one that could be read are
+// returned with the error.
 func (s *Store) ReadMainSessions() ([]MainSession, error) {
 	legacy, lerr := readMainSessionsFile(s.mainSessionsPath())
 	typed, err := s.TypedMainSessions()
