@@ -193,6 +193,17 @@ func ValidLabel(label string) bool { return labelPattern.MatchString(label) }
 // LabelOwner is the owner of the main session label of the repository at root.
 func LabelOwner(root, label string) string { return root + "#" + label }
 
+// LabelledOwner is LabelOwner that refuses an owner SplitOwner would not
+// split back into root and label, as when root#label is an existing folder,
+// whose unlabelled main has that same owner.
+func LabelledOwner(root, label string) (string, error) {
+	owner := LabelOwner(root, label)
+	if r, l := SplitOwner(owner); r != root || l != label {
+		return "", fmt.Errorf("label %q: %s is a folder of its own, so its main has that owner; pick another label", label, owner)
+	}
+	return owner, nil
+}
+
 // SplitOwner splits a labelled owner root#label into its root and label. An
 // owner without a label, a project owner, or an existing folder whose name
 // merely holds a # comes back whole with an empty label.

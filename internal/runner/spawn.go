@@ -660,7 +660,10 @@ func (r *Runner) checkOwner(ctx context.Context, owner string, warn func(string)
 		if info, err := os.Stat(root); err == nil && info.IsDir() {
 			owner = CallerOwner(ctx, filepath.Clean(root))
 			if label != "" {
-				owner = task.LabelOwner(owner, label)
+				var err error
+				if owner, err = task.LabelledOwner(owner, label); err != nil {
+					return "", fmt.Errorf("--owner: %w", err)
+				}
 			}
 			for _, main := range r.Store.MainSessions() {
 				if main.Owner == owner {

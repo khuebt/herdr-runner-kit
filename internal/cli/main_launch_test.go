@@ -497,6 +497,13 @@ func TestMainResumeKeepsTheLabel(t *testing.T) {
 	if got, err := resolveMainResume(s, task.Pi, cwd, false, cwd, []string{ma.ID}, herdr.PaneSession{}); err != nil || got.Owner != a {
 		t.Fatalf("by id: %+v %v", got, err)
 	}
+	// A pane that names a's session picks it, and --name b contradicts it.
+	if _, err := resolveMainResume(s, task.Pi, b, true, cwd, nil, herdr.PaneSession{Agent: "pi", Kind: "id", Value: ma.ID}); err == nil || !strings.Contains(err.Error(), "owner cannot change") {
+		t.Fatalf("pane of a with --name b: %v", err)
+	}
+	if got, err := resolveMainResume(s, task.Pi, cwd, false, cwd, nil, herdr.PaneSession{Agent: "pi", Kind: "id", Value: ma.ID}); err != nil || got.Owner != a {
+		t.Fatalf("pane of a without --name: %+v %v", got, err)
+	}
 	if got, err := resolveMainResume(s, task.Pi, a, true, cwd, nil, herdr.PaneSession{}); err != nil || got.Owner != a {
 		t.Fatalf("--name a: %+v %v", got, err)
 	}
@@ -576,8 +583,8 @@ func TestMainExecRecordsALabelledMain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	live, ok := s.ReadMainLive(task.LabelOwner(cwd, "a"))
-	if !ok || strconv.Itoa(live.PID) != strings.TrimSpace(string(out)) {
+	live, ok, err := s.ReadMainLive(task.LabelOwner(cwd, "a"))
+	if err != nil || !ok || strconv.Itoa(live.PID) != strings.TrimSpace(string(out)) {
 		t.Fatalf("record %+v, %v; want the exec'd main's pid %s", live, ok, out)
 	}
 	// That main has exited, so the label is free again.
@@ -631,5 +638,103 @@ func TestClaudeResumeByNamePicksThatLabelsSession(t *testing.T) {
 	}
 	if _, err := printMain(t, "--resume", "--name", "other"); err == nil || !strings.Contains(err.Error(), "no main session") {
 		t.Fatalf("--resume --name of no session: %v", err)
+	}
+}
+
+func TestMainLabelClaimIsSerialised(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	labelled := task.LabelOwner(cwd, "a")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Another launch holds the claim lock: this one waits for it, then sees
+	// the main that launch recorded and is refused.
+	unlock, err := s.LockMainLive(labelled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HRK_TEST_NEWS_COMMAND", "main")
+	launch := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMainNewsHookProcess$", "--", "--exec", "--name", "a")
+	var out strings.Builder
+	launch.Stdout, launch.Stderr = &out, &out
+	if err := launch.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- launch.Wait() }()
+	select {
+	case err := <-done:
+		t.Fatalf("the launch did not wait for the claim lock: %v %s", err, out.String())
+	case <-time.After(300 * time.Millisecond):
+	}
+	start, err := wait.ProcessStart(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordMainLive(labelled, state.MainLive{PID: os.Getpid(), ProcessStart: start}); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if err := <-done; err == nil || !strings.Contains(out.String(), "pick another --name") {
+		t.Fatalf("the second launch was not refused: %v %s", err, out.String())
+	}
+	// A record that cannot be read refuses rather than lets a launch through.
+	path := filepath.Join(s.Dir(), "main-live-"+state.CursorName(labelled)+".json")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := printMain(t, "--name", "a"); err == nil || !strings.Contains(err.Error(), "running main") {
+		t.Fatalf("an unreadable record: %v", err)
+	}
+}
+
+func TestMainNameRefusesAnOwnerOfAnotherFolder(t *testing.T) {
+	mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	if err := os.Mkdir(cwd+"#b", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{"claude", "pi"} {
+		if _, err := printMain(t, "--agent", agent, "--name", "b"); err == nil || !strings.Contains(err.Error(), "folder of its own") {
+			t.Errorf("%s --name b beside %s#b: %v", agent, cwd, err)
+		}
+	}
+	if _, err := printMain(t, "--name", ""); err == nil || !strings.Contains(err.Error(), "--name") {
+		t.Errorf("an empty --name: %v", err)
+	}
+}
+
+func TestAttachedProjectNewsReachesTheFirstWait(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	if _, err := s.ReserveProject("demo", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CommitProject("demo"); err != nil {
+		t.Fatal(err)
+	}
+	r := testRunner(t)
+	r.Store = s
+	proj := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: "demo work", Owner: task.ProjectOwner("demo"), Gate: task.GateAuto, Status: task.Running}
+	proj.Herdr.PaneID = "w1:p1"
+	if err := s.Create(proj); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := printMain(t, "--name", "watch", "--project", "demo"); err != nil {
+		t.Fatal(err)
+	}
+	// The project task finishes before the new main's first wait.
+	if _, err := r.Report(proj.ID, runner.ReportOptions{Status: task.Done, Summary: "finished"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := wait.Run(context.Background(), r, wait.Options{Owner: task.LabelOwner(cwd, "watch"), Window: time.Millisecond, Timeout: 2 * time.Second})
+	if err != nil || len(res.Lines) != 1 || !strings.HasPrefix(res.Lines[0], proj.ID+" done") {
+		t.Fatalf("first wait: %+v %v", res, err)
 	}
 }

@@ -156,23 +156,42 @@ func (s *Store) mainLivePath(owner string) string {
 	return filepath.Join(s.dir, "main-live-"+CursorName(owner)+".json")
 }
 
+// LockMainLive takes the lock that serialises the check and the claim of
+// owner's main, apart from the owner's cursor, blocking until it is free.
+func (s *Store) LockMainLive(owner string) (func(), error) {
+	return s.Lock("main-live-" + CursorName(owner))
+}
+
 // RecordMainLive records the process of the main session of owner,
-// replacing the record of an earlier launch.
+// replacing the record of an earlier launch. Hold LockMainLive.
 func (s *Store) RecordMainLive(owner string, live MainLive) error {
 	data, err := json.Marshal(live)
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(s.mainLivePath(owner), data)
+	if err := writeFileAtomic(s.mainLivePath(owner), data); err != nil {
+		return fmt.Errorf("record the running main of %s: %w", owner, err)
+	}
+	return nil
 }
 
-// ReadMainLive returns the process recorded for the main session of owner;
-// a missing or unreadable record is none.
-func (s *Store) ReadMainLive(owner string) (MainLive, bool) {
+// ReadMainLive returns the process recorded for the main session of owner,
+// and false when none is. A record that cannot be read is an error, never
+// taken for none.
+func (s *Store) ReadMainLive(owner string) (MainLive, bool, error) {
 	var live MainLive
 	data, err := os.ReadFile(s.mainLivePath(owner))
-	if err != nil || json.Unmarshal(data, &live) != nil || live.PID <= 0 || live.ProcessStart == "" {
-		return MainLive{}, false
+	if errors.Is(err, fs.ErrNotExist) {
+		return live, false, nil
 	}
-	return live, true
+	if err == nil {
+		err = json.Unmarshal(data, &live)
+	}
+	if err == nil && (live.PID <= 0 || live.ProcessStart == "") {
+		err = errors.New("no pid or process start")
+	}
+	if err != nil {
+		return MainLive{}, false, fmt.Errorf("read the running main of %s from %s: %w", owner, s.mainLivePath(owner), err)
+	}
+	return live, true, nil
 }

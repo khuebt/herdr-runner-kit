@@ -68,7 +68,10 @@ func newMainCommand() *cobra.Command {
 			"After a reboot, herdr restores the main session without Telegram or the skill: " +
 			"exit it and run hrk main --exec --resume in that pane, which resumes the session " +
 			"herdr recorded for the pane, else this folder's newest main session, or the one " +
-			"whose id follows; it keeps the session's --name label. --name <label> starts " +
+			"whose id follows; it keeps the session's --name label for an id or transcript path. " +
+			"Without an id or pane session, --resume --name <label> takes the folder's newest main " +
+			"of that label, and --resume alone refuses, listing the labels, when the folder's mains " +
+			"carry several. --name <label> starts " +
 			"another main of the same repository, with owner <repository>#<label>: it gets " +
 			"only the news of the runners it spawns and of the projects --project attaches " +
 			"to it, never by repository containment, and starts without the Telegram channel " +
@@ -84,7 +87,7 @@ func newMainCommand() *cobra.Command {
 			if len(args) > 0 && !resume {
 				return errors.New("a session id needs --resume")
 			}
-			if name != "" && !task.ValidLabel(name) {
+			if cmd.Flags().Changed("name") && !task.ValidLabel(name) {
 				return fmt.Errorf("--name %q: a label is 1 to 32 lowercase letters, digits or dashes, starting with a letter or digit", name)
 			}
 			spec, err := harness.ParseMainSpec(agent)
@@ -112,6 +115,8 @@ func newMainCommand() *cobra.Command {
 				}
 				if claudeSessionUUID.MatchString(id) {
 					sessionID = strings.ToLower(id)
+				} else if name == "" {
+					fmt.Fprintf(cmd.ErrOrStderr(), "note: %s is no session id or transcript path, so its recorded label is not known before Claude starts; to resume a labelled main, pass its --name\n", id)
 				}
 			} else {
 				var id [16]byte
@@ -129,7 +134,9 @@ func newMainCommand() *cobra.Command {
 			// unless --name names another.
 			owner, attachTo := runner.CallerOwner(cmd.Context(), cwd), currentOwner(cmd)
 			if name != "" {
-				owner = task.LabelOwner(owner, name)
+				if owner, err = task.LabelledOwner(owner, name); err != nil {
+					return err
+				}
 				attachTo = owner
 			}
 			st, err := openStore()
@@ -144,7 +151,7 @@ func newMainCommand() *cobra.Command {
 				}
 				owner, attachTo = recorded, recorded
 			}
-			if err := refuseLiveLabel(st, owner); err != nil {
+			if err := claimLabel(st, owner, run); err != nil {
 				return err
 			}
 			if err := attachProjects(cmd, attachTo, projects, noProjects); err != nil {
@@ -198,7 +205,6 @@ func newMainCommand() *cobra.Command {
 			// Listed before Claude starts, so a main parked before its first
 			// turn is already a registered main the job can be linked to.
 			_ = recordMainLaunch(st, sessionID, owner)
-			recordLiveLabel(st, owner)
 			if channel && os.Getenv("TELEGRAM_BOT_TOKEN") == "" {
 				if cfg, err := loadConfig(); err == nil {
 					if creds, err := telegram.Resolve(cfg.Telegram, os.Getenv); err == nil {
@@ -236,7 +242,9 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 	}
 	owner := currentOwner(cmd)
 	if name != "" {
-		owner = task.LabelOwner(task.OwnerRoot(owner), name)
+		if owner, err = task.LabelledOwner(task.OwnerRoot(owner), name); err != nil {
+			return err
+		}
 	}
 	s, err := openStore()
 	if err != nil {
@@ -255,7 +263,7 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		// The session's recorded owner, label included, even without --name.
 		session, owner = m.Transcript, m.Owner
 	}
-	if err := refuseLiveLabel(s, owner); err != nil {
+	if err := claimLabel(s, owner, run); err != nil {
 		return err
 	}
 	if err := attachProjects(cmd, owner, projects, none); err != nil {
@@ -313,7 +321,6 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 	env = withEnv(env, mainNewsHarnessEnv, string(spec.Harness))
 	env = withEnv(env, mainNewsNonceEnv, nonce)
 	env = withEnv(env, "HRK_MAIN_INTERACTIVE", "1")
-	recordLiveLabel(s, owner)
 	// Runtime atomic rewrites must keep private transcript permissions.
 	oldMask := syscall.Umask(0o077)
 	defer syscall.Umask(oldMask)
@@ -401,9 +408,11 @@ func reserveMainTranscript(dir, nonce string) (string, func(), error) {
 }
 
 // resolveMainResume picks the registered session hrk main --resume resumes.
-// With named, only sessions of owner itself are eligible; without, those of
-// every label of owner's root are, and when no reference picks one and
-// several labels have sessions it refuses with their list.
+// A session id, file or pane identity picks among the sessions of every
+// label of owner's root, and with named a session of another label than
+// owner's is refused. Without such a pick it takes the newest session of
+// owner with named, else of the root, refusing with their list when several
+// labels have sessions.
 func resolveMainResume(s *state.Store, selected task.Harness, owner string, named bool, cwd string, args []string, pane herdr.PaneSession) (state.MainSession, error) {
 	none := state.MainSession{}
 	sessions, err := s.TypedMainSessions()
@@ -411,13 +420,9 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner string, name
 		return none, err
 	}
 	var eligible []state.MainSession
-	var labels []string
 	for _, m := range sessions {
-		if m.Harness == selected && m.Cwd == cwd && (m.Owner == owner || !named && task.OwnerRoot(m.Owner) == task.OwnerRoot(owner)) {
+		if m.Harness == selected && m.Cwd == cwd && task.OwnerRoot(m.Owner) == task.OwnerRoot(owner) {
 			eligible = append(eligible, m)
-			if _, label := task.SplitOwner(m.Owner); !slices.Contains(labels, label) {
-				labels = append(labels, label)
-			}
 		}
 	}
 	ref, path, kind := "", "", ""
@@ -447,14 +452,24 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner string, name
 			return none, fmt.Errorf("main session %q is not registered for %s, owner %s and cwd %s", ref, selected, owner, cwd)
 		}
 	}
-	if len(matches) == 0 && len(labels) > 1 {
-		return none, fmt.Errorf("registered %s main sessions of %s have several labels: %s; pass --name <label>, or the session id", selected, task.OwnerRoot(owner), labelList(labels))
+	if len(matches) == 1 && named && matches[0].Owner != owner {
+		return none, fmt.Errorf("main session owner cannot change: session %s reports to %s; resume it without --name", matches[0].ID, matches[0].Owner)
 	}
 	if len(matches) == 0 {
+		var labels []string
 		for _, m := range eligible {
+			if named && m.Owner != owner {
+				continue
+			}
+			if _, label := task.SplitOwner(m.Owner); !slices.Contains(labels, label) {
+				labels = append(labels, label)
+			}
 			if len(matches) == 0 || m.UpdatedAt.After(matches[0].UpdatedAt) {
 				matches = []state.MainSession{m}
 			}
+		}
+		if len(labels) > 1 {
+			return none, fmt.Errorf("registered %s main sessions of %s have several labels: %s; pass --name <label>, or the session id", selected, task.OwnerRoot(owner), labelList(labels))
 		}
 	}
 	if len(matches) == 0 {
@@ -467,44 +482,67 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner string, name
 	return m, nil
 }
 
-// refuseLiveLabel refuses to launch a labelled main while a live main of
-// that owner runs: one hrk main --exec recorded (recordLiveLabel), or a pi or
-// omp main whose delivery lease names a live process. A record of a process
-// that is gone is ignored. An unlabelled owner keeps today's behaviour.
+// claimLabel refuses to launch a labelled main while a main of that owner
+// runs: one hrk main --exec recorded, or a pi or omp main whose delivery
+// lease names a running process. A record of a process that is gone is
+// ignored. With claim, it then records this process, which exec turns into
+// the main. The check and the claim hold the owner's own lock, so of two
+// launches at once the second sees the first. An unlabelled owner keeps
+// today's behaviour.
 // shortcut: a printed launch (no --exec) records no process, so only its
 // pi/omp lease shows it; have the printed shell record it if that matters.
-func refuseLiveLabel(s *state.Store, owner string) error {
+func claimLabel(s *state.Store, owner string, claim bool) error {
 	if _, label := task.SplitOwner(owner); label == "" {
 		return nil
 	}
+	unlock, err := s.LockMainLive(owner)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	pid := 0
-	if live, ok := s.ReadMainLive(owner); ok && processAlive(live.PID, live.ProcessStart) {
-		pid = live.PID
-	} else if n, err := s.ReadMainNews(owner); err == nil && n != nil && n.Lease != nil && processAlive(n.Lease.PID, n.Lease.ProcessStart) {
-		pid = n.Lease.PID
+	live, ok, err := s.ReadMainLive(owner)
+	if err != nil {
+		return err
+	}
+	if ok {
+		if alive, err := processAlive(live.PID, live.ProcessStart); err != nil {
+			return err
+		} else if alive {
+			pid = live.PID
+		}
+	}
+	if pid == 0 {
+		n, err := s.ReadMainNews(owner)
+		if err != nil {
+			return err
+		}
+		if n != nil && n.Lease != nil {
+			if alive, err := processAlive(n.Lease.PID, n.Lease.ProcessStart); err != nil {
+				return err
+			} else if alive {
+				pid = n.Lease.PID
+			}
+		}
 	}
 	if pid != 0 {
 		return fmt.Errorf("main %s is already running (pid %d); pick another --name", owner, pid)
 	}
-	return nil
-}
-
-// recordLiveLabel records this process, which exec turns into the main, as
-// the running main of a labelled owner, for refuseLiveLabel.
-func recordLiveLabel(s *state.Store, owner string) {
-	if _, label := task.SplitOwner(owner); label == "" {
-		return
+	if !claim {
+		return nil
 	}
-	if start, err := wait.ProcessStart(os.Getpid()); err == nil && start != "" {
-		_ = s.RecordMainLive(owner, state.MainLive{PID: os.Getpid(), ProcessStart: start})
+	start, err := wait.ProcessStart(os.Getpid())
+	if err != nil {
+		return err
 	}
+	return s.RecordMainLive(owner, state.MainLive{PID: os.Getpid(), ProcessStart: start})
 }
 
 // processAlive reports whether pid still runs as the process that started at
 // start, so a reused PID does not count.
-func processAlive(pid int, start string) bool {
+func processAlive(pid int, start string) (bool, error) {
 	got, err := wait.ProcessStart(pid)
-	return err == nil && got != "" && got == start
+	return got != "" && got == start, err
 }
 
 // sameLabel refuses a --name that is not the label of the owner a resumed
@@ -547,7 +585,9 @@ func resumeID(args []string, pane func() string, name string) (string, error) {
 	}
 	owner := ""
 	if name != "" {
-		owner = task.LabelOwner(runner.CallerOwner(context.Background(), cwd), name)
+		if owner, err = task.LabelledOwner(runner.CallerOwner(context.Background(), cwd), name); err != nil {
+			return "", err
+		}
 	}
 	if id, err := newestMainSession(s.MainSessions(), cwd, owner); id != "" || err != nil {
 		return id, err
@@ -608,6 +648,11 @@ func attachProjects(cmd *cobra.Command, owner string, projects []string, none bo
 	names := s.MainProjects(owner)
 	if none || len(projects) > 0 {
 		if names, err = resolveProjects(s, projects); err != nil {
+			return err
+		}
+		// A main without a cursor yet would start its first wait at the end
+		// of the log, past the news the projects write from now on.
+		if err := s.InitCursor(state.CursorName(owner)); err != nil {
 			return err
 		}
 		if err := s.SetMainProjects(owner, names); err != nil {
