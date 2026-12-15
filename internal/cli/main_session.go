@@ -896,6 +896,10 @@ var (
 	autoarmYieldRetry = 5 * time.Second
 )
 
+// autoarmIdlePoll is how often an idle hook, sleeping until its next GC,
+// looks whether the event log grew.
+var autoarmIdlePoll = 5 * time.Second
+
 // autoarm waits across wait's own timeouts, offering news for a wake while
 // leaving it pending for a foreground wait. It returns the reason it stopped.
 func autoarm(ctx context.Context, r *runner.Runner, owner string, stderr io.Writer) string {
@@ -960,6 +964,12 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 	var gcLock func()
 	var retry, yieldedUntil time.Time
 	for {
+		// Read before the offer, so a line written while it returns idle
+		// still counts as new for the GC sleep below.
+		logEnd, err := r.Store.EventsEnd()
+		if err != nil {
+			return "error"
+		}
 		res, yielded, err := offerYielding(ctx, r, opts, yield)
 		switch {
 		case ctx.Err() != nil:
@@ -976,12 +986,16 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 			continue
 		case errors.Is(err, state.ErrAlreadyWaiting):
 			// Right after a yield, the hook that asked for the cursor may
-			// still hold it.
-			if time.Now().Before(yieldedUntil) {
+			// still hold it. A hook with the GC lease keeps it while another
+			// wait reads the news, and offers again once that wait is gone.
+			if pause := promptNewsLockPoll; time.Now().Before(yieldedUntil) || gcLock != nil {
+				if gcLock != nil {
+					pause = autoarmIdlePoll
+				}
 				select {
 				case <-ctx.Done():
 					return autoarmContextReason(ctx)
-				case <-time.After(promptNewsLockPoll):
+				case <-time.After(pause):
 				}
 				continue
 			}
@@ -1010,11 +1024,17 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 				return "no-news"
 			}
 			// A runner gc skipped or could not close stays due, so the next
-			// try waits at least GCRetry.
-			select {
-			case <-ctx.Done():
+			// try waits at least GCRetry. A new line in the log, such as the
+			// news of a runner started outside the main's turns, ends the
+			// sleep early to be offered.
+			grew, err := eventsGrowBefore(ctx, r.Store, logEnd, time.Now().Add(max(time.Until(due), time.Until(retry))))
+			switch {
+			case ctx.Err() != nil:
 				return autoarmContextReason(ctx)
-			case <-time.After(max(time.Until(due), time.Until(retry))):
+			case err != nil:
+				return "error"
+			case grew:
+				continue
 			}
 			retry = time.Now().Add(runner.GCRetry)
 			if _, err := r.GC(ctx, mainOwners(r.Store, owner), runner.GCAge, false, false); err != nil {
@@ -1038,6 +1058,27 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 				return "error"
 			}
 			return "wake-requested"
+		}
+	}
+}
+
+// eventsGrowBefore polls the event log every autoarmIdlePoll until its size
+// is no longer end, reporting true, or deadline passes, reporting false.
+func eventsGrowBefore(ctx context.Context, s *state.Store, end int64, deadline time.Time) (bool, error) {
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	tick := time.NewTicker(autoarmIdlePoll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-timer.C:
+			return false, nil
+		case <-tick.C:
+			if now, err := s.EventsEnd(); err != nil || now != end {
+				return err == nil, err
+			}
 		}
 	}
 }

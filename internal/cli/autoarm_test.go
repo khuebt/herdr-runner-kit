@@ -129,6 +129,57 @@ func TestAutoarmClosesFinishedRunnersOnTime(t *testing.T) {
 	}
 }
 
+func TestAutoarmSleepingForGCWakesForARunnerStartedOutsideTheTurn(t *testing.T) {
+	defer func(d time.Duration) { autoarmIdlePoll = d }(autoarmIdlePoll)
+	autoarmIdlePoll = 20 * time.Millisecond
+	r := testRunner(t)
+	// A finished runner keeps the idle hook until its GC, half an hour on.
+	old := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: "old", Owner: "/repo", Gate: task.GateAuto, Status: task.Done}
+	old.Herdr.PaneID, old.Herdr.TabID = "w1:p1", "w1:t1"
+	old.FinishedAt = time.Now()
+	if err := r.Store.Create(old); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var stderr strings.Builder
+	hook := make(chan string, 1)
+	go func() { hook <- autoarm(ctx, r, "/repo", &stderr) }()
+	// The hook took the GC lease, so wait found nothing to watch.
+	gcLock := filepath.Join(r.Store.Dir(), "cursor-"+state.CursorName("/repo")+"-gc.lock")
+	waitUntil(t, "the idle hook", func() bool { _, err := os.Stat(gcLock); return err == nil })
+
+	// While a foreground wait holds the cursor, a new line does not make the
+	// hook give up its lease.
+	unlock, err := r.Store.LockCursor(state.CursorName("/repo"), "wait")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.Append(state.Event{Owner: "/elsewhere", Type: "progress"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * autoarmIdlePoll)
+	unlock()
+	select {
+	case reason := <-hook:
+		t.Fatalf("left while the cursor was held: reason %s", reason)
+	default:
+	}
+
+	// A runner started from a shell, not from a turn of the main.
+	tk := &task.Task{Kind: "fix", Agent: "claude", Prompt: "y", Title: "from a shell", Owner: "/repo", Gate: task.GateAuto, Status: task.Running}
+	tk.Herdr.PaneID = "w1:p2"
+	if err := r.Store.Create(tk); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Report(tk.ID, runner.ReportOptions{Status: task.Done, Summary: "Shell fix done"}); err != nil {
+		t.Fatal(err)
+	}
+	if reason := <-hook; reason != "wake-requested" || !strings.Contains(stderr.String(), tk.ID+" done · from a shell") {
+		t.Fatalf("reason %s, %q", reason, stderr.String())
+	}
+}
+
 func TestAutoarmOfALabelledMainClosesOnlyItsOwnRunners(t *testing.T) {
 	r := testRunner(t)
 	const main = "a@/repo"
