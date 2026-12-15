@@ -208,12 +208,11 @@ func (r *Runner) Spawn(ctx context.Context, o SpawnOptions) (*task.Task, error) 
 		}
 		// The owner's first wait must see this task's events. A project
 		// task's news reaches the caller's wait too, so its cursor starts
-		// here as well, and so does that of the repository's unlabelled
-		// main when a labelled main spawns it: that main gets the project's
-		// news even when the label has not attached the project.
+		// here as well, and news sent to a project also reaches the main of
+		// the project's repository, attached or not.
 		owners := []string{t.Owner, caller}
-		if t.Project != "" {
-			owners = append(owners, task.OwnerRoot(caller))
+		if root := r.projectRepository(ctx, t.Owner); root != "" {
+			owners = append(owners, root)
 		}
 		for _, owner := range owners {
 			if err := r.Store.InitCursor(state.CursorName(owner)); err != nil {
@@ -476,9 +475,12 @@ func (r *Runner) newTask(ctx context.Context, o SpawnOptions) (*task.Task, strin
 	}
 	// A labelled main hears of a project's task only once it attached the
 	// project, so it is told where the news goes.
-	if isMain && label != "" && o.Warn != nil && task.IsProjectOwner(owner) &&
-		!slices.Contains(r.Store.MainProjects(caller), project.Name) {
-		o.Warn(fmt.Sprintf("note: this task reports to %s, which this main has not attached; attach it with hrk main --project %s, or the repository's unlabelled main gets its news", owner, project.Name))
+	if name, ok := strings.CutPrefix(owner, task.ProjectOwner("")); ok && isMain && label != "" && o.Warn != nil {
+		if attached := r.Store.MainProjects(caller); !slices.Contains(attached, name) {
+			o.Warn(fmt.Sprintf("note: this task reports to %s, which this main has not attached, so the main of %s gets its news; "+
+				"to get it here, run hrk main --project %s (the list replaces the attached projects)",
+				owner, cmp.Or(r.projectRepository(ctx, owner), "that project's repository"), strings.Join(append(attached, name), " --project ")))
+		}
 	}
 	// Whoever the task reports to, a session that no hook serves never learns
 	// of it.
@@ -692,6 +694,21 @@ func (r *Runner) checkOwner(ctx context.Context, owner string, warn func(string)
 		}
 	}
 	return "", fmt.Errorf("--owner %q names no main session or project; pass the absolute path of a main session's folder, <label>@<path> for a labelled main, or project:<name> of a registered project, or leave it out to report to this main session", owner)
+}
+
+// projectRepository is the owner of the main session working in the
+// repository of the registered project owner reports to, or "" when owner
+// is no project's.
+func (r *Runner) projectRepository(ctx context.Context, owner string) string {
+	name, ok := strings.CutPrefix(owner, task.ProjectOwner(""))
+	if !ok {
+		return ""
+	}
+	p, err := r.Store.ProjectByName(name)
+	if err != nil || p.Reserved {
+		return ""
+	}
+	return CallerOwner(ctx, p.Path)
 }
 
 // CallerOwner names the main session working in dir: its main repository
