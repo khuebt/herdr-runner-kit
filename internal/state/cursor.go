@@ -336,7 +336,6 @@ func pruneMainSessions(sessions []MainSession, pinned map[string]bool) []MainSes
 	return out
 }
 
-// MainSessionOwner returns the owner recorded for main session id, or "".
 // LookupMainSessionOwner is MainSessionOwner for a caller that must not
 // mistake a registry it cannot read for one without id.
 func (s *Store) LookupMainSessionOwner(id string) (string, error) {
@@ -349,6 +348,7 @@ func (s *Store) LookupMainSessionOwner(id string) (string, error) {
 	return "", err
 }
 
+// MainSessionOwner returns the owner recorded for main session id, or "".
 func (s *Store) MainSessionOwner(id string) string {
 	for _, m := range readMainSessions(s.mainSessionsPath()) {
 		if id != "" && m.ID == id {
