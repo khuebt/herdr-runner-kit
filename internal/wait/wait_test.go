@@ -578,8 +578,10 @@ func TestLabelledMainsOfOneRepositoryGetOnlyTheirOwnNews(t *testing.T) {
 			a, b := task.LabelOwner(repo, "a"), task.LabelOwner(repo, "b")
 			spawn := func(main string) *task.Task {
 				t.Helper()
-				env := map[string]string{"HERDR_ENV": "1", "HERDR_WORKSPACE_ID": "w1", "CLAUDE_CONFIG_DIR": t.TempDir(),
-					"HRK_MAIN": strconv.Itoa(os.Getpid()), runner.MainOwnerEnv: main}
+				env := map[string]string{
+					"HERDR_ENV": "1", "HERDR_WORKSPACE_ID": "w1", "CLAUDE_CONFIG_DIR": t.TempDir(),
+					"HRK_MAIN": strconv.Itoa(os.Getpid()), runner.MainOwnerEnv: main,
+				}
 				r.Getenv = func(key string) string { return env[key] }
 				tk, err := r.Spawn(context.Background(), runner.SpawnOptions{Kind: "research", Prompt: "x"})
 				if err != nil {
