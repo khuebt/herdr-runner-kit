@@ -105,10 +105,11 @@ func TestClearedMainOutlivesTheFoldersRetention(t *testing.T) {
 	if reason := runMainClearIn(t, clearedSessionID, "clear", filepath.Join(folder, clearedSessionID+".jsonl")); reason != "rebound" {
 		t.Fatalf("clear hook = %s, want rebound", reason)
 	}
-	other := t.TempDir()
+	// Later mains of the same owner fill the cleared session's own retention
+	// group, folder and owner; only the pin keeps it.
 	for i := range 6 {
 		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
-		if err := s.RecordMainTranscript(id, filepath.Join(folder, id+".jsonl"), other); err != nil {
+		if err := s.RecordMainTranscript(id, filepath.Join(folder, id+".jsonl"), owner); err != nil {
 			t.Fatal(err)
 		}
 	}

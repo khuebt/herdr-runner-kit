@@ -111,6 +111,31 @@ func TestCleanableTakesProjectOwners(t *testing.T) {
 	}
 }
 
+func TestCleanableTakesLabelledOwners(t *testing.T) {
+	r, _, _ := newTestRunner(t)
+	tk, repo := worktreeTask(t, r, "feat/a")
+	labelled := task.LabelOwner(repo, "a")
+	if _, err := r.Store.Update(tk.ID, func(t *task.Task) error {
+		t.Owner = labelled
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		owners Owners
+		want   int
+	}{
+		{Owners{Owner: repo, Projects: true}, 0},                                    // an unlabelled main
+		{Owners{Owner: repo, Projects: true, Labels: true}, 1},                      // a shell in the repository
+		{Owners{Owner: labelled}, 1},                                                // the labelled main
+		{Owners{Owner: task.LabelOwner(repo, "b"), Also: []string{"project:x"}}, 0}, // another label
+	} {
+		if items, err := r.Cleanable(context.Background(), c.owners, false); err != nil || len(items) != c.want {
+			t.Errorf("%+v: %d items, %v; want %d", c.owners, len(items), err, c.want)
+		}
+	}
+}
+
 func TestCleanableMarksAWorktreeRemovedOutsideTheKit(t *testing.T) {
 	r, _, _ := newTestRunner(t)
 	tk, repo := worktreeTask(t, r, "feat/a")

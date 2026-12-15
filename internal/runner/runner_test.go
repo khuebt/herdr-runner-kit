@@ -1815,6 +1815,13 @@ func TestSpawnOwnerKeepsTheLabelOfALabelledMain(t *testing.T) {
 	if _, err := r.Spawn(context.Background(), SpawnOptions{Kind: "research", Prompt: "x", Owner: "/no/such/folder#review"}); err == nil {
 		t.Fatal("a label on a missing folder was accepted")
 	}
+	// A main herdr restored without its launch environment keeps the label
+	// recorded for its session id.
+	e["CLAUDE_CODE_SESSION_ID"] = "main-review"
+	t.Chdir(plainDir(t))
+	if tk := spawnStarting(t, r, SpawnOptions{Kind: "research", Prompt: "x"}); tk.Owner != labelled {
+		t.Fatalf("restored session's spawn owner = %q, want %q", tk.Owner, labelled)
+	}
 }
 
 func TestSpawnFromAScratchpadReportsToTheMainSession(t *testing.T) {
