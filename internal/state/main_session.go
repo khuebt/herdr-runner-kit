@@ -136,8 +136,9 @@ func validateMainSession(m MainSession) error {
 		if err := CheckProjectName(strings.TrimPrefix(m.Owner, task.ProjectOwner(""))); err != nil {
 			return err
 		}
-	} else if !filepath.IsAbs(m.Owner) || filepath.Clean(m.Owner) != m.Owner {
-		return fmt.Errorf("main session owner must be an absolute path or project owner")
+	} else if root := task.OwnerRoot(m.Owner); !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		// A labelled owner splits only on a valid label, so the root is checked.
+		return fmt.Errorf("main session owner must be an absolute path, optionally with #<label>, or project owner")
 	}
 	return nil
 }

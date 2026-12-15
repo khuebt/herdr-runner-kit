@@ -548,6 +548,65 @@ func TestWaitSeesTheProjectHoldingItsFolder(t *testing.T) {
 	}
 }
 
+func TestLabelledMainsOfOneRepositoryGetOnlyTheirOwnNews(t *testing.T) {
+	r, _ := newTestRunner(t)
+	a, b := task.LabelOwner(owner, "a"), task.LabelOwner(owner, "b")
+	taskA := addTask(t, r, task.Running, a)
+	taskB := addTask(t, r, task.Running, b)
+	for _, o := range []string{a, b} {
+		if err := r.Store.InitCursor(state.CursorName(o)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cursorB, _, err := r.Store.Cursor(state.CursorName(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := start(r, Options{Owner: a, Window: time.Millisecond})
+	waitBlocked()
+	report(t, r, taskA.ID, "a's work")
+	if got := get(t, ch); got.err != nil || len(got.res.Lines) != 1 || !strings.HasPrefix(got.res.Lines[0], taskA.ID+" done") {
+		t.Fatalf("a: lines = %q, err = %v", got.res.Lines, got.err)
+	}
+	if moved, _, _ := r.Store.Cursor(state.CursorName(b)); moved != cursorB {
+		t.Fatalf("b's cursor moved from %d to %d", cursorB, moved)
+	}
+	ch = start(r, Options{Owner: b, Window: time.Millisecond})
+	waitBlocked()
+	report(t, r, taskB.ID, "b's work")
+	if got := get(t, ch); got.err != nil || len(got.res.Lines) != 1 || !strings.HasPrefix(got.res.Lines[0], taskB.ID+" done") {
+		t.Fatalf("b: lines = %q, err = %v", got.res.Lines, got.err)
+	}
+	// a got its line once: nothing is left for it.
+	addTask(t, r, task.Running, a) // keeps the wait from going idle
+	if got := get(t, start(r, Options{Owner: a, Window: time.Millisecond, Timeout: 200 * time.Millisecond})); !got.res.TimedOut {
+		t.Fatalf("a got news again: %+v", got.res)
+	}
+}
+
+func TestLabelledMainGetsOnlyAttachedProjects(t *testing.T) {
+	r, _ := newTestRunner(t)
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Store.ReserveProject("demo-app", repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.CommitProject("demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	attached, plain := task.LabelOwner(repo, "a"), task.LabelOwner(repo, "b")
+	if err := r.Store.SetMainProjects(attached, []string{"demo-app"}); err != nil {
+		t.Fatal(err)
+	}
+	for o, want := range map[string][]string{repo: {"demo-app"}, attached: {"demo-app"}, plain: nil} {
+		if got := AttachedProjects(r.Store, o); !slices.Equal(got, want) {
+			t.Errorf("AttachedProjects(%s) = %q, want %q", o, got, want)
+		}
+	}
+}
+
 func TestWaitSkipsNewsFromBeforeTheAttach(t *testing.T) {
 	r, _ := newTestRunner(t)
 	addTask(t, r, task.Running, owner) // keeps the wait from going idle

@@ -90,7 +90,8 @@ func spawnTask(ctx context.Context, r *runner.Runner, o runner.SpawnOptions, rev
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintln(out, ownedSpawnLine(t, otherOwner(ctx, t))); err != nil {
+	caller, _ := runner.MainOwner(r.Store, r.Getenv)
+	if _, err := fmt.Fprintln(out, ownedSpawnLine(t, otherOwner(ctx, t, caller))); err != nil {
 		return err
 	}
 	if t.Project != "" {
@@ -104,7 +105,7 @@ func spawnTask(ctx context.Context, r *runner.Runner, o runner.SpawnOptions, rev
 		if err != nil {
 			return fmt.Errorf("%s started, but its review could not be queued: %w", t.ID, err)
 		}
-		if _, err := fmt.Fprintln(out, ownedSpawnLine(rt, otherOwner(ctx, rt))); err != nil {
+		if _, err := fmt.Fprintln(out, ownedSpawnLine(rt, otherOwner(ctx, rt, caller))); err != nil {
 			return err
 		}
 	}
@@ -200,12 +201,14 @@ func parallelNote(s *state.Store, name string, warn func(string)) {
 
 // otherOwner returns t's owner when it is not the one t's folder, or its
 // project, implies, as when a main session spawns from a scratchpad, else "".
-func otherOwner(ctx context.Context, t *task.Task) string {
+// The labelled owner of caller, the main session that spawns, counts as its
+// folder's when the folder is in that main's repository.
+func otherOwner(ctx context.Context, t *task.Task, caller string) string {
 	want := task.ProjectOwner(t.Project)
 	if t.Project == "" {
 		want = runner.CallerOwner(ctx, t.Cwd)
 	}
-	if t.Owner == want {
+	if t.Owner == want || t.Owner == caller && task.OwnerRoot(caller) == want {
 		return ""
 	}
 	return t.Owner

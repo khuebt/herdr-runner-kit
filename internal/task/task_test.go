@@ -1,6 +1,8 @@
 package task
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -232,5 +234,34 @@ func TestShortListsStacked(t *testing.T) {
 	g.Stacked = []string{"feat/a", "feat/b"}
 	if got := g.Short(); got != "on b, no new commits, stacked: feat/a, feat/b" {
 		t.Errorf("short = %q", got)
+	}
+}
+
+func TestSplitOwner(t *testing.T) {
+	hashDir := filepath.Join(t.TempDir(), "my#app")
+	if err := os.Mkdir(hashDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ owner, root, label string }{
+		{"/repo", "/repo", ""},
+		{"/repo#review", "/repo", "review"},
+		{"/a#b/repo#x-1", "/a#b/repo", "x-1"},
+		{"/repo#Review", "/repo#Review", ""}, // not a label
+		{"/repo#-x", "/repo#-x", ""},         // must start with a letter or digit
+		{"/repo#" + strings.Repeat("a", 33), "/repo#" + strings.Repeat("a", 33), ""},
+		{"project:web#x", "project:web#x", ""},
+		{hashDir, hashDir, ""}, // an existing folder whose name holds a #
+		{hashDir + "#x", hashDir, "x"},
+	} {
+		root, label := SplitOwner(c.owner)
+		if root != c.root || label != c.label {
+			t.Errorf("SplitOwner(%q) = %q, %q; want %q, %q", c.owner, root, label, c.root, c.label)
+		}
+		if got := OwnerRoot(c.owner); got != c.root {
+			t.Errorf("OwnerRoot(%q) = %q", c.owner, got)
+		}
+	}
+	if !ValidLabel("a") || !ValidLabel(strings.Repeat("a", 32)) || ValidLabel("") || ValidLabel("a/b") || ValidLabel("a b") || ValidLabel("a#b") {
+		t.Error("ValidLabel rule")
 	}
 }

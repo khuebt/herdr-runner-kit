@@ -83,6 +83,11 @@ func TestTypedMainSessionCanonicalCwdAndValidation(t *testing.T) {
 	if err != nil || rows[0].Cwd != want {
 		t.Fatalf("canonical cwd: %+v, %v", rows, err)
 	}
+	labelled := typedMain(t, task.Omp, "labelled")
+	labelled.Owner = task.LabelOwner(labelled.Cwd, "review")
+	if err := s.RecordTypedMainSession(labelled); err != nil {
+		t.Fatalf("labelled owner refused: %v", err)
+	}
 	for name, change := range map[string]func(*MainSession){
 		"harness":       func(m *MainSession) { m.Harness = "unknown" },
 		"empty harness": func(m *MainSession) { m.Harness = "" },
@@ -94,6 +99,9 @@ func TestTypedMainSessionCanonicalCwdAndValidation(t *testing.T) {
 		"unclean cwd":   func(m *MainSession) { m.Cwd += "/.." },
 		"owner":         func(m *MainSession) { m.Owner = "relative" },
 		"project":       func(m *MainSession) { m.Owner = task.ProjectOwner("../bad") },
+		"label root":    func(m *MainSession) { m.Owner = "relative#review" },
+		"label unclean": func(m *MainSession) { m.Owner = "/a/../b#review" },
+		"label dots":    func(m *MainSession) { m.Owner = "/repo#../x" },
 		"pane":          func(m *MainSession) { m.PaneID = "pane\x00" },
 	} {
 		t.Run(name, func(t *testing.T) {

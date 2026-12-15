@@ -104,16 +104,29 @@ func TestSpawnLineNamesTheBase(t *testing.T) {
 func TestSpawnLineNamesAnotherOwner(t *testing.T) {
 	dir := t.TempDir()
 	tk := &task.Task{ID: "t1", Status: task.Starting, Agent: "claude", Kind: "research", Title: "x", Cwd: dir, Owner: dir}
-	if got := otherOwner(context.Background(), tk); got != "" {
+	if got := otherOwner(context.Background(), tk, ""); got != "" {
 		t.Errorf("the folder's own owner shown: %q", got)
 	}
 	tk.Owner = "/repo"
-	if got, want := ownedSpawnLine(tk, otherOwner(context.Background(), tk)), "t1 starting · claude · research · reports to /repo · x"; got != want {
+	if got, want := ownedSpawnLine(tk, otherOwner(context.Background(), tk, "")), "t1 starting · claude · research · reports to /repo · x"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	tk.Project, tk.Owner = "shop", task.ProjectOwner("shop")
-	if got := otherOwner(context.Background(), tk); got != "" {
+	if got := otherOwner(context.Background(), tk, ""); got != "" {
 		t.Errorf("a project task's own owner shown: %q", got)
+	}
+	// A labelled main's spawn in its own repository reports to it, unnamed;
+	// another label, or the label from another folder, is named.
+	tk.Project, tk.Owner = "", task.LabelOwner(dir, "review")
+	if got := otherOwner(context.Background(), tk, tk.Owner); got != "" {
+		t.Errorf("the calling labelled main shown: %q", got)
+	}
+	if got := otherOwner(context.Background(), tk, task.LabelOwner(dir, "other")); got != tk.Owner {
+		t.Errorf("another label = %q, want it named", got)
+	}
+	tk.Cwd = t.TempDir()
+	if got := otherOwner(context.Background(), tk, tk.Owner); got != tk.Owner {
+		t.Errorf("a spawn from a scratchpad = %q, want the labelled owner named", got)
 	}
 }
 

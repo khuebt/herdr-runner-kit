@@ -429,3 +429,33 @@ func TestMainPrintedFailureCleansOnlyNewEmptyTranscript(t *testing.T) {
 		t.Fatal("failed resume removed existing transcript", err)
 	}
 }
+
+func TestMainNameLabelsTheOwner(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	if _, err := s.ReserveProject("demo", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CommitProject("demo"); err != nil {
+		t.Fatal(err)
+	}
+	labelled := task.LabelOwner(cwd, "review")
+	for _, agent := range []string{"claude", "pi"} {
+		out, err := printMain(t, "--agent", agent, "--name", "review", "--project", "demo")
+		if err != nil || !strings.Contains(out, runner.MainOwnerEnv+"="+harness.ShellQuote(labelled)) {
+			t.Fatalf("%s: %s %v", agent, out, err)
+		}
+	}
+	if !slices.Equal(s.MainProjects(labelled), []string{"demo"}) || len(s.MainProjects(cwd)) != 0 {
+		t.Fatal("--project attached to another owner than the labelled main")
+	}
+	for _, bad := range []string{"Review", "-x", "a/b", "a#b", strings.Repeat("a", 33)} {
+		if _, err := printMain(t, "--name", bad); err == nil || !strings.Contains(err.Error(), "--name") {
+			t.Errorf("--name %q: %v", bad, err)
+		}
+	}
+	// Without --name nothing changes.
+	if out, err := printMain(t, "--agent", "claude"); err != nil || !strings.Contains(out, runner.MainOwnerEnv+"="+harness.ShellQuote(cwd)+" ") {
+		t.Fatalf("unlabelled: %s %v", out, err)
+	}
+}

@@ -50,7 +50,7 @@ var claudeSessionUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0
 func newMainCommand() *cobra.Command {
 	var run, resume, noProjects bool
 	var projects []string
-	var agent string
+	var agent, name string
 	cmd := &cobra.Command{
 		Use:   "main [--resume [<session-id-or-file>]]",
 		Short: "Print, or run, the main session (Claude by default)",
@@ -78,14 +78,28 @@ func newMainCommand() *cobra.Command {
 			if len(args) > 0 && !resume {
 				return errors.New("a session id needs --resume")
 			}
+			if name != "" && !task.ValidLabel(name) {
+				return fmt.Errorf("--name %q: a label is 1 to 32 lowercase letters, digits or dashes, starting with a letter or digit", name)
+			}
 			spec, err := harness.ParseMainSpec(agent)
 			if err != nil {
 				return err
 			}
 			if harness.MainUsesExtension(spec.Harness) {
-				return runExtensionMain(cmd, spec, args, run, resume, projects, noProjects)
+				return runExtensionMain(cmd, spec, args, run, resume, projects, noProjects, name)
 			}
-			if err := attachProjects(cmd, currentOwner(cmd), projects, noProjects); err != nil {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			// The launched main's owner; projects go to the main this runs in,
+			// unless --name names another.
+			owner, attachTo := runner.CallerOwner(cmd.Context(), cwd), currentOwner(cmd)
+			if name != "" {
+				owner = task.LabelOwner(owner, name)
+				attachTo = owner
+			}
+			if err := attachProjects(cmd, attachTo, projects, noProjects); err != nil {
 				return err
 			}
 			argv := []string{"claude", "--settings", mainSettings, "--channels", telegramChannel}
@@ -123,11 +137,6 @@ func newMainCommand() *cobra.Command {
 				sessionID = fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
 				argv = append(argv, "--session-id", sessionID)
 			}
-			cwd, err := os.Getwd()
-			if err != nil {
-				return err
-			}
-			owner := runner.CallerOwner(cmd.Context(), cwd)
 			if !run {
 				shown := append([]string{"sh", "-c", `export HRK_MAIN=$$; exec "$@"`, "hrk-main"}, argv...)
 				for i := range shown {
@@ -171,6 +180,7 @@ func newMainCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&resume, "resume", false, "resume a main session after a reboot: the one whose id follows, else the one herdr recorded for this pane, else this folder's newest")
 	cmd.Flags().StringArrayVar(&projects, "project", nil, "also get this project's news, by name or by a path inside its repository (repeatable); replaces the attached projects")
 	cmd.Flags().BoolVar(&noProjects, "no-projects", false, "clear the attached projects")
+	cmd.Flags().StringVar(&name, "name", "", "label of another main of the same repository, such as review: the main gets only the news of the runners it spawns and of the projects --project attaches to it")
 	cmd.MarkFlagsMutuallyExclusive("project", "no-projects")
 	cmd.AddCommand(newMainNewsCommand())
 	return cmd
@@ -180,7 +190,7 @@ func newMainCommand() *cobra.Command {
 // into an interactive shell that forks commands. No credential is serialized.
 const mainInteractiveShell = `case "$0" in /*) trap 'if [ -f "$0" ] && [ ! -L "$0" ] && [ ! -s "$0" ]; then /bin/rm -f -- "$0"; fi' EXIT;; esac; test -t 0 && test -t 1 || { echo 'main requires an interactive terminal on stdin and stdout' >&2; exit 1; }; unset CLAUDE_CODE_SESSION_ID HRK_MAIN_SESSION_ID; umask 077; export HRK_MAIN=$$; exec "$@"`
 
-func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, run, resume bool, projects []string, none bool) error {
+func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, run, resume bool, projects []string, none bool, name string) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -190,6 +200,9 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		return err
 	}
 	owner := currentOwner(cmd)
+	if name != "" {
+		owner = task.LabelOwner(task.OwnerRoot(owner), name)
+	}
 	if err := attachProjects(cmd, owner, projects, none); err != nil {
 		return err
 	}

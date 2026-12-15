@@ -4,6 +4,8 @@ package task
 
 import (
 	"fmt"
+	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -181,6 +183,35 @@ func ProjectOwner(name string) string { return projectOwnerPrefix + name }
 func IsProjectOwner(owner string) bool { return strings.HasPrefix(owner, projectOwnerPrefix) }
 
 const projectOwnerPrefix = "project:"
+
+// labelPattern is the form of a main session label, hrk main --name.
+var labelPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// ValidLabel reports whether label can name a main session of a repository.
+func ValidLabel(label string) bool { return labelPattern.MatchString(label) }
+
+// LabelOwner is the owner of the main session label of the repository at root.
+func LabelOwner(root, label string) string { return root + "#" + label }
+
+// SplitOwner splits a labelled owner root#label into its root and label. An
+// owner without a label, a project owner, or an existing folder whose name
+// merely holds a # comes back whole with an empty label.
+func SplitOwner(owner string) (root, label string) {
+	i := strings.LastIndexByte(owner, '#')
+	if i < 0 || IsProjectOwner(owner) || !ValidLabel(owner[i+1:]) {
+		return owner, ""
+	}
+	if info, err := os.Stat(owner); err == nil && info.IsDir() {
+		return owner, ""
+	}
+	return owner[:i], owner[i+1:]
+}
+
+// OwnerRoot is owner without its label.
+func OwnerRoot(owner string) string {
+	root, _ := SplitOwner(owner)
+	return root
+}
 
 // Task is the durable record stored in tasks/<id>/task.json.
 type Task struct {
