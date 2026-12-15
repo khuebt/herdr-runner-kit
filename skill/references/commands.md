@@ -39,7 +39,7 @@ Each of your calls re-reads your whole context, about 200k tokens in a long sess
 ## Several mains in one repository
 
 `hrk main --exec --name <label>` starts another main of the same repository. A label is 1 to 32 lowercase letters, digits or dashes, starting with a letter or digit, such as `review`. Its owner is `<repository>#<label>` (`HRK_MAIN_OWNER`), with its own cursor:
-- The runners it spawns report to it alone, from any folder; the repository's unlabelled main and its other labelled mains never see their news. Its spawn lines name no other owner.
+- The runners it spawns report to it alone, from any folder; the repository's unlabelled main and its other labelled mains never see their news. Inside a registered project's repository they stay project tasks but still report to it. Its spawn lines name no other owner. A runner spawned with `--project <name>`, or by a project command such as `project run`, reports to `project:<name>` as before.
 - It gets a project's news only for the projects attached to it with `hrk main --project`, never because it works inside the project's repository.
 - It starts without the Telegram channel, since one bot allows one poller; `--telegram` starts it in that main instead of the unlabelled one.
 - `hrk main --name <label>` is refused while a live main holds that label: pick another label.

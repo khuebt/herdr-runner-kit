@@ -452,13 +452,17 @@ func (r *Runner) newTask(ctx context.Context, o SpawnOptions) (*task.Task, strin
 	if caller == "" {
 		caller = CallerOwner(ctx, wd)
 	}
+	// A labelled main's own spawn in a project's repository stays a project
+	// task but reports to that main, not to every main the project reaches;
+	// an explicit --project still reports to the project.
+	_, label := task.SplitOwner(caller)
 	owner := o.Owner
 	switch {
 	case owner != "":
 		if owner, err = r.checkOwner(ctx, owner, o.Warn); err != nil {
 			return nil, "", err
 		}
-	case project.Name != "":
+	case project.Name != "" && (o.Project != "" || !isMain || label == ""):
 		owner = task.ProjectOwner(project.Name)
 	default:
 		owner = caller

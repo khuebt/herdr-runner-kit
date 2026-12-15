@@ -124,6 +124,11 @@ func TestSpawnLineNamesAnotherOwner(t *testing.T) {
 	if got := otherOwner(context.Background(), tk, task.LabelOwner(dir, "other")); got != tk.Owner {
 		t.Errorf("another label = %q, want it named", got)
 	}
+	tk.Project = "shop" // a project task of the labelled main's own repository
+	if got := otherOwner(context.Background(), tk, tk.Owner); got != "" {
+		t.Errorf("the calling labelled main shown for its project task: %q", got)
+	}
+	tk.Project = ""
 	tk.Cwd = t.TempDir()
 	if got := otherOwner(context.Background(), tk, tk.Owner); got != tk.Owner {
 		t.Errorf("a spawn from a scratchpad = %q, want the labelled owner named", got)

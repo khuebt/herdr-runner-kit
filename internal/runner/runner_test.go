@@ -1773,6 +1773,23 @@ func TestSpawnOwnerKeepsTheLabelOfALabelledMain(t *testing.T) {
 	if tk := spawnStarting(t, r, SpawnOptions{Kind: "research", Prompt: "x"}); tk.Owner != e[MainOwnerEnv] {
 		t.Fatalf("owner = %q, want the labelled main's %q", tk.Owner, e[MainOwnerEnv])
 	}
+	// In a registered project's repository its own spawn stays a project
+	// task that reports to the labelled main; --project reports to the project.
+	if _, err := r.Store.ReserveProject("demo-app", repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.CommitProject("demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	if tk := spawnStarting(t, r, SpawnOptions{Kind: "research", Prompt: "x"}); tk.Owner != e[MainOwnerEnv] || tk.Project != "demo-app" {
+		t.Fatalf("owner = %q, project = %q; want the labelled main's %q in demo-app", tk.Owner, tk.Project, e[MainOwnerEnv])
+	}
+	if tk := spawnStarting(t, r, SpawnOptions{Kind: "research", Prompt: "x", Project: "demo-app"}); tk.Owner != task.ProjectOwner("demo-app") {
+		t.Fatalf("--project owner = %q", tk.Owner)
+	}
+	if err := r.Store.ForgetProject("demo-app"); err != nil {
+		t.Fatal(err)
+	}
 	delete(e, MainOwnerEnv)
 	delete(e, "HRK_MAIN")
 	sub := filepath.Join(repo, "sub")

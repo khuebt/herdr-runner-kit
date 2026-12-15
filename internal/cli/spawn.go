@@ -75,7 +75,7 @@ func newSpawnCommand() *cobra.Command {
 	f.StringVar(&o.Ticket, "ticket", "", "ticket key the runner's commits carry, such as ABC-123, placed as the project's commit.format says; needs a project task (default: none for a task without a stage)")
 	f.StringVar(&o.Project, "project", "", "registered project the task works for; it runs in the project's folder and reports to project:<name> (default: the project holding --cwd, if any)")
 	f.BoolVar(&review, "review", false, "chain a read-only review runner on another harness after this flow or code task (default: the kind's review)")
-	f.StringVar(&o.Owner, "owner", "", "main session the task reports to: the absolute path of its folder, with #<label> for a main started with hrk main --name, or project:<name> (default: this main session, else the main repository of the current folder, even from a linked worktree, or project:<name> for a project task)")
+	f.StringVar(&o.Owner, "owner", "", "main session the task reports to: the absolute path of its folder, with #<label> for a main started with hrk main --name, or project:<name> (default: this main session, else the main repository of the current folder, even from a linked worktree, or project:<name> for a project task, unless a labelled main spawns it without --project)")
 	return cmd
 }
 
@@ -202,13 +202,14 @@ func parallelNote(s *state.Store, name string, warn func(string)) {
 // otherOwner returns t's owner when it is not the one t's folder, or its
 // project, implies, as when a main session spawns from a scratchpad, else "".
 // The labelled owner of caller, the main session that spawns, counts as its
-// folder's when the folder is in that main's repository.
+// folder's when the folder is in that main's repository, project or not.
 func otherOwner(ctx context.Context, t *task.Task, caller string) string {
-	want := task.ProjectOwner(t.Project)
-	if t.Project == "" {
-		want = runner.CallerOwner(ctx, t.Cwd)
+	folder := runner.CallerOwner(ctx, t.Cwd)
+	want := folder
+	if t.Project != "" {
+		want = task.ProjectOwner(t.Project)
 	}
-	if t.Owner == want || t.Owner == caller && task.OwnerRoot(caller) == want {
+	if t.Owner == want || t.Owner == caller && task.OwnerRoot(caller) == folder {
 		return ""
 	}
 	return t.Owner
