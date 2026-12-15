@@ -236,13 +236,13 @@ func TestMainResumeSelection(t *testing.T) {
 		{name: "missing id", args: []string{"missing"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := resolveMainResume(s, task.Pi, cwd, cwd, tc.args, tc.pane)
+			got, err := resolveMainResume(s, task.Pi, cwd, false, cwd, tc.args, tc.pane)
 			if tc.want == "" {
 				if err == nil {
 					t.Fatalf("accepted %q", got)
 				}
-			} else if err != nil || got != tc.want {
-				t.Fatalf("%q %v, want %q", got, err, tc.want)
+			} else if err != nil || got.Transcript != tc.want {
+				t.Fatalf("%q %v, want %q", got.Transcript, err, tc.want)
 			}
 		})
 	}
@@ -252,13 +252,13 @@ func TestMainResumeSelection(t *testing.T) {
 	if err := os.WriteFile(external, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveMainResume(s, task.Pi, cwd, cwd, []string{external}, herdr.PaneSession{}); err == nil {
+	if _, err := resolveMainResume(s, task.Pi, cwd, false, cwd, []string{external}, herdr.PaneSession{}); err == nil {
 		t.Fatal("adopted external file")
 	}
 	if err := os.Remove(newer.Transcript); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveMainResume(s, task.Pi, cwd, cwd, nil, herdr.PaneSession{}); err == nil {
+	if _, err := resolveMainResume(s, task.Pi, cwd, false, cwd, nil, herdr.PaneSession{}); err == nil {
 		t.Fatal("resumed missing newest file")
 	}
 	if _, err := os.Stat(newer.Transcript); !os.IsNotExist(err) {
@@ -267,7 +267,7 @@ func TestMainResumeSelection(t *testing.T) {
 	if err := os.WriteFile(older.Transcript, []byte(`{"type":"session","version":3,"id":"wrong","cwd":"/wrong"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveMainResume(s, task.Pi, cwd, cwd, []string{older.ID}, herdr.PaneSession{}); err == nil {
+	if _, err := resolveMainResume(s, task.Pi, cwd, false, cwd, []string{older.ID}, herdr.PaneSession{}); err == nil {
 		t.Fatal("accepted mismatching header")
 	}
 }
@@ -385,20 +385,20 @@ func TestMainResumeRelativeFileAndAmbiguity(t *testing.T) {
 	if err := s.RecordTypedMainSession(m); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := resolveMainResume(s, task.Pi, cwd, cwd, []string{relative}, herdr.PaneSession{}); err != nil || got != file {
-		t.Fatalf("relative file: %q %v", got, err)
+	if got, err := resolveMainResume(s, task.Pi, cwd, false, cwd, []string{relative}, herdr.PaneSession{}); err != nil || got.Transcript != file {
+		t.Fatalf("relative file: %q %v", got.Transcript, err)
 	}
 	_ = registeredMain(t, s, task.Pi, relative, cwd, cwd, time.Now())
-	if _, err := resolveMainResume(s, task.Pi, cwd, cwd, []string{relative}, herdr.PaneSession{}); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+	if _, err := resolveMainResume(s, task.Pi, cwd, false, cwd, []string{relative}, herdr.PaneSession{}); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("ambiguous ref: %v", err)
 	}
-	if _, err := resolveMainResume(s, task.Pi, cwd, cwd, []string{""}, herdr.PaneSession{}); err == nil {
+	if _, err := resolveMainResume(s, task.Pi, cwd, false, cwd, []string{""}, herdr.PaneSession{}); err == nil {
 		t.Fatal("empty explicit ref selected newest")
 	}
 	if err := os.WriteFile(filepath.Join(s.Dir(), "main-sessions.json"), []byte(`{"version":999}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveMainResume(s, task.Pi, cwd, cwd, []string{file}, herdr.PaneSession{}); err == nil {
+	if _, err := resolveMainResume(s, task.Pi, cwd, false, cwd, []string{file}, herdr.PaneSession{}); err == nil {
 		t.Fatal("ignored corrupt registry")
 	}
 }
@@ -457,5 +457,51 @@ func TestMainNameLabelsTheOwner(t *testing.T) {
 	// Without --name nothing changes.
 	if out, err := printMain(t, "--agent", "claude"); err != nil || !strings.Contains(out, runner.MainOwnerEnv+"="+harness.ShellQuote(cwd)+" ") {
 		t.Fatalf("unlabelled: %s %v", out, err)
+	}
+}
+
+func TestMainResumeKeepsTheLabel(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	a, b := task.LabelOwner(cwd, "a"), task.LabelOwner(cwd, "b")
+	exports := func(out, owner string) bool {
+		return strings.Contains(out, runner.MainOwnerEnv+"="+harness.ShellQuote(owner)+" ")
+	}
+
+	// Claude: the recorded owner is exported, so --name need not be retyped.
+	const id = "3e0ab2cc-bece-42d3-bfb5-96161bb56ee1"
+	if err := s.RecordMainTranscript(id, "", a); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--resume", id}, {"--resume", id, "--name", "a"}} {
+		if out, err := printMain(t, args...); err != nil || !exports(out, a) {
+			t.Fatalf("%q: %s %v", args, out, err)
+		}
+	}
+	if _, err := printMain(t, "--resume", id, "--name", "b"); err == nil || !strings.Contains(err.Error(), "owner cannot change") {
+		t.Fatalf("a contradicting --name: %v", err)
+	}
+
+	// pi: without --name every label of the root is eligible.
+	ma := registeredMain(t, s, task.Pi, "pi-a", a, cwd, time.Now())
+	if out, err := printMain(t, "--agent", "pi", "--resume"); err != nil || !exports(out, a) {
+		t.Fatalf("pi resume without --name: %s %v", out, err)
+	}
+	mb := registeredMain(t, s, task.Pi, "pi-b", b, cwd, time.Now().Add(time.Minute))
+	_ = registeredMain(t, s, task.Pi, "pi-plain", cwd, cwd, time.Now().Add(2*time.Minute))
+	if _, err := resolveMainResume(s, task.Pi, cwd, false, cwd, nil, herdr.PaneSession{}); err == nil || !strings.Contains(err.Error(), "(none), a, b") {
+		t.Fatalf("ambiguous labels: %v", err)
+	}
+	if got, err := resolveMainResume(s, task.Pi, cwd, false, cwd, []string{ma.ID}, herdr.PaneSession{}); err != nil || got.Owner != a {
+		t.Fatalf("by id: %+v %v", got, err)
+	}
+	if got, err := resolveMainResume(s, task.Pi, a, true, cwd, nil, herdr.PaneSession{}); err != nil || got.Owner != a {
+		t.Fatalf("--name a: %+v %v", got, err)
+	}
+	if _, err := resolveMainResume(s, task.Pi, a, true, cwd, []string{mb.ID}, herdr.PaneSession{}); err == nil {
+		t.Fatal("--name a resumed b's session")
+	}
+	if out, err := printMain(t, "--agent", "pi", "--resume", "--name", "b"); err != nil || !exports(out, b) {
+		t.Fatalf("pi resume --name b: %s %v", out, err)
 	}
 }

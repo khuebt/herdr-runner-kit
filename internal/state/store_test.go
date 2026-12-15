@@ -420,6 +420,35 @@ func TestMainSessionsKeepEachFolderNewest(t *testing.T) {
 	}
 }
 
+func TestMainSessionsKeepEachLabelledMainOfAFolder(t *testing.T) {
+	s := openStore(t)
+	// The launch record of a labelled main, before its hook adds the
+	// transcript, then other mains of the same folder and their /clear.
+	if err := s.RecordMainTranscript("review", "", "/repo#review"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordMainTranscript("review", "/h/.claude/projects/repo/review.jsonl", ""); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 10 {
+		id := fmt.Sprintf("plain%d", i)
+		if err := s.RecordMainTranscript(id, "/h/.claude/projects/repo/"+id+".jsonl", "/repo"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 10 {
+		if err := s.RecordMainTranscript(fmt.Sprintf("launch%d", i), "", "/repo"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.MainSessionOwner("review") != "/repo#review" {
+		t.Fatalf("the labelled main was pushed out by its folder's other mains: %+v", s.MainSessions())
+	}
+	if s.IsMainSession("plain5") || !s.IsMainSession("plain6") || s.IsMainSession("launch1") || !s.IsMainSession("launch2") {
+		t.Fatalf("each owner keeps its newest few: %+v", s.MainSessions())
+	}
+}
+
 func TestMainSessionsReadLegacyLinesAndIgnoreUnlisted(t *testing.T) {
 	s := openStore(t)
 	if err := os.WriteFile(filepath.Join(s.Dir(), "main-sessions"), []byte("old\nmid\t/p/a/mid.jsonl\n"), 0o600); err != nil {

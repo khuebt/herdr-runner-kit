@@ -184,10 +184,11 @@ func (s *Store) LockCursor(name, holder string) (func(), error) {
 }
 
 // Retention of RecordMainTranscript. Main sessions are grouped by the Claude
-// project folder of their transcript, so a folder's newest main session is
-// never pushed out by main sessions of other folders: each folder keeps its
-// newest few, sessions without a transcript share one group of their own,
-// and mainSessionsMax only bounds the whole file. The auto re-arm hook moves
+// project folder of their transcript and by their owner, so a folder's newest
+// main session is never pushed out by main sessions of other folders, nor by
+// the labelled mains (hrk main --name) of its own: each group keeps its
+// newest few, sessions without a transcript share one group per owner, and
+// mainSessionsMax only bounds the whole file. The auto re-arm hook moves
 // a main session's id to the end on every turn, so only a main session idle
 // while others of its own folder start falls out.
 const (
@@ -298,6 +299,7 @@ func pruneMainSessions(sessions []MainSession, pinned map[string]bool) []MainSes
 		if t := sessions[i].Transcript; t != "" {
 			group, limit = filepath.Dir(t), mainSessionsPerFolder
 		}
+		group += "\x00" + sessions[i].Owner
 		if perGroup[group]++; perGroup[group] <= limit {
 			keep[i] = true
 			total++

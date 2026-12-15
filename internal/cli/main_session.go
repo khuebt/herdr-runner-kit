@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -88,6 +89,30 @@ func newMainCommand() *cobra.Command {
 			if harness.MainUsesExtension(spec.Harness) {
 				return runExtensionMain(cmd, spec, args, run, resume, projects, noProjects, name)
 			}
+			var sessionID string
+			var session []string
+			if resume {
+				id, err := resumeID(args, func() string { return paneSession(cmd.Context()) })
+				if err != nil {
+					return err
+				}
+				session = []string{"--resume", id}
+				// Claude also accepts names and an absolute transcript path.
+				// Names have no known ID until Claude resolves them.
+				if filepath.IsAbs(id) && filepath.Ext(id) == ".jsonl" {
+					id = strings.TrimSuffix(filepath.Base(id), ".jsonl")
+				}
+				if claudeSessionUUID.MatchString(id) {
+					sessionID = strings.ToLower(id)
+				}
+			} else {
+				var id [16]byte
+				_, _ = rand.Read(id[:])
+				id[6] = (id[6] & 0x0f) | 0x40 // version 4
+				id[8] = (id[8] & 0x3f) | 0x80 // RFC variant
+				sessionID = fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+				session = []string{"--session-id", sessionID}
+			}
 			cwd, err := os.Getwd()
 			if err != nil {
 				return err
@@ -98,6 +123,16 @@ func newMainCommand() *cobra.Command {
 			if name != "" {
 				owner = task.LabelOwner(owner, name)
 				attachTo = owner
+			}
+			// A resumed session keeps the owner it was recorded with, label
+			// included, so its env matches what its hooks serve.
+			if st, err := openStore(); err == nil {
+				if recorded := st.MainSessionOwner(sessionID); recorded != "" {
+					if err := sameLabel(recorded, name); err != nil {
+						return err
+					}
+					owner, attachTo = recorded, recorded
+				}
 			}
 			if err := attachProjects(cmd, attachTo, projects, noProjects); err != nil {
 				return err
@@ -114,29 +149,7 @@ func newMainCommand() *cobra.Command {
 			} else {
 				fmt.Fprintf(cmd.ErrOrStderr(), "note: no skill at %s, so the session starts without the routing rules; run hrk setup, or set CLAUDE_CONFIG_DIR\n", skillFile)
 			}
-			var sessionID string
-			if resume {
-				id, err := resumeID(args, func() string { return paneSession(cmd.Context()) })
-				if err != nil {
-					return err
-				}
-				argv = append(argv, "--resume", id)
-				// Claude also accepts names and an absolute transcript path.
-				// Names have no known ID until Claude resolves them.
-				if filepath.IsAbs(id) && filepath.Ext(id) == ".jsonl" {
-					id = strings.TrimSuffix(filepath.Base(id), ".jsonl")
-				}
-				if claudeSessionUUID.MatchString(id) {
-					sessionID = strings.ToLower(id)
-				}
-			} else {
-				var id [16]byte
-				_, _ = rand.Read(id[:])
-				id[6] = (id[6] & 0x0f) | 0x40 // version 4
-				id[8] = (id[8] & 0x3f) | 0x80 // RFC variant
-				sessionID = fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
-				argv = append(argv, "--session-id", sessionID)
-			}
+			argv = append(argv, session...)
 			if !run {
 				shown := append([]string{"sh", "-c", `export HRK_MAIN=$$; exec "$@"`, "hrk-main"}, argv...)
 				for i := range shown {
@@ -203,9 +216,6 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 	if name != "" {
 		owner = task.LabelOwner(task.OwnerRoot(owner), name)
 	}
-	if err := attachProjects(cmd, owner, projects, none); err != nil {
-		return err
-	}
 	s, err := openStore()
 	if err != nil {
 		return err
@@ -216,10 +226,15 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		if len(args) == 0 && os.Getenv("HERDR_PANE_ID") != "" {
 			pane, _ = herdr.New().PaneAgentSession(cmd.Context(), os.Getenv("HERDR_PANE_ID"))
 		}
-		session, err = resolveMainResume(s, spec.Harness, owner, cwd, args, pane)
+		m, err := resolveMainResume(s, spec.Harness, owner, name != "", cwd, args, pane)
 		if err != nil {
 			return err
 		}
+		// The session's recorded owner, label included, even without --name.
+		session, owner = m.Transcript, m.Owner
+	}
+	if err := attachProjects(cmd, owner, projects, none); err != nil {
+		return err
 	}
 	var binary string
 	if run {
@@ -359,26 +374,35 @@ func reserveMainTranscript(dir, nonce string) (string, func(), error) {
 	return path, cleanup, nil
 }
 
-func resolveMainResume(s *state.Store, selected task.Harness, owner, cwd string, args []string, pane herdr.PaneSession) (string, error) {
+// resolveMainResume picks the registered session hrk main --resume resumes.
+// With named, only sessions of owner itself are eligible; without, those of
+// every label of owner's root are, and when no reference picks one and
+// several labels have sessions it refuses with their list.
+func resolveMainResume(s *state.Store, selected task.Harness, owner string, named bool, cwd string, args []string, pane herdr.PaneSession) (state.MainSession, error) {
+	none := state.MainSession{}
 	sessions, err := s.TypedMainSessions()
 	if err != nil {
-		return "", err
+		return none, err
 	}
 	var eligible []state.MainSession
+	var labels []string
 	for _, m := range sessions {
-		if m.Harness == selected && m.Owner == owner && m.Cwd == cwd {
+		if m.Harness == selected && m.Cwd == cwd && (m.Owner == owner || !named && task.OwnerRoot(m.Owner) == task.OwnerRoot(owner)) {
 			eligible = append(eligible, m)
+			if _, label := task.SplitOwner(m.Owner); !slices.Contains(labels, label) {
+				labels = append(labels, label)
+			}
 		}
 	}
 	ref, path, kind := "", "", ""
 	if len(args) > 0 {
 		ref = args[0]
 		if ref == "" {
-			return "", errors.New("main resume needs a non-empty session id or file")
+			return none, errors.New("main resume needs a non-empty session id or file")
 		}
 		path, err = filepath.Abs(ref)
 		if err != nil {
-			return "", err
+			return none, err
 		}
 	} else if pane.Agent == string(selected) && (pane.Kind == "id" || pane.Kind == "path" && filepath.IsAbs(pane.Value)) {
 		ref, path, kind = pane.Value, pane.Value, pane.Kind
@@ -391,11 +415,18 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner, cwd string,
 			}
 		}
 		if len(matches) > 1 {
-			return "", fmt.Errorf("ambiguous registered main session %q", ref)
+			return none, fmt.Errorf("ambiguous registered main session %q", ref)
 		}
 		if len(args) > 0 && len(matches) == 0 {
-			return "", fmt.Errorf("main session %q is not registered for %s, owner %s and cwd %s", ref, selected, owner, cwd)
+			return none, fmt.Errorf("main session %q is not registered for %s, owner %s and cwd %s", ref, selected, owner, cwd)
 		}
+	}
+	if len(matches) == 0 && len(labels) > 1 {
+		for i, label := range labels {
+			labels[i] = cmp.Or(label, "(none)")
+		}
+		slices.Sort(labels)
+		return none, fmt.Errorf("registered %s main sessions of %s have several labels: %s; pass --name <label>, or the session id", selected, task.OwnerRoot(owner), strings.Join(labels, ", "))
 	}
 	if len(matches) == 0 {
 		for _, m := range eligible {
@@ -405,13 +436,22 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner, cwd string,
 		}
 	}
 	if len(matches) == 0 {
-		return "", fmt.Errorf("no registered %s main session for owner %s and cwd %s", selected, owner, cwd)
+		return none, fmt.Errorf("no registered %s main session for owner %s and cwd %s", selected, owner, cwd)
 	}
 	m := matches[0]
 	if _, err := harness.VerifyMainTranscript(harness.MainTranscriptTarget{Harness: m.Harness, ID: m.ID, File: m.Transcript, Cwd: m.Cwd}, nil); err != nil {
-		return "", fmt.Errorf("cannot resume main session %s: %w", m.ID, err)
+		return none, fmt.Errorf("cannot resume main session %s: %w", m.ID, err)
 	}
-	return m.Transcript, nil
+	return m, nil
+}
+
+// sameLabel refuses a --name that is not the label of the owner a resumed
+// session was recorded with; an empty name keeps that label.
+func sameLabel(recorded, name string) error {
+	if _, label := task.SplitOwner(recorded); name != "" && name != label {
+		return fmt.Errorf("main session owner cannot change: the session reports to %s; resume it without --name", recorded)
+	}
+	return nil
 }
 
 // resumeID is the session id hrk main --resume resumes: args[0], else the
