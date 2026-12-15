@@ -455,8 +455,8 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner string, name
 		}
 		// The pane's own session is never swapped for another one.
 		for _, m := range sessions {
-			if len(matches) == 0 && m.Harness == selected && m.Cwd == cwd && (kind != "path" && m.ID == ref || kind != "id" && m.Transcript == path) {
-				return none, fmt.Errorf("this pane's %s session %s reports to %s, not to a main of %s; resume it with its own owner, or pass another session id", selected, m.ID, m.Owner, task.OwnerRoot(owner))
+			if len(matches) == 0 && m.Harness == selected && (kind != "path" && m.ID == ref || kind != "id" && m.Transcript == path) {
+				return none, fmt.Errorf("this pane's %s session %s was started in %s and reports to %s; run hrk main --resume from %s, or pass another session id", selected, m.ID, m.Cwd, m.Owner, m.Cwd)
 			}
 		}
 	}

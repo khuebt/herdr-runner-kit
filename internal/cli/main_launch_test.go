@@ -865,6 +865,17 @@ func TestMainPaneSessionIsNeverSwapped(t *testing.T) {
 		if _, err := resolveMainResume(s, h, cwd, false, cwd, nil, herdr.PaneSession{Agent: string(h), Kind: "id", Value: moved.ID}); err == nil || !strings.Contains(err.Error(), "this pane's") {
 			t.Errorf("%s pane of another root: %v", h, err)
 		}
+		// Nor is one started in another folder of the same repository.
+		sub := filepath.Join(cwd, "sub")
+		if err := os.MkdirAll(sub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		inSub := registeredMain(t, s, h, string(h)+"-sub", task.LabelOwner(cwd, "c"), sub, time.Now())
+		for _, pane := range []herdr.PaneSession{{Agent: string(h), Kind: "id", Value: inSub.ID}, {Agent: string(h), Kind: "path", Value: inSub.Transcript}} {
+			if _, err := resolveMainResume(s, h, cwd, false, cwd, nil, pane); err == nil || !strings.Contains(err.Error(), "started in "+sub) {
+				t.Errorf("%s pane %s of a session started in %s: %v", h, pane.Kind, sub, err)
+			}
+		}
 	}
 }
 
