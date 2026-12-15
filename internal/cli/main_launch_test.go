@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/khuebt/herdr-runner-kit/internal/harness"
 	"github.com/khuebt/herdr-runner-kit/internal/herdr"
@@ -569,5 +570,33 @@ func TestLabelledMainStartsTelegramOnlyWhenAsked(t *testing.T) {
 	}
 	if _, err := printMain(t, "--agent", "pi", "--telegram"); err == nil {
 		t.Error("--telegram accepted for a pi main")
+	}
+}
+
+func TestClaudeResumeByNamePicksThatLabelsSession(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	folder := filepath.Join("/h/.claude/projects", strings.Map(func(r rune) rune {
+		if r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			return r
+		}
+		return '-'
+	}, cwd))
+	const review, plain = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	if err := s.RecordMainTranscript(review, filepath.Join(folder, review+".jsonl"), task.LabelOwner(cwd, "review")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordMainTranscript(plain, filepath.Join(folder, plain+".jsonl"), cwd); err != nil {
+		t.Fatal(err)
+	}
+	out, err := printMain(t, "--resume", "--name", "review")
+	if err != nil || !strings.HasSuffix(out, " --resume "+review+"\n") {
+		t.Fatalf("--resume --name review: %s %v", out, err)
+	}
+	if _, err := printMain(t, "--resume"); err == nil || !strings.Contains(err.Error(), "(none), review") {
+		t.Fatalf("--resume among several labels: %v", err)
+	}
+	if _, err := printMain(t, "--resume", "--name", "other"); err == nil || !strings.Contains(err.Error(), "no main session") {
+		t.Fatalf("--resume --name of no session: %v", err)
 	}
 }

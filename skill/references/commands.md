@@ -43,7 +43,7 @@ Each of your calls re-reads your whole context, about 200k tokens in a long sess
 - It gets a project's news only for the projects attached to it with `hrk main --project`, never because it works inside the project's repository.
 - It starts without the Telegram channel, since one bot allows one poller; `--telegram` starts it in that main instead of the unlabelled one.
 - `hrk main --name <label>` is refused while a live main holds that label: pick another label.
-- `--resume` keeps the session's label without `--name`; a `--name` that names another label is refused. For pi/omp, `--resume` without `--name` matches every label of the repository and lists them when several match.
+- `--resume` keeps the session's label without `--name`; a `--name` that names another label is refused. Without a session id or pane session, `--resume --name <label>` resumes that label's newest main of the folder, and `--resume` alone lists the labels when several match. For pi/omp, `--resume` without `--name` matches every label of the repository and lists them when several match.
 - `--owner <repository>#<label>` names a labelled main in `spawn`, `wait`, `list`, `cleanup`, `gc` and `usage`. In a labelled main, `list`, `cleanup` and `gc` default to its own tasks and its attached projects'.
 
 ## Pi and omp main lifecycle

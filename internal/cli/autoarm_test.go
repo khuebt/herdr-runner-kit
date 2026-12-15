@@ -584,7 +584,7 @@ func TestNewestMainSession(t *testing.T) {
 		"/home/u/.herdr/wt/my_repo": "e",
 		"/home/u/none":              "",
 	} {
-		if got := newestMainSession(sessions, dir); got != want {
+		if got, _ := newestMainSession(sessions, dir, ""); got != want {
 			t.Errorf("%s: got %q, want %q", dir, got, want)
 		}
 	}
@@ -644,17 +644,38 @@ func TestMainResumePrintsTheResumeCommand(t *testing.T) {
 	}
 }
 
+func TestNewestMainSessionOfALabel(t *testing.T) {
+	const folder = "/h/.claude/projects/-repo/"
+	sessions := []state.MainSession{
+		{ID: "review", Transcript: folder + "review.jsonl", Owner: "/repo#review"},
+		{ID: "plain-old", Transcript: folder + "plain-old.jsonl", Owner: "/repo"},
+		{ID: "plain", Transcript: folder + "plain.jsonl", Owner: "/repo"},
+	}
+	if got, err := newestMainSession(sessions, "/repo", "/repo#review"); err != nil || got != "review" {
+		t.Errorf("--name review: %q, %v", got, err)
+	}
+	if got, err := newestMainSession(sessions, "/repo", "/repo#other"); err != nil || got != "" {
+		t.Errorf("--name other: %q, %v", got, err)
+	}
+	if _, err := newestMainSession(sessions, "/repo", ""); err == nil || !strings.Contains(err.Error(), "(none), review") {
+		t.Errorf("several labels without --name: %v", err)
+	}
+	if got, err := newestMainSession(sessions[1:], "/repo", ""); err != nil || got != "plain" {
+		t.Errorf("one label: %q, %v", got, err)
+	}
+}
+
 func TestResumeIDPrefersThePaneSession(t *testing.T) {
 	t.Setenv("HRK_STATE_DIR", filepath.Join(t.TempDir(), "state"))
-	if id, err := resumeID([]string{"given"}, func() string { return "pane-id" }); err != nil || id != "given" {
+	if id, err := resumeID([]string{"given"}, func() string { return "pane-id" }, ""); err != nil || id != "given" {
 		t.Errorf("an id given: %q, %v", id, err)
 	}
-	if id, err := resumeID(nil, func() string { return "pane-id" }); err != nil || id != "pane-id" {
+	if id, err := resumeID(nil, func() string { return "pane-id" }, ""); err != nil || id != "pane-id" {
 		t.Errorf("in a herdr pane: %q, %v", id, err)
 	}
 	// Without a pane session, nor a main session of this folder, the error
 	// says how to name one.
-	if _, err := resumeID(nil, func() string { return "" }); err == nil || !strings.Contains(err.Error(), "hrk main --exec --resume <session-id>") {
+	if _, err := resumeID(nil, func() string { return "" }, ""); err == nil || !strings.Contains(err.Error(), "hrk main --exec --resume <session-id>") {
 		t.Errorf("nothing to resume: %v", err)
 	}
 }
@@ -701,10 +722,10 @@ func TestNewestMainSessionIgnoresTypedIdentities(t *testing.T) {
 			{Harness: task.Pi, ID: id, Transcript: "/claude/projects/-repo/pi.jsonl"},
 			{Harness: task.Omp, ID: "newer", Transcript: "/claude/projects/-repo/omp.jsonl"},
 		}
-		if got := newestMainSession(sessions, "/repo"); got != id {
+		if got, _ := newestMainSession(sessions, "/repo", ""); got != id {
 			t.Fatalf("resume = %q, want Claude %q", got, id)
 		}
-		if got := newestMainSession(sessions[1:], "/repo"); got != "" {
+		if got, _ := newestMainSession(sessions[1:], "/repo", ""); got != "" {
 			t.Fatalf("typed identity used for Claude resume: %q", got)
 		}
 	}

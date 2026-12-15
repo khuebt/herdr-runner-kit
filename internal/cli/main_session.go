@@ -100,7 +100,7 @@ func newMainCommand() *cobra.Command {
 			var sessionID string
 			var session []string
 			if resume {
-				id, err := resumeID(args, func() string { return paneSession(cmd.Context()) })
+				id, err := resumeID(args, func() string { return paneSession(cmd.Context()) }, name)
 				if err != nil {
 					return err
 				}
@@ -446,11 +446,7 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner string, name
 		}
 	}
 	if len(matches) == 0 && len(labels) > 1 {
-		for i, label := range labels {
-			labels[i] = cmp.Or(label, "(none)")
-		}
-		slices.Sort(labels)
-		return none, fmt.Errorf("registered %s main sessions of %s have several labels: %s; pass --name <label>, or the session id", selected, task.OwnerRoot(owner), strings.Join(labels, ", "))
+		return none, fmt.Errorf("registered %s main sessions of %s have several labels: %s; pass --name <label>, or the session id", selected, task.OwnerRoot(owner), labelList(labels))
 	}
 	if len(matches) == 0 {
 		for _, m := range eligible {
@@ -510,11 +506,21 @@ func sameLabel(recorded, name string) error {
 	return nil
 }
 
+// labelList names labels sorted, the unlabelled main as (none).
+func labelList(labels []string) string {
+	out := make([]string, len(labels))
+	for i, label := range labels {
+		out[i] = cmp.Or(label, "(none)")
+	}
+	slices.Sort(out)
+	return strings.Join(out, ", ")
+}
+
 // resumeID is the session id hrk main --resume resumes: args[0], else the
 // Claude session herdr recorded for the pane, which pane returns, else the
 // newest recorded main session whose transcript is in the current folder's
-// Claude project folder.
-func resumeID(args []string, pane func() string) (string, error) {
+// Claude project folder, of label name when it is given.
+func resumeID(args []string, pane func() string, name string) (string, error) {
 	if len(args) > 0 {
 		return args[0], nil
 	}
@@ -529,10 +535,14 @@ func resumeID(args []string, pane func() string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if id := newestMainSession(s.MainSessions(), cwd); id != "" {
-		return id, nil
+	owner := ""
+	if name != "" {
+		owner = task.LabelOwner(runner.CallerOwner(context.Background(), cwd), name)
 	}
-	return "", fmt.Errorf("no main session of %s is recorded; pass its id: hrk main --exec --resume <session-id>", cwd)
+	if id, err := newestMainSession(s.MainSessions(), cwd, owner); id != "" || err != nil {
+		return id, err
+	}
+	return "", fmt.Errorf("no main session of %s is recorded; pass its id: hrk main --exec --resume <session-id>", cmp.Or(owner, cwd))
 }
 
 // paneSession returns the Claude session herdr recorded for the pane hrk
@@ -547,21 +557,34 @@ func paneSession(ctx context.Context) string {
 }
 
 // newestMainSession returns the newest of sessions whose transcript lives in
-// the Claude project folder of dir, or "". Claude names that folder after
-// dir with every character but letters and digits turned into a dash.
-func newestMainSession(sessions []state.MainSession, dir string) string {
+// the Claude project folder of dir, of owner when it is not empty, or "".
+// Without owner, sessions of several labels there are refused with their
+// list. Claude names that folder after dir with every character but letters
+// and digits turned into a dash.
+func newestMainSession(sessions []state.MainSession, dir, owner string) (string, error) {
 	name := strings.Map(func(r rune) rune {
 		if r < utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
 			return r
 		}
 		return '-'
 	}, dir)
+	id := ""
+	var labels []string
 	for _, m := range slices.Backward(sessions) {
-		if m.Harness == "" && m.Transcript != "" && filepath.Base(filepath.Dir(m.Transcript)) == name {
-			return m.ID
+		if m.Harness != "" || m.Transcript == "" || filepath.Base(filepath.Dir(m.Transcript)) != name || owner != "" && m.Owner != owner {
+			continue
+		}
+		if id == "" {
+			id = m.ID
+		}
+		if _, label := task.SplitOwner(m.Owner); !slices.Contains(labels, label) {
+			labels = append(labels, label)
 		}
 	}
-	return ""
+	if len(labels) > 1 {
+		return "", fmt.Errorf("main sessions of %s have several labels: %s; pass --name <label>, or the session id", dir, labelList(labels))
+	}
+	return id, nil
 }
 
 // attachProjects replaces the projects attached to the current folder's main
