@@ -286,6 +286,22 @@ func TestProjectNewsOfALabelledMainReachesTheProjectsMain(t *testing.T) {
 	ask(made[0].ID)
 	firstWait(a, made[0].ID)
 
+	// One spawn call prints the note once, though its review gets it too.
+	notes, made = run(runner.SpawnOptions{Kind: "code", Project: "demo"}, true)
+	if len(made) != 2 || strings.Count(notes, "reports to project:demo") != 1 {
+		t.Errorf("tasks %d, notes:\n%s", len(made), notes)
+	}
+
+	// A damaged cursor of the project's repository is another main's: the
+	// spawn still goes ahead.
+	if err := os.WriteFile(filepath.Join(r.Store.Dir(), "cursor-"+state.CursorName(b)), []byte("garbled\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(runner.SpawnOptions{Kind: "research", Project: "beta"}, false)
+	if err := os.Remove(filepath.Join(r.Store.Dir(), "cursor-"+state.CursorName(b))); err != nil {
+		t.Fatal(err)
+	}
+
 	// Attached projects silence the note, and the command keeps them.
 	if err := r.Store.SetMainProjects(label, []string{"beta"}); err != nil {
 		t.Fatal(err)
@@ -320,5 +336,37 @@ func TestALabelsOwnTaskIgnoresTheRepositorysCursor(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if err := spawnTask(t.Context(), r, spawnOptions("code"), &no, &out, &errOut); err != nil {
 		t.Fatalf("a label's own task: %v", err)
+	}
+}
+
+// Without labels nothing changes: an unlabelled main's project task starts
+// no cursor of the project's repository, so the first main started there
+// later begins at the end of the log, as before.
+func TestAnUnlabelledMainsProjectTaskLeavesTheProjectsMainIdle(t *testing.T) {
+	r, _, a, _ := planRunner(t, map[string]string{"phase-01-a.md": phaseFile(1, "[]", "a/")})
+	r.StartLauncher = func(string) (int, error) { return 4242, nil }
+	b, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, b, "init", "-q", "-b", "main")
+	gitIn(t, b, "commit", "-q", "--allow-empty", "-m", "init")
+	if _, err := r.Store.ReserveProject("beta", b); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.CommitProject("beta"); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"HERDR_ENV": "1", "HERDR_WORKSPACE_ID": "w1", runner.MainOwnerEnv: a, "HRK_MAIN": strconv.Itoa(os.Getpid())}
+	r.Getenv = func(k string) string { return env[k] }
+	o := spawnOptions("research")
+	o.Project = "beta"
+	no := false
+	var out, errOut bytes.Buffer
+	if err := spawnTask(t.Context(), r, o, &no, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := r.Store.Cursor(state.CursorName(b)); err != nil || ok {
+		t.Fatalf("the project's repository got a cursor: %v %v", ok, err)
 	}
 }

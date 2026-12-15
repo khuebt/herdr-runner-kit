@@ -82,6 +82,16 @@ func newSpawnCommand() *cobra.Command {
 // spawnTask spawns o and, when the kind or flag asks, the review runner
 // queued after it, printing one line per task.
 func spawnTask(ctx context.Context, r *runner.Runner, o runner.SpawnOptions, review *bool, out, errOut io.Writer) error {
+	// The task and its review often get the same note; it is printed once.
+	if warn := o.Warn; warn != nil {
+		seen := map[string]bool{}
+		o.Warn = func(line string) {
+			if !seen[line] {
+				seen[line] = true
+				warn(line)
+			}
+		}
+	}
 	want, err := r.WantsReview(o.Kind, review)
 	if err != nil {
 		return err

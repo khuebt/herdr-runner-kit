@@ -208,15 +208,22 @@ func (r *Runner) Spawn(ctx context.Context, o SpawnOptions) (*task.Task, error) 
 		}
 		// The owner's first wait must see this task's events. A project
 		// task's news reaches the caller's wait too, so its cursor starts
-		// here as well, and news sent to a project also reaches the main of
-		// the project's repository, attached or not.
-		owners := []string{t.Owner, caller}
-		if root := r.projectRepository(ctx, t.Owner); root != "" {
-			owners = append(owners, root)
-		}
-		for _, owner := range owners {
+		// here as well.
+		for _, owner := range []string{t.Owner, caller} {
 			if err := r.Store.InitCursor(state.CursorName(owner)); err != nil {
 				return err
+			}
+		}
+		// A labelled main that has not attached the project is told that the
+		// main of the project's repository gets the news, so that main's
+		// first wait must see it too. Its cursor is another main's, so a
+		// damaged one does not stop this spawn.
+		if main, isMain := MainOwner(r.Store, r.Getenv); isMain {
+			name, ok := strings.CutPrefix(t.Owner, task.ProjectOwner(""))
+			if _, label := task.SplitOwner(main); ok && label != "" && !slices.Contains(r.Store.MainProjects(main), name) {
+				if root := r.projectRepository(ctx, t.Owner); root != "" {
+					_ = r.Store.InitCursor(state.CursorName(root))
+				}
 			}
 		}
 		// The first write holds the worktree, so a parent's follow-up that
