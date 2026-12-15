@@ -839,6 +839,35 @@ func TestAFolderCreatedAfterALabelStaysApart(t *testing.T) {
 	}
 }
 
+// A pane whose own session is known is resumed, or refused, but never
+// swapped for the folder's other sessions.
+func TestMainPaneSessionIsNeverSwapped(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	c, d := task.LabelOwner(cwd, "c"), task.LabelOwner(cwd, "d")
+	for _, h := range []task.Harness{task.Pi, task.Omp} {
+		mc := registeredMain(t, s, h, string(h)+"-c", c, cwd, time.Now())
+		_ = registeredMain(t, s, h, string(h)+"-d", d, cwd, time.Now().Add(time.Minute))
+		if err := os.MkdirAll(cwd+"#c", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, pane := range []herdr.PaneSession{{Agent: string(h), Kind: "id", Value: mc.ID}, {Agent: string(h), Kind: "path", Value: mc.Transcript}} {
+			if got, err := resolveMainResume(s, h, cwd, false, cwd, nil, pane); err != nil || got.ID != mc.ID {
+				t.Errorf("%s pane %s: %+v %v", h, pane.Kind, got, err)
+			}
+			if _, err := resolveMainResume(s, h, d, true, cwd, nil, pane); err == nil || !strings.Contains(err.Error(), "owner cannot change") {
+				t.Errorf("%s pane %s with --name d: %v", h, pane.Kind, err)
+			}
+		}
+		// A pane session registered under another root is refused, not
+		// replaced by this root's newest session.
+		moved := registeredMain(t, s, h, string(h)+"-moved", "/elsewhere", cwd, time.Now())
+		if _, err := resolveMainResume(s, h, cwd, false, cwd, nil, herdr.PaneSession{Agent: string(h), Kind: "id", Value: moved.ID}); err == nil || !strings.Contains(err.Error(), "this pane's") {
+			t.Errorf("%s pane of another root: %v", h, err)
+		}
+	}
+}
+
 // A real repository with # in its name is an unlabelled owner, from its
 // own checkout and from a linked one outside it.
 func TestARepositoryWithAHashInItsNameKeepsItsNews(t *testing.T) {

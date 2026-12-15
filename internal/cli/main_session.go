@@ -453,6 +453,12 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner string, name
 		if len(args) > 0 && len(matches) == 0 {
 			return none, fmt.Errorf("main session %q is not registered for %s, owner %s and cwd %s", ref, selected, owner, cwd)
 		}
+		// The pane's own session is never swapped for another one.
+		for _, m := range sessions {
+			if len(matches) == 0 && m.Harness == selected && m.Cwd == cwd && (kind != "path" && m.ID == ref || kind != "id" && m.Transcript == path) {
+				return none, fmt.Errorf("this pane's %s session %s reports to %s, not to a main of %s; resume it with its own owner, or pass another session id", selected, m.ID, m.Owner, task.OwnerRoot(owner))
+			}
+		}
 	}
 	if len(matches) == 1 && named && matches[0].Owner != owner {
 		return none, fmt.Errorf("main session owner cannot change: session %s reports to %s; resume it without --name", matches[0].ID, matches[0].Owner)
