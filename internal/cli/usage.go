@@ -27,7 +27,8 @@ func newUsageCommand() *cobra.Command {
 		Long: "usage reads the token usage of each task's agent sessions and their subagents from " +
 			"their transcripts, so a running task counts too; a task whose transcript is gone shows " +
 			"the usage stored at its finish. Only Claude runners have usage; the others show -. " +
-			"Tasks of the current folder's main session and every project are listed, as by list, " +
+			"Tasks of this main session (else of the current folder's main repository, without its labelled " +
+			"mains) and of every project are listed, " +
 			"and --since and --until keep those that finished in the window, or started in it while " +
 			"running. --main adds recorded main sessions, counting supported calls in the window; " +
 			"unsupported main usage stays visible and makes totals partial. " +
