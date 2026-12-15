@@ -142,3 +142,37 @@ func validateMainSession(m MainSession) error {
 	}
 	return nil
 }
+
+// MainLive is the process a main session runs as, recorded by hrk main
+// --exec, which keeps its PID through exec, so a later launch of the same
+// owner can tell whether that main still runs. ProcessStart guards against
+// PID reuse.
+type MainLive struct {
+	PID          int    `json:"pid"`
+	ProcessStart string `json:"processStart"`
+}
+
+func (s *Store) mainLivePath(owner string) string {
+	return filepath.Join(s.dir, "main-live-"+CursorName(owner)+".json")
+}
+
+// RecordMainLive records the process of the main session of owner,
+// replacing the record of an earlier launch.
+func (s *Store) RecordMainLive(owner string, live MainLive) error {
+	data, err := json.Marshal(live)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(s.mainLivePath(owner), data)
+}
+
+// ReadMainLive returns the process recorded for the main session of owner;
+// a missing or unreadable record is none.
+func (s *Store) ReadMainLive(owner string) (MainLive, bool) {
+	var live MainLive
+	data, err := os.ReadFile(s.mainLivePath(owner))
+	if err != nil || json.Unmarshal(data, &live) != nil || live.PID <= 0 || live.ProcessStart == "" {
+		return MainLive{}, false
+	}
+	return live, true
+}

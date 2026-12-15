@@ -512,8 +512,12 @@ func TestMainRefusesALiveLabel(t *testing.T) {
 	s := mainLaunchEnv(t)
 	cwd, _ := os.Getwd()
 	labelled := task.LabelOwner(cwd, "a")
-	unlock, err := s.LockCursor(state.CursorName(labelled), "hook")
+	start, err := wait.ProcessStart(os.Getpid())
 	if err != nil {
+		t.Fatal(err)
+	}
+	// A live main recorded by hrk main --exec.
+	if err := s.RecordMainLive(labelled, state.MainLive{PID: os.Getpid(), ProcessStart: start}); err != nil {
 		t.Fatal(err)
 	}
 	for _, agent := range []string{"claude", "pi"} {
@@ -524,32 +528,61 @@ func TestMainRefusesALiveLabel(t *testing.T) {
 	if _, err := printMain(t, "--agent", "claude", "--name", "b"); err != nil {
 		t.Fatalf("another label: %v", err)
 	}
-	unlock()
-	if _, err := printMain(t, "--agent", "claude", "--name", "a"); err != nil {
-		t.Fatalf("a free label: %v", err)
+	// A stale record, of a reused PID or a gone process, is ignored.
+	for _, stale := range []state.MainLive{{PID: os.Getpid(), ProcessStart: start + "-earlier"}, {PID: 1 << 30, ProcessStart: start}} {
+		if err := s.RecordMainLive(labelled, stale); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := printMain(t, "--agent", "claude", "--name", "a"); err != nil {
+			t.Fatalf("stale record %+v: %v", stale, err)
+		}
 	}
-	// A pi or omp main between deliveries holds only its lease.
-	start, err := wait.ProcessStart(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A pi or omp main between deliveries shows by its lease.
 	if err := s.SaveMainNews(state.MainNews{
 		Version: state.MainNewsVersion, Owner: labelled, Cursor: state.CursorName(labelled), Generation: 1, ActiveSince: time.Now(),
 		Lease: &state.MainNewsLease{PID: os.Getpid(), ProcessStart: start, Nonce: "n"}, Log: state.MainNewsLog{Digest: state.NewsDigest(nil)},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := printMain(t, "--agent", "pi", "--name", "a"); err == nil || !strings.Contains(err.Error(), "lease") {
+	if _, err := printMain(t, "--agent", "pi", "--name", "a"); err == nil || !strings.Contains(err.Error(), "pick another --name") {
 		t.Fatalf("a live lease was not refused: %v", err)
 	}
-	// Unlabelled mains keep today's behaviour.
-	unlock, err = s.LockCursor(state.CursorName(cwd), "hook")
+	// The probe never takes the shared cursor lock, and unlabelled mains keep
+	// today's behaviour.
+	unlock, err := s.LockCursor(state.CursorName(labelled), "hook")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unlock()
+	_, _ = printMain(t, "--agent", "claude", "--name", "a")
+	if data, _ := os.ReadFile(filepath.Join(s.Dir(), "cursor-"+state.CursorName(labelled)+".lock")); !strings.HasPrefix(string(data), "hook ") {
+		t.Fatalf("the probe rewrote the cursor lock: %q", data)
+	}
 	if _, err := printMain(t, "--agent", "claude"); err != nil {
 		t.Fatalf("unlabelled: %v", err)
+	}
+}
+
+func TestMainExecRecordsALabelledMain(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho $$\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HRK_TEST_NEWS_COMMAND", "main")
+	out, err := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMainNewsHookProcess$", "--", "--exec", "--name", "a").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, ok := s.ReadMainLive(task.LabelOwner(cwd, "a"))
+	if !ok || strconv.Itoa(live.PID) != strings.TrimSpace(string(out)) {
+		t.Fatalf("record %+v, %v; want the exec'd main's pid %s", live, ok, out)
+	}
+	// That main has exited, so the label is free again.
+	if _, err := printMain(t, "--name", "a"); err != nil {
+		t.Fatalf("a label of an exited main: %v", err)
 	}
 }
 

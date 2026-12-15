@@ -72,7 +72,7 @@ func newMainCommand() *cobra.Command {
 			"another main of the same repository, with owner <repository>#<label>: it gets " +
 			"only the news of the runners it spawns and of the projects --project attaches " +
 			"to it, never by repository containment, and starts without the Telegram channel " +
-			"unless --telegram asks for it. A label held by a live main is refused. " +
+			"unless --telegram asks for it. A label whose main, started with --exec, still runs is refused. " +
 			"--agent pi or omp starts an interactive main with embedded " +
 			"routing rules and durable news, without Claude setup. These mains support " +
 			"outgoing Telegram only; incoming Telegram is unsupported. Authenticate the " +
@@ -198,6 +198,7 @@ func newMainCommand() *cobra.Command {
 			// Listed before Claude starts, so a main parked before its first
 			// turn is already a registered main the job can be linked to.
 			_ = recordMainLaunch(st, sessionID, owner)
+			recordLiveLabel(st, owner)
 			if channel && os.Getenv("TELEGRAM_BOT_TOKEN") == "" {
 				if cfg, err := loadConfig(); err == nil {
 					if creds, err := telegram.Resolve(cfg.Telegram, os.Getenv); err == nil {
@@ -312,6 +313,7 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 	env = withEnv(env, mainNewsHarnessEnv, string(spec.Harness))
 	env = withEnv(env, mainNewsNonceEnv, nonce)
 	env = withEnv(env, "HRK_MAIN_INTERACTIVE", "1")
+	recordLiveLabel(s, owner)
 	// Runtime atomic rewrites must keep private transcript permissions.
 	oldMask := syscall.Umask(0o077)
 	defer syscall.Umask(oldMask)
@@ -465,36 +467,44 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner string, name
 	return m, nil
 }
 
-// refuseLiveLabel refuses to launch a labelled main while a live main holds
-// that owner's news: a hook or wait holding its cursor, or a pi or omp main
-// whose delivery lease names a live process. An unlabelled owner keeps
-// today's behaviour.
-// shortcut: a Claude main that spawned nothing yet holds nothing, so it is not
-// seen; record the main's PID at launch if that ever matters.
+// refuseLiveLabel refuses to launch a labelled main while a live main of
+// that owner runs: one hrk main --exec recorded (recordLiveLabel), or a pi or
+// omp main whose delivery lease names a live process. A record of a process
+// that is gone is ignored. An unlabelled owner keeps today's behaviour.
+// shortcut: a printed launch (no --exec) records no process, so only its
+// pi/omp lease shows it; have the printed shell record it if that matters.
 func refuseLiveLabel(s *state.Store, owner string) error {
 	if _, label := task.SplitOwner(owner); label == "" {
 		return nil
 	}
-	held := ""
-	unlock, err := s.LockCursor(state.CursorName(owner), "main-probe")
-	var holder *state.HeldError
-	switch {
-	case errors.As(err, &holder):
-		held = holder.Error()
-	case err != nil:
-		return err
-	default:
-		unlock()
+	pid := 0
+	if live, ok := s.ReadMainLive(owner); ok && processAlive(live.PID, live.ProcessStart) {
+		pid = live.PID
+	} else if n, err := s.ReadMainNews(owner); err == nil && n != nil && n.Lease != nil && processAlive(n.Lease.PID, n.Lease.ProcessStart) {
+		pid = n.Lease.PID
 	}
-	if n, err := s.ReadMainNews(owner); held == "" && err == nil && n != nil && n.Lease != nil {
-		if start, err := wait.ProcessStart(n.Lease.PID); err == nil && start != "" && start == n.Lease.ProcessStart {
-			held = fmt.Sprintf("its news lease is held by pid %d", n.Lease.PID)
-		}
-	}
-	if held != "" {
-		return fmt.Errorf("main %s is already live (%s); pick another --name", owner, held)
+	if pid != 0 {
+		return fmt.Errorf("main %s is already running (pid %d); pick another --name", owner, pid)
 	}
 	return nil
+}
+
+// recordLiveLabel records this process, which exec turns into the main, as
+// the running main of a labelled owner, for refuseLiveLabel.
+func recordLiveLabel(s *state.Store, owner string) {
+	if _, label := task.SplitOwner(owner); label == "" {
+		return
+	}
+	if start, err := wait.ProcessStart(os.Getpid()); err == nil && start != "" {
+		_ = s.RecordMainLive(owner, state.MainLive{PID: os.Getpid(), ProcessStart: start})
+	}
+}
+
+// processAlive reports whether pid still runs as the process that started at
+// start, so a reused PID does not count.
+func processAlive(pid int, start string) bool {
+	got, err := wait.ProcessStart(pid)
+	return err == nil && got != "" && got == start
 }
 
 // sameLabel refuses a --name that is not the label of the owner a resumed

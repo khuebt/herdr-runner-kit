@@ -64,7 +64,7 @@ When another wait is watching, the hook exits. When nothing is running, it exits
 
 ### A second main in the same repository
 
-`hrk main --exec --name <label>` starts another main in the same repository, such as one for reviews beside the one for features. Each gets only the news of the runners it spawned, and a labelled main gets project news only for the projects attached with `--project`. A labelled Claude main starts without the Telegram channel, because one bot allows one poller: add `--telegram` to the one main that should take Telegram replies, and leave the channel off in the others. A label a live main holds is refused. `hrk main --exec --resume` keeps the label. See [Several mains in one repository](commands.md#several-mains-in-one-repository).
+`hrk main --exec --name <label>` starts another main in the same repository, such as one for reviews beside the one for features. Each gets only the news of the runners it spawned, and a labelled main gets project news only for the projects attached with `--project`. A labelled Claude main starts without the Telegram channel, because one bot allows one poller: add `--telegram` to the one main that should take Telegram replies, and leave the channel off in the others. A label whose main, started with `--exec`, still runs is refused. `hrk main --exec --resume` keeps the label. See [Several mains in one repository](commands.md#several-mains-in-one-repository).
 
 ## Pi and omp main sessions
 
