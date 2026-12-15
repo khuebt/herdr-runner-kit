@@ -168,3 +168,35 @@ func TestSpawnSuggestsABranchFromThePattern(t *testing.T) {
 		}
 	}
 }
+
+func TestSpawnReviewKeepsAnExplicitOwner(t *testing.T) {
+	r, _, repo, _ := planRunner(t, map[string]string{"phase-01-a.md": phaseFile(1, "[]", "a/")})
+	r.StartLauncher = func(string) (int, error) { return 4242, nil }
+	r.Config.Review.Agent = "claude:claude-opus-5-5:high"
+	if _, err := r.Store.ReserveProject("demo", repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.CommitProject("demo"); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	var out, errOut bytes.Buffer
+	// Without --owner a project task's review reports to the project; with
+	// it, both the task and its review report to the owner it names.
+	if err := spawnTask(t.Context(), r, spawnOptions("code"), &yes, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if rv := getTask(t, r, "t2"); rv.Owner != task.ProjectOwner("demo") {
+		t.Errorf("review of an implicit project task reports to %q", rv.Owner)
+	}
+	o := spawnOptions("code")
+	o.Owner = task.LabelOwner(repo, "a")
+	if err := spawnTask(t.Context(), r, o, &yes, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"t3", "t4"} {
+		if got := getTask(t, r, id); got.Owner != o.Owner {
+			t.Errorf("%s (%s) reports to %q, want %q", id, got.Title, got.Owner, o.Owner)
+		}
+	}
+}

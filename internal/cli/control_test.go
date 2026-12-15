@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -364,4 +365,76 @@ func TestDefaultOwnersOfLabelledMains(t *testing.T) {
 	list([]string{"label-a", "shop-project"})
 	t.Setenv(runner.MainOwnerEnv, repo)
 	list([]string{"plain-main", "web-project", "shop-project"})
+}
+
+// gc and cleanup without --owner take the default owners list does: from a
+// plain shell the repository's mains, labelled ones included, and every
+// project; inside a labelled main its own and its attached projects'.
+func TestGCAndCleanupDefaultToTheMainsOwners(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	bin := t.TempDir()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git:", err)
+	}
+	if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{
+		"HRK_STATE_DIR": stateDir, "XDG_CONFIG_HOME": t.TempDir(), "HRK_TASK": "", "HRK_MAIN": "",
+		runner.MainOwnerEnv: "", runner.MainSessionIDEnv: "", "CLAUDE_CODE_SESSION_ID": "", mainNewsHarnessEnv: "",
+		"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "PATH": bin,
+	} {
+		t.Setenv(key, value)
+	}
+	// A herdr that fails, so gc names every runner it tries to close and
+	// never reaches a real one.
+	if err := os.WriteFile(filepath.Join(bin, "herdr"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+	store, err := state.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := task.LabelOwner(repo, "a")
+	ids := map[string]string{}
+	for _, owner := range []string{repo, a, task.LabelOwner(repo, "b"), "/other", task.ProjectOwner("web"), task.ProjectOwner("shop")} {
+		tk := &task.Task{
+			Kind: "code", Agent: "codex", Prompt: "x", Owner: owner, Gate: task.GateAuto, Status: task.Done,
+			UseWorktree: true, Worktree: &task.Worktree{Path: t.TempDir(), Branch: "feat/x"}, FinishedAt: time.Now().Add(-time.Hour),
+		}
+		tk.Herdr.PaneID = "w1:p1"
+		if err := store.Create(tk); err != nil {
+			t.Fatal(err)
+		}
+		ids[owner] = tk.ID
+	}
+	if err := store.SetMainProjects(a, []string{"shop"}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want []string, args ...string) {
+		t.Helper()
+		out, err := runCLI(args...)
+		if err != nil {
+			out += err.Error()
+		}
+		for owner, id := range ids {
+			if got := regexp.MustCompile(`\b` + id + `\b`).MatchString(out); got != slices.Contains(want, owner) {
+				t.Errorf("%v: %s of %s named = %v in\n%s", args, id, owner, got, out)
+			}
+		}
+	}
+	shell := []string{repo, a, task.LabelOwner(repo, "b"), task.ProjectOwner("web"), task.ProjectOwner("shop")}
+	check(shell, "cleanup", "--no-fetch")
+	check(shell, "gc", "--older-than", "1m")
+	t.Setenv("HRK_MAIN", strconv.Itoa(os.Getpid()))
+	t.Setenv(runner.MainOwnerEnv, a)
+	labelled := []string{a, task.ProjectOwner("shop")}
+	check(labelled, "cleanup", "--no-fetch")
+	check(labelled, "gc", "--older-than", "1m")
 }
