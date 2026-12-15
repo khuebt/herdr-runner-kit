@@ -6,11 +6,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/khuebt/herdr-runner-kit/internal/config"
+	"github.com/khuebt/herdr-runner-kit/internal/planrun"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 )
 
@@ -461,5 +463,61 @@ func TestLaunchRecordsTheStartOfEveryTask(t *testing.T) {
 	prompt := lastCall(fake, "agent", "prompt")
 	if len(prompt) < 4 || !strings.Contains(prompt[3], "Review range: run git log --oneline aaa..HEAD") || !strings.Contains(prompt[3], got.Review.File) {
 		t.Errorf("first prompt = %q", prompt)
+	}
+}
+
+// TestReviewOfALabelledMainsProjectTaskReportsToTheProject: a labelled
+// main's own spawn in a registered repository reports to it, but its review
+// chain, a single task's or a plan's, reports to the project, unless the
+// writer's spawn named an owner on purpose.
+func TestReviewOfALabelledMainsProjectTaskReportsToTheProject(t *testing.T) {
+	r, _, e := newTestRunner(t)
+	repo := gitRepo(t)
+	t.Chdir(repo)
+	if _, err := r.Store.ReserveProject("demo-app", repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.CommitProject("demo-app"); err != nil {
+		t.Fatal(err)
+	}
+	labelled := task.LabelOwner(repo, "a")
+	e[MainOwnerEnv], e["HRK_MAIN"] = labelled, strconv.Itoa(os.Getpid())
+	w := spawnStarting(t, r, SpawnOptions{Kind: "code", Prompt: "x"})
+	if w.Owner != labelled || w.Project != "demo-app" {
+		t.Fatalf("writer owner = %q, project = %q", w.Owner, w.Project)
+	}
+	plan := &planrun.Plan{Title: "p", Dir: filepath.Join(repo, "plans", "p"), File: filepath.Join(repo, "plans", "p", "plan.md")}
+	for _, o := range []ReviewSpawn{{Writer: w}, {Writer: w, Plan: plan, After: []string{w.ID}}, {Writer: w, Plan: plan, After: []string{w.ID}, Final: true}} {
+		rv, err := r.SpawnReview(context.Background(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rv.Owner != task.ProjectOwner("demo-app") {
+			t.Errorf("review (plan %v) owner = %q, want the project's", o.Plan != nil, rv.Owner)
+		}
+	}
+	// spawn --owner names the owner on purpose, and its review keeps it.
+	named := spawnStarting(t, r, SpawnOptions{Kind: "code", Prompt: "x", Owner: labelled})
+	rv, err := r.SpawnReview(context.Background(), ReviewSpawn{Writer: named, Owner: labelled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rv.Owner != labelled {
+		t.Errorf("review of an --owner spawn = %q, want %q", rv.Owner, labelled)
+	}
+}
+
+func TestSpawnOwnerRefusesALabelThatNamesAnotherFolder(t *testing.T) {
+	r, _, _ := newTestRunner(t)
+	repo := gitRepo(t)
+	sub := filepath.Join(repo, "sub")
+	for _, dir := range []string{sub, repo + "#b"} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// sub#b normalises to repo#b, the owner of the folder repo#b.
+	if _, err := r.Spawn(context.Background(), SpawnOptions{Kind: "research", Prompt: "x", Cwd: plainDir(t), Owner: sub + "#b"}); err == nil || !strings.Contains(err.Error(), "folder of its own") {
+		t.Fatalf("--owner %s#b: %v", sub, err)
 	}
 }

@@ -101,7 +101,7 @@ func spawnTask(ctx context.Context, r *runner.Runner, o runner.SpawnOptions, rev
 		}
 	}
 	if want {
-		rt, err := r.SpawnReview(ctx, runner.ReviewSpawn{Writer: t, Warn: o.Warn})
+		rt, err := r.SpawnReview(ctx, runner.ReviewSpawn{Writer: t, Owner: o.Owner, Warn: o.Warn})
 		if err != nil {
 			return fmt.Errorf("%s started, but its review could not be queued: %w", t.ID, err)
 		}
