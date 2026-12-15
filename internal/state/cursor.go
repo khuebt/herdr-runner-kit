@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/khuebt/herdr-runner-kit/internal/fsutil"
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 )
 
@@ -128,6 +129,8 @@ func (s *Store) ClearOffered(name string) error {
 // InitCursor saves the current end of the log as the cursor of a watcher
 // that has none yet. spawn calls it before writing the task's first event, so
 // a main session's first wait sees everything its tasks report.
+// The cursor is created only if absent, so an initialiser that loses a race
+// never rewinds a cursor a delivery has already moved.
 func (s *Store) InitCursor(name string) error {
 	if _, ok, err := s.Cursor(name); err != nil || ok {
 		return err
@@ -136,8 +139,17 @@ func (s *Store) InitCursor(name string) error {
 	if err != nil {
 		return err
 	}
-	return s.SaveCursor(name, end)
+	initCursorRace()
+	path := s.cursorPath(name)
+	if _, err := fsutil.CreateExclusive(path, []byte(strconv.FormatInt(end, 10)+"\n"), filePerm); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
 }
+
+// initCursorRace runs between InitCursor's look and its write; tests use it
+// to move the cursor in between.
+var initCursorRace = func() {}
 
 // EventsEnd returns the size of the event log.
 func (s *Store) EventsEnd() (int64, error) {

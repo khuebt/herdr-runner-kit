@@ -553,3 +553,24 @@ func TestParkedMainLinksGoWithTheirSession(t *testing.T) {
 		t.Errorf("main-parked = %q", data)
 	}
 }
+
+func TestLateInitCursorKeepsADeliveredCursor(t *testing.T) {
+	s := openStore(t)
+	if err := s.Append(Event{Type: "done", Task: "t1"}); err != nil {
+		t.Fatal(err)
+	}
+	// A delivery moves the cursor while the initialiser is between its look
+	// and its write.
+	initCursorRace = func() {
+		if err := s.SaveCursor("c", 220); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { initCursorRace = func() {} })
+	if err := s.InitCursor("c"); err != nil {
+		t.Fatal(err)
+	}
+	if off, ok, err := s.Cursor("c"); err != nil || !ok || off != 220 {
+		t.Fatalf("cursor = %d, %v, %v; want the delivered 220", off, ok, err)
+	}
+}
