@@ -99,9 +99,9 @@ func TestTypedMainSessionCanonicalCwdAndValidation(t *testing.T) {
 		"unclean cwd":   func(m *MainSession) { m.Cwd += "/.." },
 		"owner":         func(m *MainSession) { m.Owner = "relative" },
 		"project":       func(m *MainSession) { m.Owner = task.ProjectOwner("../bad") },
-		"label root":    func(m *MainSession) { m.Owner = "relative#review" },
-		"label unclean": func(m *MainSession) { m.Owner = "/a/../b#review" },
-		"label dots":    func(m *MainSession) { m.Owner = "/repo#../x" },
+		"label root":    func(m *MainSession) { m.Owner = "review@relative" },
+		"label unclean": func(m *MainSession) { m.Owner = "review@/a/../b" },
+		"label dots":    func(m *MainSession) { m.Owner = "../x@/repo" },
 		"pane":          func(m *MainSession) { m.PaneID = "pane\x00" },
 	} {
 		t.Run(name, func(t *testing.T) {

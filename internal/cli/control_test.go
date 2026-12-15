@@ -326,7 +326,7 @@ func TestDefaultOwnersOfLabelledMains(t *testing.T) {
 	a := task.LabelOwner(repo, "a")
 	titles := map[string]string{
 		repo: "plain-main", a: "label-a", task.LabelOwner(repo, "b"): "label-b",
-		"/other": "other-main", "/other#a": "other-label", "project:web": "web-project", "project:shop": "shop-project",
+		"/other": "other-main", "a@/other": "other-label", "project:web": "web-project", "project:shop": "shop-project",
 	}
 	for owner, title := range titles {
 		if err := store.Create(&task.Task{Owner: owner, Title: title, Status: task.Done}); err != nil {
@@ -357,7 +357,7 @@ func TestDefaultOwnersOfLabelledMains(t *testing.T) {
 	list(all, "--all", "--owner", task.LabelOwner(repo, "b")) // --all wins, as before
 	shell := &cobra.Command{}
 	shell.SetContext(context.Background())
-	if owners := defaultOwners(shell); !owners.Labels || !owners.Has(a) || owners.Has("/other#a") {
+	if owners := defaultOwners(shell); !owners.Labels || !owners.Has(a) || owners.Has("a@/other") {
 		t.Errorf("shell owners = %+v", owners)
 	}
 	t.Setenv("HRK_MAIN", strconv.Itoa(os.Getpid()))

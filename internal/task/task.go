@@ -4,7 +4,7 @@ package task
 
 import (
 	"fmt"
-	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -190,32 +190,20 @@ var labelPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 // ValidLabel reports whether label can name a main session of a repository.
 func ValidLabel(label string) bool { return labelPattern.MatchString(label) }
 
-// LabelOwner is the owner of the main session label of the repository at root.
-func LabelOwner(root, label string) string { return root + "#" + label }
+// LabelOwner is the owner of the main session label of the repository at
+// root: label@root. A folder's owner is an absolute path and a project's
+// starts with project:, so a labelled owner is told apart by its text alone,
+// whatever folders exist now or later.
+func LabelOwner(root, label string) string { return label + "@" + root }
 
-// LabelledOwner is LabelOwner that refuses an owner SplitOwner would not
-// split back into root and label, as when root#label is an existing folder,
-// whose unlabelled main has that same owner.
-func LabelledOwner(root, label string) (string, error) {
-	owner := LabelOwner(root, label)
-	if r, l := SplitOwner(owner); r != root || l != label {
-		return "", fmt.Errorf("label %q: %s is a folder of its own, so its main has that owner; pick another label", label, owner)
-	}
-	return owner, nil
-}
-
-// SplitOwner splits a labelled owner root#label into its root and label. An
-// owner without a label, a project owner, or an existing folder whose name
-// merely holds a # comes back whole with an empty label.
+// SplitOwner splits a labelled owner label@root into its root and label. Any
+// other owner comes back whole with an empty label.
 func SplitOwner(owner string) (root, label string) {
-	i := strings.LastIndexByte(owner, '#')
-	if i < 0 || IsProjectOwner(owner) || !ValidLabel(owner[i+1:]) {
+	label, root, ok := strings.Cut(owner, "@")
+	if !ok || !ValidLabel(label) || !filepath.IsAbs(root) {
 		return owner, ""
 	}
-	if info, err := os.Stat(owner); err == nil && info.IsDir() {
-		return owner, ""
-	}
-	return owner[:i], owner[i+1:]
+	return root, label
 }
 
 // OwnerRoot is owner without its label.

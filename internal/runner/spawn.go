@@ -645,7 +645,7 @@ func (r *Runner) unservedClaudeSession() bool {
 
 // checkOwner returns the owner an explicit --owner names: a registered
 // project's project:<name>, or the owner of a main session in the folder an
-// absolute path names, with the #<label> of a labelled main kept. An
+// absolute path names, with the label of a labelled main (<label>@<path>) kept. An
 // unrecorded folder warns; invalid forms are refused before the task is
 // recorded.
 func (r *Runner) checkOwner(ctx context.Context, owner string, warn func(string)) (string, error) {
@@ -655,15 +655,11 @@ func (r *Runner) checkOwner(ctx context.Context, owner string, warn func(string)
 		}
 		return owner, nil
 	}
-	if filepath.IsAbs(owner) {
-		root, label := task.SplitOwner(owner)
+	if root, label := task.SplitOwner(owner); filepath.IsAbs(root) {
 		if info, err := os.Stat(root); err == nil && info.IsDir() {
 			owner = CallerOwner(ctx, filepath.Clean(root))
 			if label != "" {
-				var err error
-				if owner, err = task.LabelledOwner(owner, label); err != nil {
-					return "", fmt.Errorf("--owner: %w", err)
-				}
+				owner = task.LabelOwner(owner, label)
 			}
 			for _, main := range r.Store.MainSessions() {
 				if main.Owner == owner {
@@ -682,7 +678,7 @@ func (r *Runner) checkOwner(ctx context.Context, owner string, warn func(string)
 			return owner, nil
 		}
 	}
-	return "", fmt.Errorf("--owner %q names no main session or project; pass the absolute path of a main session's folder, with #<label> for a labelled main, or project:<name> of a registered project, or leave it out to report to this main session", owner)
+	return "", fmt.Errorf("--owner %q names no main session or project; pass the absolute path of a main session's folder, <label>@<path> for a labelled main, or project:<name> of a registered project, or leave it out to report to this main session", owner)
 }
 
 // CallerOwner names the main session working in dir: its main repository

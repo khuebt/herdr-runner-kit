@@ -238,20 +238,25 @@ func TestShortListsStacked(t *testing.T) {
 }
 
 func TestSplitOwner(t *testing.T) {
+	// Only the text decides: folders named like the old root#label form, or
+	// created after a label, never change it.
 	hashDir := filepath.Join(t.TempDir(), "my#app")
 	if err := os.Mkdir(hashDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct{ owner, root, label string }{
 		{"/repo", "/repo", ""},
-		{"/repo#review", "/repo", "review"},
-		{"/a#b/repo#x-1", "/a#b/repo", "x-1"},
-		{"/repo#Review", "/repo#Review", ""}, // not a label
-		{"/repo#-x", "/repo#-x", ""},         // must start with a letter or digit
-		{"/repo#" + strings.Repeat("a", 33), "/repo#" + strings.Repeat("a", 33), ""},
-		{"project:web#x", "project:web#x", ""},
-		{hashDir, hashDir, ""}, // an existing folder whose name holds a #
-		{hashDir + "#x", hashDir, "x"},
+		{"review@/repo", "/repo", "review"},
+		{"x-1@/a@b/repo", "/a@b/repo", "x-1"},
+		{"/repo#review", "/repo#review", ""}, // a folder with # in its name
+		{"/a/review@b", "/a/review@b", ""},   // a folder with @ in its name
+		{"Review@/repo", "Review@/repo", ""}, // not a label
+		{"-x@/repo", "-x@/repo", ""},         // must start with a letter or digit
+		{strings.Repeat("a", 33) + "@/repo", strings.Repeat("a", 33) + "@/repo", ""},
+		{"review@repo", "review@repo", ""}, // the root must be absolute
+		{"project:web@/x", "project:web@/x", ""},
+		{hashDir, hashDir, ""},
+		{"x@" + hashDir, hashDir, "x"},
 	} {
 		root, label := SplitOwner(c.owner)
 		if root != c.root || label != c.label {
@@ -259,6 +264,9 @@ func TestSplitOwner(t *testing.T) {
 		}
 		if got := OwnerRoot(c.owner); got != c.root {
 			t.Errorf("OwnerRoot(%q) = %q", c.owner, got)
+		}
+		if c.label != "" && LabelOwner(c.root, c.label) != c.owner {
+			t.Errorf("LabelOwner(%q, %q) does not round-trip", c.root, c.label)
 		}
 	}
 	if !ValidLabel("a") || !ValidLabel(strings.Repeat("a", 32)) || ValidLabel("") || ValidLabel("a/b") || ValidLabel("a b") || ValidLabel("a#b") {

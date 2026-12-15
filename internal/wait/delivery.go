@@ -139,9 +139,6 @@ func AcquireDelivery(r *runner.Runner, o Options, lease state.MainNewsLease, tar
 			unlock()
 		}
 	}()
-	if err := r.Store.CheckLabelFolder(o.Owner); err != nil {
-		return nil, err
-	}
 	n, err := r.Store.ReadMainNews(o.Owner)
 	if err != nil {
 		return nil, err

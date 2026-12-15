@@ -131,12 +131,12 @@ func TestAutoarmClosesFinishedRunnersOnTime(t *testing.T) {
 
 func TestAutoarmOfALabelledMainClosesOnlyItsOwnRunners(t *testing.T) {
 	r := testRunner(t)
-	const main = "/repo#a"
+	const main = "a@/repo"
 	if err := r.Store.SetMainProjects(main, []string{"shop"}); err != nil {
 		t.Fatal(err)
 	}
 	var tasks []*task.Task
-	for i, owner := range []string{main, task.ProjectOwner("shop"), task.ProjectOwner("web"), "/repo#b"} {
+	for i, owner := range []string{main, task.ProjectOwner("shop"), task.ProjectOwner("web"), "b@/repo"} {
 		tk := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: "fix", Owner: owner, Gate: task.GateAuto, Status: task.Done}
 		tk.Herdr.PaneID, tk.Herdr.TabID = fmt.Sprintf("w1:p%d", i), fmt.Sprintf("w1:t%d", i)
 		tk.FinishedAt = time.Now().Add(-runner.GCAge - time.Minute)
@@ -673,14 +673,14 @@ func TestMainResumePrintsTheResumeCommand(t *testing.T) {
 func TestNewestMainSessionOfALabel(t *testing.T) {
 	const folder = "/h/.claude/projects/-repo/"
 	sessions := []state.MainSession{
-		{ID: "review", Transcript: folder + "review.jsonl", Owner: "/repo#review"},
+		{ID: "review", Transcript: folder + "review.jsonl", Owner: "review@/repo"},
 		{ID: "plain-old", Transcript: folder + "plain-old.jsonl", Owner: "/repo"},
 		{ID: "plain", Transcript: folder + "plain.jsonl", Owner: "/repo"},
 	}
-	if got, err := newestMainSession(sessions, "/repo", "/repo#review"); err != nil || got != "review" {
+	if got, err := newestMainSession(sessions, "/repo", "review@/repo"); err != nil || got != "review" {
 		t.Errorf("--name review: %q, %v", got, err)
 	}
-	if got, err := newestMainSession(sessions, "/repo", "/repo#other"); err != nil || got != "" {
+	if got, err := newestMainSession(sessions, "/repo", "other@/repo"); err != nil || got != "" {
 		t.Errorf("--name other: %q, %v", got, err)
 	}
 	if _, err := newestMainSession(sessions, "/repo", ""); err == nil || !strings.Contains(err.Error(), "(none), review") {

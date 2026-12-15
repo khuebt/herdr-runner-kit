@@ -694,15 +694,17 @@ func TestMainLabelClaimIsSerialised(t *testing.T) {
 	}
 }
 
-func TestMainNameRefusesAnOwnerOfAnotherFolder(t *testing.T) {
+func TestMainNameBesideAFolderNamedLikeALabel(t *testing.T) {
 	mainLaunchEnv(t)
 	cwd, _ := os.Getwd()
+	// A folder named like the old root#label form is no label of anything.
 	if err := os.Mkdir(cwd+"#b", 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, agent := range []string{"claude", "pi"} {
-		if _, err := printMain(t, "--agent", agent, "--name", "b"); err == nil || !strings.Contains(err.Error(), "folder of its own") {
-			t.Errorf("%s --name b beside %s#b: %v", agent, cwd, err)
+		out, err := printMain(t, "--agent", agent, "--name", "b")
+		if err != nil || !strings.Contains(out, runner.MainOwnerEnv+"="+harness.ShellQuote(task.LabelOwner(cwd, "b"))+" ") {
+			t.Errorf("%s --name b beside %s#b: %s %v", agent, cwd, out, err)
 		}
 	}
 	if _, err := printMain(t, "--name", ""); err == nil || !strings.Contains(err.Error(), "--name") {
@@ -762,7 +764,10 @@ func TestMainRefusesARegistryItCannotRead(t *testing.T) {
 	}
 }
 
-func TestALabelThatBecameAFolderIsRefused(t *testing.T) {
+// A folder created after a label was claimed, named as the label once was,
+// is an ordinary folder: its main, spawns and waits stay apart from the
+// label's, and the label's open wait never sees its news.
+func TestAFolderCreatedAfterALabelStaysApart(t *testing.T) {
 	s := mainLaunchEnv(t)
 	cwd, _ := os.Getwd()
 	labelled := task.LabelOwner(cwd, "late")
@@ -777,32 +782,105 @@ func TestALabelThatBecameAFolderIsRefused(t *testing.T) {
 	if err := s.RecordMainLive(labelled, state.MainLive{PID: os.Getpid(), ProcessStart: start}); err != nil {
 		t.Fatal(err)
 	}
-	// Before the folder exists, a wait on the label works.
 	r := testRunner(t)
 	r.Store = s
-	if _, err := wait.Run(context.Background(), r, wait.Options{Owner: labelled, Window: time.Millisecond, Timeout: time.Millisecond}); err != nil {
+	running := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: "label work", Owner: labelled, Gate: task.GateAuto, Status: task.Running}
+	if err := s.Create(running); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(labelled, 0o700); err != nil {
+	type result struct {
+		res wait.Result
+		err error
+	}
+	open := make(chan result, 1)
+	go func() {
+		res, err := wait.Run(context.Background(), r, wait.Options{Owner: labelled, Window: time.Millisecond, Timeout: 1500 * time.Millisecond})
+		open <- result{res, err}
+	}()
+	time.Sleep(200 * time.Millisecond)
+	sibling := cwd + "#late"
+	if err := os.Mkdir(sibling, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := printMain(t, "--resume", id); err == nil || !strings.Contains(err.Error(), "rename the folder") {
-		t.Errorf("a resume of the label: %v", err)
-	}
-	if _, err := wait.Run(context.Background(), r, wait.Options{Owner: labelled, Window: time.Millisecond, Timeout: time.Millisecond}); err == nil || !strings.Contains(err.Error(), "rename the folder") {
-		t.Errorf("a wait on the label: %v", err)
-	}
-	t.Chdir(labelled)
-	if _, err := printMain(t, "--agent", "claude"); err == nil || !strings.Contains(err.Error(), "rename the folder") {
-		t.Errorf("a main of the folder: %v", err)
-	}
-	// A folder whose name only looks like a label, never claimed, is fine.
-	other := cwd + "#plain"
-	if err := os.Mkdir(other, 0o700); err != nil {
+	other := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: "sibling work", Owner: runner.CallerOwner(context.Background(), sibling), Gate: task.GateAuto, Status: task.Running}
+	other.Herdr.PaneID = "w1:p9"
+	if err := s.Create(other); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(other)
+	if other.Owner != sibling {
+		t.Fatalf("the sibling's owner = %q", other.Owner)
+	}
+	// spawn gives a new owner its cursor before the task's first event.
+	if err := s.InitCursor(state.CursorName(sibling)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Report(other.ID, runner.ReportOptions{Status: task.Done, Summary: "finished"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-open; got.err != nil || len(got.res.Lines) != 0 {
+		t.Fatalf("the label's open wait: %+v %v", got.res, got.err)
+	}
+	res, err := wait.Run(context.Background(), r, wait.Options{Owner: sibling, Window: time.Millisecond, Timeout: time.Second})
+	if err != nil || len(res.Lines) != 1 || !strings.HasPrefix(res.Lines[0], other.ID+" done") {
+		t.Fatalf("the sibling's wait: %+v %v", res, err)
+	}
+	// Once its main has ended, the label's resume keeps its owner and starts
+	// no Telegram channel.
+	if err := os.Remove(filepath.Join(s.Dir(), "main-live-"+state.CursorName(labelled)+".json")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := printMain(t, "--resume", id)
+	if err != nil || !strings.Contains(out, runner.MainOwnerEnv+"="+harness.ShellQuote(labelled)+" ") || strings.Contains(out, "--channels") {
+		t.Errorf("a resume of the label: %s %v", out, err)
+	}
+	t.Chdir(sibling)
+	if out, err := printMain(t, "--agent", "claude"); err != nil || !strings.Contains(out, runner.MainOwnerEnv+"="+harness.ShellQuote(sibling)+" ") {
+		t.Errorf("a main of the sibling: %s %v", out, err)
+	}
+}
+
+// A real repository with # in its name is an unlabelled owner, from its
+// own checkout and from a linked one outside it.
+func TestARepositoryWithAHashInItsNameKeepsItsNews(t *testing.T) {
+	s := mainLaunchEnv(t)
+	repo := filepath.Join(t.TempDir(), "repo#app")
+	linked := t.TempDir()
+	if err := os.Mkdir(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := registeredMain(t, s, task.Pi, "pi-linked", repo, linked, time.Now())
+	if got, err := resolveMainResume(s, task.Pi, repo, false, linked, nil, herdr.PaneSession{}); err != nil || got.ID != m.ID {
+		t.Fatalf("resume from the linked checkout: %+v %v", got, err)
+	}
+	r := testRunner(t)
+	r.Store = s
+	if _, err := wait.Run(context.Background(), r, wait.Options{Owner: repo, Window: time.Millisecond, Timeout: time.Millisecond}); err != nil {
+		t.Fatalf("wait in the main checkout: %v", err)
+	}
+}
+
+// A launch that fails after its claim leaves no folder or label reserved.
+func TestAFailedLaunchReservesNothing(t *testing.T) {
+	mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HRK_TEST_NEWS_COMMAND", "main")
+	launch := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMainNewsHookProcess$", "--", "--exec", "--name", "invalid", "--project", "missing")
+	if out, err := launch.CombinedOutput(); err == nil {
+		t.Fatalf("a launch with a missing project started: %s", out)
+	}
+	if _, err := printMain(t, "--name", "invalid"); err != nil {
+		t.Errorf("the label after a failed launch: %v", err)
+	}
+	if err := os.Mkdir(cwd+"#invalid", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwd + "#invalid")
 	if _, err := printMain(t, "--agent", "claude"); err != nil {
-		t.Errorf("a main of an unclaimed folder: %v", err)
+		t.Errorf("the folder named like the label: %v", err)
 	}
 }

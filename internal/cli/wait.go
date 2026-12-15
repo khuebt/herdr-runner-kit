@@ -89,7 +89,7 @@ func newWaitCommand() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringSliceVar(&ids, "task", nil, "only these tasks")
-	f.StringVar(&o.Owner, "owner", "", "main session to wait for, such as /repo or /repo#review for a labelled main (default: this main session, else the main repository of the current folder); its tasks come with those of the projects attached to it and, unless it is labelled, of the project whose repository holds it")
+	f.StringVar(&o.Owner, "owner", "", "main session to wait for, such as /repo or review@/repo for a labelled main (default: this main session, else the main repository of the current folder); its tasks come with those of the projects attached to it and, unless it is labelled, of the project whose repository holds it")
 	f.StringArrayVar(&projects, "project", nil, "also wait for this project, by name or by a path inside its repository (repeatable)")
 	f.StringVar(&o.Cursor, "cursor", "", "cursor name (default: derived from the owner, or from the --task ids)")
 	f.BoolVar(&o.AllNews, "all-news", false, "wake for every news line, quiet ones too")

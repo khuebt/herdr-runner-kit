@@ -139,7 +139,7 @@ func validateMainSession(m MainSession) error {
 		}
 	} else if root := task.OwnerRoot(m.Owner); !filepath.IsAbs(root) || filepath.Clean(root) != root {
 		// A labelled owner splits only on a valid label, so the root is checked.
-		return fmt.Errorf("main session owner must be an absolute path, optionally with #<label>, or project owner")
+		return fmt.Errorf("main session owner must be an absolute path, <label>@<absolute path>, or project owner")
 	}
 	return nil
 }
@@ -172,38 +172,6 @@ func (s *Store) RecordMainLive(owner string, live MainLive) error {
 	}
 	if err := writeFileAtomic(s.mainLivePath(owner), data); err != nil {
 		return fmt.Errorf("record the running main of %s: %w", owner, err)
-	}
-	return nil
-}
-
-// CheckLabelFolder refuses owner when it is a label claimed earlier, by a
-// main that ran under it or a registered session outside its folder, that
-// has since become an existing folder too: that folder's own main would
-// share the owner, and with it the label's cursor and news.
-func (s *Store) CheckLabelFolder(owner string) error {
-	i := strings.LastIndexByte(owner, '#')
-	if i < 0 || task.IsProjectOwner(owner) || !task.ValidLabel(owner[i+1:]) {
-		return nil
-	}
-	if info, err := os.Stat(owner); err != nil || !info.IsDir() {
-		return nil
-	}
-	_, err := os.Lstat(s.mainLivePath(owner))
-	claimed := err == nil
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if !claimed {
-		typed, err := s.TypedMainSessions()
-		if err != nil {
-			return err
-		}
-		claimed = slices.ContainsFunc(typed, func(m MainSession) bool {
-			return m.Owner == owner && m.Cwd != owner && !strings.HasPrefix(m.Cwd, owner+string(filepath.Separator))
-		})
-	}
-	if claimed {
-		return fmt.Errorf("%s is label %q of the main sessions of %s and now also a folder, whose own main would take the label's news; rename the folder %s to tell them apart", owner, owner[i+1:], owner[:i], owner)
 	}
 	return nil
 }

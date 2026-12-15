@@ -416,10 +416,15 @@ func TestPlanDoneOfAProjectReviewGoesToThePhasesOwner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The phase, the review and the fixup each report elsewhere; the
+			// phase's owner gets plan-done.
 			for _, q := range tasks {
 				owner := labelled
-				if q.ID == review.ID {
+				switch q.ID {
+				case review.ID:
 					owner = task.ProjectOwner("demo")
+				case fixup.ID:
+					owner = task.LabelOwner(review.Cwd, "fixup")
 				}
 				if _, err := r.Store.Update(q.ID, func(t *task.Task) error { t.Owner = owner; return nil }); err != nil {
 					t.Fatal(err)
@@ -568,7 +573,7 @@ func TestReviewOfALabelledMainsProjectTaskReportsToTheProject(t *testing.T) {
 	}
 }
 
-func TestSpawnOwnerRefusesALabelThatNamesAnotherFolder(t *testing.T) {
+func TestSpawnOwnerResolvesALabelsFolder(t *testing.T) {
 	r, _, _ := newTestRunner(t)
 	repo := gitRepo(t)
 	sub := filepath.Join(repo, "sub")
@@ -577,8 +582,9 @@ func TestSpawnOwnerRefusesALabelThatNamesAnotherFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// sub#b normalises to repo#b, the owner of the folder repo#b.
-	if _, err := r.Spawn(context.Background(), SpawnOptions{Kind: "research", Prompt: "x", Cwd: plainDir(t), Owner: sub + "#b"}); err == nil || !strings.Contains(err.Error(), "folder of its own") {
-		t.Fatalf("--owner %s#b: %v", sub, err)
+	// b@sub names label b of sub's repository, whatever folders sit beside it.
+	tk, err := r.Spawn(context.Background(), SpawnOptions{Kind: "research", Prompt: "x", Cwd: plainDir(t), Owner: task.LabelOwner(sub, "b"), Warn: func(string) {}})
+	if err != nil || tk.Owner != task.LabelOwner(repo, "b") {
+		t.Fatalf("--owner b@%s: %+v %v", sub, tk, err)
 	}
 }

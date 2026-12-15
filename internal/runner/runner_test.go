@@ -1812,7 +1812,7 @@ func TestSpawnOwnerKeepsTheLabelOfALabelledMain(t *testing.T) {
 	if tk.Owner != task.LabelOwner(repo, "other") || len(warnings) != 1 {
 		t.Fatalf("owner = %q, warnings = %v", tk.Owner, warnings)
 	}
-	if _, err := r.Spawn(context.Background(), SpawnOptions{Kind: "research", Prompt: "x", Owner: "/no/such/folder#review"}); err == nil {
+	if _, err := r.Spawn(context.Background(), SpawnOptions{Kind: "research", Prompt: "x", Owner: "review@/no/such/folder"}); err == nil {
 		t.Fatal("a label on a missing folder was accepted")
 	}
 	// A main herdr restored without its launch environment keeps the label

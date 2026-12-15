@@ -198,9 +198,6 @@ func Run(ctx context.Context, r *runner.Runner, o Options) (Result, error) {
 	if err := legacyDeliveryAllowed(r.Store, o); err != nil {
 		return Result{}, err
 	}
-	if err := r.Store.CheckLabelFolder(o.Owner); err != nil {
-		return Result{}, err
-	}
 	return runLocked(ctx, r, o, derived, nil)
 }
 

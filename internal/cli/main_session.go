@@ -72,7 +72,7 @@ func newMainCommand() *cobra.Command {
 			"Without an id or pane session, --resume --name <label> takes the folder's newest main " +
 			"of that label, and --resume alone refuses, listing the labels, when the folder's mains " +
 			"carry several. --name <label> starts " +
-			"another main of the same repository, with owner <repository>#<label>: it gets " +
+			"another main of the same repository, with owner <label>@<repository>: it gets " +
 			"only the news of the runners it spawns and of the projects --project attaches " +
 			"to it, never by repository containment, and starts without the Telegram channel " +
 			"unless --telegram asks for it. A label whose main, started with --exec, still runs is refused. " +
@@ -134,9 +134,7 @@ func newMainCommand() *cobra.Command {
 			// unless --name names another.
 			owner, attachTo := runner.CallerOwner(cmd.Context(), cwd), currentOwner(cmd)
 			if name != "" {
-				if owner, err = task.LabelledOwner(owner, name); err != nil {
-					return err
-				}
+				owner = task.LabelOwner(owner, name)
 				attachTo = owner
 			}
 			st, err := openStore()
@@ -248,9 +246,7 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 	}
 	owner := currentOwner(cmd)
 	if name != "" {
-		if owner, err = task.LabelledOwner(task.OwnerRoot(owner), name); err != nil {
-			return err
-		}
+		owner = task.LabelOwner(task.OwnerRoot(owner), name)
 	}
 	s, err := openStore()
 	if err != nil {
@@ -498,9 +494,6 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner string, name
 // shortcut: a printed launch (no --exec) records no process, so only its
 // pi/omp lease shows it; have the printed shell record it if that matters.
 func claimLabel(s *state.Store, owner string, claim bool) error {
-	if err := s.CheckLabelFolder(owner); err != nil {
-		return err
-	}
 	if _, label := task.SplitOwner(owner); label == "" {
 		return nil
 	}
@@ -594,9 +587,7 @@ func resumeID(args []string, pane func() string, name string) (string, error) {
 	}
 	owner := ""
 	if name != "" {
-		if owner, err = task.LabelledOwner(runner.CallerOwner(context.Background(), cwd), name); err != nil {
-			return "", err
-		}
+		owner = task.LabelOwner(runner.CallerOwner(context.Background(), cwd), name)
 	}
 	sessions, err := s.ReadMainSessions()
 	if err != nil {
