@@ -25,8 +25,9 @@ type mainSessionRecords struct {
 // ReadMainSessions merges the legacy and typed projections without hiding
 // malformed typed metadata. On error only the legacy records are returned.
 func (s *Store) ReadMainSessions() ([]MainSession, error) {
+	legacy, lerr := readMainSessionsFile(s.mainSessionsPath())
 	typed, err := s.TypedMainSessions()
-	return append(readMainSessions(s.mainSessionsPath()), typed...), err
+	return append(legacy, typed...), errors.Join(lerr, err)
 }
 
 // TypedMainSessions reads the versioned companion to the legacy Claude TSV.

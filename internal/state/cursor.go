@@ -234,7 +234,17 @@ func (s *Store) MainSessions() []MainSession {
 }
 
 func readMainSessions(path string) []MainSession {
-	data, _ := os.ReadFile(path)
+	out, _ := readMainSessionsFile(path)
+	return out
+}
+
+// readMainSessionsFile reads the legacy Claude registry; a missing one is
+// empty, one that cannot be read is an error.
+func readMainSessionsFile(path string) ([]MainSession, error) {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("read the registered main sessions: %w", err)
+	}
 	var out []MainSession
 	for line := range strings.SplitSeq(string(data), "\n") {
 		id, rest, _ := strings.Cut(line, "\t")
@@ -243,7 +253,7 @@ func readMainSessions(path string) []MainSession {
 			out = append(out, MainSession{ID: id, Transcript: strings.TrimSpace(transcript), Owner: strings.TrimSpace(owner)})
 		}
 	}
-	return out
+	return out, nil
 }
 
 // RecordMainSession remembers the Claude session id of a main session,
@@ -327,6 +337,18 @@ func pruneMainSessions(sessions []MainSession, pinned map[string]bool) []MainSes
 }
 
 // MainSessionOwner returns the owner recorded for main session id, or "".
+// LookupMainSessionOwner is MainSessionOwner for a caller that must not
+// mistake a registry it cannot read for one without id.
+func (s *Store) LookupMainSessionOwner(id string) (string, error) {
+	sessions, err := readMainSessionsFile(s.mainSessionsPath())
+	for _, m := range sessions {
+		if id != "" && m.ID == id {
+			return m.Owner, nil
+		}
+	}
+	return "", err
+}
+
 func (s *Store) MainSessionOwner(id string) string {
 	for _, m := range readMainSessions(s.mainSessionsPath()) {
 		if id != "" && m.ID == id {

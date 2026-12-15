@@ -145,7 +145,11 @@ func newMainCommand() *cobra.Command {
 			}
 			// A resumed session keeps the owner it was recorded with, label
 			// included, so its env matches what its hooks serve.
-			if recorded := st.MainSessionOwner(sessionID); recorded != "" {
+			recorded, err := st.LookupMainSessionOwner(sessionID)
+			if err != nil {
+				return err
+			}
+			if recorded != "" {
 				if err := sameLabel(recorded, name); err != nil {
 					return err
 				}
@@ -204,7 +208,9 @@ func newMainCommand() *cobra.Command {
 			env = withEnv(env, runner.MainSessionIDEnv, sessionID)
 			// Listed before Claude starts, so a main parked before its first
 			// turn is already a registered main the job can be linked to.
-			_ = recordMainLaunch(st, sessionID, owner)
+			if err := recordMainLaunch(st, sessionID, owner); err != nil {
+				return fmt.Errorf("register the main session: %w", err)
+			}
 			if channel && os.Getenv("TELEGRAM_BOT_TOKEN") == "" {
 				if cfg, err := loadConfig(); err == nil {
 					if creds, err := telegram.Resolve(cfg.Telegram, os.Getenv); err == nil {
@@ -589,7 +595,11 @@ func resumeID(args []string, pane func() string, name string) (string, error) {
 			return "", err
 		}
 	}
-	if id, err := newestMainSession(s.MainSessions(), cwd, owner); id != "" || err != nil {
+	sessions, err := s.ReadMainSessions()
+	if err != nil {
+		return "", err
+	}
+	if id, err := newestMainSession(sessions, cwd, owner); id != "" || err != nil {
 		return id, err
 	}
 	return "", fmt.Errorf("no main session of %s is recorded; pass its id: hrk main --exec --resume <session-id>", cmp.Or(owner, cwd))
@@ -674,7 +684,9 @@ func attachProjects(cmd *cobra.Command, owner string, projects []string, none bo
 // resumed session keeps the owner its tasks already report to, whatever
 // folder it is resumed from.
 func recordMainLaunch(s *state.Store, sessionID, owner string) error {
-	if s.MainSessionOwner(sessionID) != "" {
+	if recorded, err := s.LookupMainSessionOwner(sessionID); err != nil {
+		return err
+	} else if recorded != "" {
 		owner = ""
 	}
 	return s.RecordMainTranscript(sessionID, "", owner)

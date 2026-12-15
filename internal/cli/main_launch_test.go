@@ -738,3 +738,26 @@ func TestAttachedProjectNewsReachesTheFirstWait(t *testing.T) {
 		t.Fatalf("first wait: %+v %v", res, err)
 	}
 }
+
+func TestMainRefusesARegistryItCannotRead(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	id := "0b7e4a52-6f43-4c39-9a37-2d0f1e8c5a11"
+	if err := s.RecordMainTranscript(id, "", task.LabelOwner(cwd, "a")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.Dir(), "main-sessions")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Neither a resume, which would lose the label, nor a launch, which
+	// could not register, goes ahead.
+	for _, args := range [][]string{{"--resume", id}, {"--name", "a"}, {"--resume", "--name", "a"}} {
+		if _, err := printMain(t, args...); err == nil || !strings.Contains(err.Error(), "registered main sessions") {
+			t.Errorf("main %v with an unreadable registry: %v", args, err)
+		}
+	}
+}
