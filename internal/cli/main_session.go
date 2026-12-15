@@ -764,7 +764,33 @@ func runAutoarmHook(cmd *cobra.Command) (reason string) {
 	yield := make(chan os.Signal, 1)
 	signal.Notify(yield, syscall.SIGUSR1)
 	defer signal.Stop(yield)
+	ctx, release := handoverContext(ctx)
+	defer release()
 	return autoarmServing(whileAlive(ctx, pid), r, owner, cmd.ErrOrStderr(), yield, payload.TranscriptPath)
+}
+
+// errHandedOver ends a Stop hook that a newer one asked to take over.
+var errHandedOver = errors.New("handed over to a newer hook")
+
+// handoverContext is ctx ended with errHandedOver once the process gets
+// SIGUSR2, which a newer Stop hook of the same main sends to take the lease.
+// It is registered before the hook takes the lease, so the request always
+// reaches it.
+func handoverContext(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	asked := make(chan os.Signal, 1)
+	signal.Notify(asked, syscall.SIGUSR2)
+	go func() {
+		select {
+		case <-asked:
+			cancel(errHandedOver)
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() {
+		signal.Stop(asked)
+		cancel(nil)
+	}
 }
 
 // hookPayload is what Claude hands a hook on stdin, as far as the kit's hooks
@@ -897,12 +923,12 @@ var (
 )
 
 // autoarmIdlePoll is how often a hook sleeping until its next GC looks
-// whether the event log grew, a newer hook started or claimed its lease.
-// autoarmClaimWait bounds how long the newest hook waits for an older one
-// to hand the lease over, which it does at its next look or after a GC run.
+// whether the event log grew, and how often the hook retries a cursor
+// another wait holds. autoarmHandoverWait bounds how long a new hook waits
+// for the one it asked to hand over to exit.
 var (
-	autoarmIdlePoll  = 5 * time.Second
-	autoarmClaimWait = time.Minute
+	autoarmIdlePoll     = 5 * time.Second
+	autoarmHandoverWait = time.Minute
 )
 
 // autoarm waits across wait's own timeouts, offering news for a wake while
@@ -966,63 +992,36 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 	// Before the lock, so a turn end whose hook finds another wait holding
 	// it still postpones the flush of quiet news.
 	_ = wait.MarkActive(r.Store, opts)
-	// Only the newest hook of the owner offers news. An older one that kept
-	// the GC lease goes on closing runners, without taking the cursor, until
-	// the newest one claims the lease, so the fetch a newer hook's wake asks
-	// for is never refused, and a wake that was lost is offered again.
-	hook := newestHookPath(r.Store, owner)
-	token := fmt.Sprintf("%d %d", os.Getpid(), time.Now().UnixNano())
-	if err := fsutil.WriteFileAtomic(hook, []byte(token), 0o600); err != nil {
+	// One hook per owner serves the main: it alone offers news and closes
+	// finished runners, and holds the lease while it runs. The newest one
+	// takes the lease over, so an older hook has exited before this one
+	// takes the cursor.
+	before, _, err := wait.Offered(r.Store, opts)
+	if err != nil {
 		return "error"
 	}
-	newest := func() bool {
-		data, err := os.ReadFile(hook)
-		return err == nil && string(data) == token
+	lease, waited, err := takeLease(ctx, r.Store, owner)
+	switch {
+	case ctx.Err() != nil:
+		return autoarmContextReason(ctx)
+	case errors.Is(err, state.ErrAlreadyWaiting):
+		return "locked"
+	case err != nil:
+		return "error"
 	}
-	var gcLock func()
+	defer lease()
+	if waited {
+		// The hook that held the lease woke the main before it left. Its
+		// wake asks the main to fetch, which needs the cursor free, and the
+		// turn it starts ends in a hook of its own.
+		if mark, standing, err := wait.Offered(r.Store, opts); err != nil {
+			return "error"
+		} else if standing && mark.Offset != before.Offset {
+			return "wake-pending"
+		}
+	}
 	var retry, yieldedUntil time.Time
-	// closeDue sleeps until the owner's next finished runner is due and
-	// closes it, unless stop reports true first, which it says. It returns
-	// the reason to exit, or "" to go on.
-	closeDue := func(stop func() bool) (bool, string) {
-		tasks, err := r.Store.List()
-		if err != nil {
-			return false, "error"
-		}
-		tasks = slices.DeleteFunc(tasks, func(t *task.Task) bool { return !watched(t) })
-		due, ok := runner.NextGC(tasks, "", r.Config.KeepFor)
-		if !ok {
-			return false, "no-news"
-		}
-		// A runner gc skipped or could not close stays due, so the next try
-		// waits at least GCRetry.
-		stopped := pollUntil(ctx, time.Now().Add(max(time.Until(due), time.Until(retry))), stop)
-		switch {
-		case ctx.Err() != nil:
-			return false, autoarmContextReason(ctx)
-		case stopped:
-			return true, ""
-		}
-		retry = time.Now().Add(runner.GCRetry)
-		if _, err := r.GC(ctx, mainOwners(r.Store, owner), runner.GCAge, false, false); err != nil {
-			return false, "error"
-		}
-		return false, ""
-	}
 	for {
-		if !newest() {
-			if gcLock == nil {
-				return "superseded"
-			}
-			claimed, reason := closeDue(func() bool { return leaseClaimed(hook) })
-			switch {
-			case claimed:
-				return "handed-over"
-			case reason != "":
-				return reason
-			}
-			continue
-		}
 		// Read before the offer, so a line written while it returns idle
 		// still counts as new for the GC sleep below.
 		logEnd, err := r.Store.EventsEnd()
@@ -1044,51 +1043,50 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 		case res.TimedOut || errors.Is(err, context.DeadlineExceeded):
 			continue
 		case errors.Is(err, state.ErrAlreadyWaiting):
-			// An older hook still watching gives the cursor up when asked,
-			// and leaves. Right after a yield, the hook that asked for the
-			// cursor may still hold it. A hook with the GC lease keeps it
-			// while a wait or the prompt hook reads the news.
-			var held *state.HeldError
-			if errors.As(err, &held) && held.Holder == autoarmHolder && time.Now().After(yieldedUntil) && newest() && stopAutoarm(ctx, held.PID) {
-				yieldedUntil = time.Now().Add(autoarmYieldRetry)
+			// A wait or the prompt hook reads the news; the lease stays
+			// here, and the hook offers again once the cursor is free.
+			// Right after a yield, the prompt hook takes it only briefly.
+			pause := autoarmIdlePoll
+			if time.Now().Before(yieldedUntil) {
+				pause = promptNewsLockPoll
 			}
-			if pause := promptNewsLockPoll; time.Now().Before(yieldedUntil) || gcLock != nil || !newest() {
-				if gcLock != nil && !time.Now().Before(yieldedUntil) {
-					pause = autoarmIdlePoll
-				}
-				select {
-				case <-ctx.Done():
-					return autoarmContextReason(ctx)
-				case <-time.After(pause):
-				}
-				continue
+			select {
+			case <-ctx.Done():
+				return autoarmContextReason(ctx)
+			case <-time.After(pause):
 			}
-			return "locked"
+			continue
 		case err != nil:
 			return "error"
 		case res.Idle != "":
 			// wait closes finished runners while it watches. With nothing
-			// left to watch, one hook per owner stays to close them on
-			// time: the newest, which takes the lease from an older one.
-			if gcLock == nil {
-				if gcLock, err = claimLease(ctx, r.Store, owner, hook, token, newest); err != nil {
-					if ctx.Err() != nil {
-						return autoarmContextReason(ctx)
-					}
-					if errors.Is(err, state.ErrAlreadyWaiting) {
-						return "locked"
-					}
-					return "error"
-				}
-				defer gcLock()
+			// left to watch, the hook closes them on time itself.
+			tasks, err := r.Store.List()
+			if err != nil {
+				return "error"
 			}
-			// A new line in the log, such as the news of a runner started
-			// outside the main's turns, ends the sleep early to be offered.
-			if _, reason := closeDue(func() bool {
+			tasks = slices.DeleteFunc(tasks, func(t *task.Task) bool { return !watched(t) })
+			due, ok := runner.NextGC(tasks, "", r.Config.KeepFor)
+			if !ok {
+				return "no-news"
+			}
+			// A runner gc skipped or could not close stays due, so the next
+			// try waits at least GCRetry. A new line in the log, such as the
+			// news of a runner started outside the main's turns, ends the
+			// sleep early to be offered.
+			grew := pollUntil(ctx, time.Now().Add(max(time.Until(due), time.Until(retry))), func() bool {
 				end, err := r.Store.EventsEnd()
-				return err != nil || end != logEnd || !newest()
-			}); reason != "" {
-				return reason
+				return err != nil || end != logEnd
+			})
+			switch {
+			case ctx.Err() != nil:
+				return autoarmContextReason(ctx)
+			case grew:
+				continue
+			}
+			retry = time.Now().Add(runner.GCRetry)
+			if _, err := r.GC(ctx, mainOwners(r.Store, owner), runner.GCAge, false, false); err != nil {
+				return "error"
 			}
 		default:
 			// The cursor stays for the fetch. The mark goes first, with the
@@ -1112,55 +1110,39 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 	}
 }
 
-// newestHookPath is the file naming the newest Stop hook of owner, by its
-// PID and start time.
-func newestHookPath(s *state.Store, owner string) string {
-	return filepath.Join(s.Dir(), "main-hook-"+state.CursorName(owner))
-}
-
-// claimLease takes the GC lease of owner. When an older hook holds it, the
-// newest hook writes a claim beside hook and waits up to autoarmClaimWait
-// for that hook to see it at its next look and leave. A hook that is no
-// longer the newest gets the lease error at once.
-func claimLease(ctx context.Context, s *state.Store, owner, hook, token string, newest func() bool) (func(), error) {
+// takeLease takes the lock of the hook that serves owner. When another hook
+// holds it, that hook is asked to hand over and exit, and the lock is
+// retried until the kernel releases it, which also happens when that hook
+// dies, for at most autoarmHandoverWait. A holder that cannot be asked, or
+// does not exit in time, keeps the lease, and the error says it is held.
+// waited reports that the lease came from another hook.
+func takeLease(ctx context.Context, s *state.Store, owner string) (unlock func(), waited bool, err error) {
+	var asked int
 	var until time.Time
 	for {
-		unlock, err := s.LockCursor(state.CursorName(owner)+"-gc", "gc")
-		switch {
-		case !errors.Is(err, state.ErrAlreadyWaiting):
-			return unlock, err
-		case !newest():
-			return nil, err
-		case until.IsZero():
-			if err := fsutil.WriteFileAtomic(hook+".claim", []byte(token), 0o600); err != nil {
-				return nil, err
+		unlock, err := s.LockCursor(state.CursorName(owner)+"-gc", autoarmHolder)
+		var held *state.HeldError
+		if !errors.As(err, &held) {
+			return unlock, !until.IsZero(), err
+		}
+		// A holder that has not written its PID yet is asked once it has.
+		if held.PID > 0 && held.PID != asked {
+			if !handOverAutoarm(ctx, held.PID) {
+				return nil, false, err
 			}
-			until = time.Now().Add(autoarmClaimWait)
-		case time.Now().After(until):
-			return nil, err
+			asked = held.PID
+		}
+		if until.IsZero() {
+			until = time.Now().Add(autoarmHandoverWait)
+		} else if time.Now().After(until) {
+			return nil, false, err
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		case <-time.After(promptNewsLockPoll):
 		}
 	}
-}
-
-// leaseClaimed reports whether the newest hook named in hook claims the GC
-// lease and still runs. A claim whose hook gave up is left alone, so the
-// lease never ends with nobody.
-func leaseClaimed(hook string) bool {
-	claim, err := os.ReadFile(hook + ".claim")
-	if err != nil {
-		return false
-	}
-	if newest, err := os.ReadFile(hook); err != nil || string(newest) != string(claim) {
-		return false
-	}
-	pid, _, _ := strings.Cut(string(claim), " ")
-	n, err := strconv.Atoi(pid)
-	return err == nil && n > 0 && !errors.Is(syscall.Kill(n, 0), syscall.ESRCH)
 }
 
 // pollUntil checks stop every autoarmIdlePoll until deadline passes or ctx
@@ -1250,6 +1232,8 @@ func autoarmContextReason(ctx context.Context) string {
 	switch context.Cause(ctx) {
 	case errHookParentGone:
 		return "parent-gone"
+	case errHandedOver:
+		return "handed-over"
 	case context.DeadlineExceeded:
 		return "timeout"
 	default:

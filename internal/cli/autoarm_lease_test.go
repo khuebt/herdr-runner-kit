@@ -1,0 +1,314 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/khuebt/herdr-runner-kit/internal/runner"
+	"github.com/khuebt/herdr-runner-kit/internal/state"
+	"github.com/khuebt/herdr-runner-kit/internal/task"
+	"github.com/khuebt/herdr-runner-kit/internal/wait"
+)
+
+// leaseFile is the lock file of the hook that serves owner.
+func leaseFile(r *runner.Runner, owner string) string {
+	return filepath.Join(r.Store.Dir(), "cursor-"+state.CursorName(owner)+"-gc.lock")
+}
+
+// waitLease waits until the lease of /repo names pid as its holder; a lock
+// file keeps the last holder's name, so pid must be one that took it last.
+func waitLease(t *testing.T, r *runner.Runner, pid int) {
+	t.Helper()
+	want := autoarmHolder + " " + strconv.Itoa(pid)
+	waitUntil(t, "the lease of "+want, func() bool {
+		data, _ := os.ReadFile(leaseFile(r, "/repo"))
+		return strings.TrimSpace(string(data)) == want
+	})
+}
+
+// waitIdleHook waits until the hook of /repo is past its first offer, which
+// settles for a second after a task changed, and sleeps without the cursor.
+func waitIdleHook(t *testing.T, r *runner.Runner) {
+	t.Helper()
+	waitLease(t, r, os.Getpid())
+	time.Sleep(1200 * time.Millisecond)
+	waitUntil(t, "the idle hook", func() bool {
+		unlock, err := r.Store.LockCursor(state.CursorName("/repo"), "probe")
+		if err == nil {
+			unlock()
+		}
+		return err == nil
+	})
+}
+
+// testHook is a Stop hook of /repo run in the test process. All of them
+// share the test's PID, so handOverAutoarm is replaced to end the hook a
+// newer one asks, as SIGUSR2 ends a real one.
+type testHook struct {
+	stop   context.CancelCauseFunc
+	reason chan string
+	stderr strings.Builder
+}
+
+func startHook(t *testing.T, r *runner.Runner) *testHook {
+	ctx, stop := context.WithCancelCause(t.Context())
+	h := &testHook{stop: stop, reason: make(chan string, 1)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.reason <- autoarm(ctx, r, "/repo", &h.stderr)
+	}()
+	t.Cleanup(func() { stop(nil); <-done })
+	return h
+}
+
+// stubHandOver replaces handOverAutoarm for the test with ask, and
+// shortens the idle poll. Both are set before any hook starts.
+func stubHandOver(t *testing.T, ask func() bool) {
+	poll, handOver := autoarmIdlePoll, handOverAutoarm
+	t.Cleanup(func() { autoarmIdlePoll, handOverAutoarm = poll, handOver })
+	autoarmIdlePoll = 20 * time.Millisecond
+	handOverAutoarm = func(context.Context, int) bool { return ask() }
+}
+
+func leaseTask(t *testing.T, r *runner.Runner, title string, status task.Status, finishedAgo time.Duration) *task.Task {
+	t.Helper()
+	tk := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: title, Owner: "/repo", Gate: task.GateAuto, Status: status}
+	tk.Herdr.PaneID, tk.Herdr.TabID = "w1:"+title, "w1:t"+title
+	if status == task.Done {
+		tk.FinishedAt = time.Now().Add(-finishedAgo)
+	}
+	if err := r.Store.Create(tk); err != nil {
+		t.Fatal(err)
+	}
+	return tk
+}
+
+func finishTask(t *testing.T, r *runner.Runner, tk *task.Task) {
+	t.Helper()
+	if _, err := r.Report(tk.ID, runner.ReportOptions{Status: task.Done, Summary: "finished"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func receive(t *testing.T, what string, ch <-chan string) string {
+	t.Helper()
+	select {
+	case reason := <-ch:
+		return reason
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not exit", what)
+		return ""
+	}
+}
+
+// fetchOne is the foreground fetch a wake asks for: it must get tk's line.
+func fetchOne(t *testing.T, r *runner.Runner, tk *task.Task) {
+	t.Helper()
+	res, err := wait.Run(t.Context(), r, wait.Options{Owner: "/repo", AllNews: true, Timeout: time.Second})
+	if err != nil || len(res.Lines) != 1 || !strings.Contains(res.Lines[0], tk.ID+" done") {
+		t.Fatalf("fetch: %q, %v", res.Lines, err)
+	}
+}
+
+func TestAutoarmNewerHookTakesTheLeaseOver(t *testing.T) {
+	older := make(chan *testHook, 1)
+	stubHandOver(t, func() bool {
+		(<-older).stop(errHandedOver)
+		return true
+	})
+	r := testRunner(t)
+	leaseTask(t, r, "old", task.Done, 0)
+	h1 := startHook(t, r)
+	older <- h1
+	waitIdleHook(t, r)
+
+	// The turn that ends spawned A and B, and a foreground wait still
+	// holds the cursor.
+	a := leaseTask(t, r, "A", task.Running, 0)
+	leaseTask(t, r, "B", task.Running, 0)
+	unlock, err := r.Store.LockCursor(state.CursorName("/repo"), "wait")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2 := startHook(t, r)
+	if reason := receive(t, "the older hook", h1.reason); reason != "handed-over" {
+		t.Fatalf("older hook: %s", reason)
+	}
+	// The newer hook keeps the lease while the wait holds the cursor.
+	time.Sleep(10 * autoarmIdlePoll)
+	unlock()
+	finishTask(t, r, a)
+	if reason := receive(t, "the newer hook", h2.reason); reason != "wake-requested" || !strings.Contains(h2.stderr.String(), a.ID+" done") {
+		t.Fatalf("newer hook: %s, %q", reason, h2.stderr.String())
+	}
+	// No hook is left to hold the cursor the wake asks the main to fetch.
+	fetchOne(t, r, a)
+}
+
+func TestAutoarmNewerHookLeavesTheWakeOfTheOlderOneToTheFetch(t *testing.T) {
+	// The older hook does not hand over at once; it wakes the main first.
+	stubHandOver(t, func() bool { return true })
+	r := testRunner(t)
+	leaseTask(t, r, "old", task.Done, 0)
+	h1 := startHook(t, r)
+	waitIdleHook(t, r)
+	a := leaseTask(t, r, "A", task.Running, 0)
+	leaseTask(t, r, "B", task.Running, 0)
+	h2 := startHook(t, r)
+	time.Sleep(10 * autoarmIdlePoll) // the newer hook waits for the lease
+	finishTask(t, r, a)
+	if reason := receive(t, "the older hook", h1.reason); reason != "wake-requested" || !strings.Contains(h1.stderr.String(), a.ID+" done") {
+		t.Fatalf("older hook: %s, %q", reason, h1.stderr.String())
+	}
+	// One wake, and the cursor stays free for its fetch although B runs.
+	if reason := receive(t, "the newer hook", h2.reason); reason != "wake-pending" || h2.stderr.Len() != 0 {
+		t.Fatalf("newer hook: %s, %q", reason, h2.stderr.String())
+	}
+	fetchOne(t, r, a)
+}
+
+func TestAutoarmHookThatCannotTakeOverLeavesTheOlderOneServing(t *testing.T) {
+	stubHandOver(t, func() bool { return false })
+	r := testRunner(t)
+	leaseTask(t, r, "old", task.Done, 0)
+	h1 := startHook(t, r)
+	waitIdleHook(t, r)
+	if reason := receive(t, "the newer hook", startHook(t, r).reason); reason != "locked" {
+		t.Fatalf("newer hook: %s", reason)
+	}
+	// The older hook still watches: a runner started from a shell wakes it.
+	x := leaseTask(t, r, "X", task.Running, 0)
+	finishTask(t, r, x)
+	if reason := receive(t, "the older hook", h1.reason); reason != "wake-requested" || !strings.Contains(h1.stderr.String(), x.ID+" done") {
+		t.Fatalf("older hook: %s, %q", reason, h1.stderr.String())
+	}
+}
+
+func TestAutoarmHandOverWhileTheLastTabCloses(t *testing.T) {
+	older, release := make(chan *testHook, 1), make(chan struct{})
+	stubHandOver(t, func() bool {
+		h := <-older
+		go func() { <-release; h.stop(errHandedOver) }()
+		return true
+	})
+	r := testRunner(t)
+	old := leaseTask(t, r, "old", task.Done, runner.GCAge-1500*time.Millisecond)
+	h1 := startHook(t, r)
+	older <- h1
+	waitIdleHook(t, r)
+	h2 := startHook(t, r)
+	// A runner starts while the newer hook waits, and the last tab closes.
+	x := leaseTask(t, r, "X", task.Running, 0)
+	if err := r.Store.Append(state.Event{Task: x.ID, Owner: "/repo", Type: "started"}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the last tab to close", func() bool { got, _ := r.Store.Get(old.ID); return got.Herdr.Closed })
+	close(release)
+	if reason := receive(t, "the older hook", h1.reason); reason != "handed-over" {
+		t.Fatalf("older hook: %s", reason)
+	}
+	// The newer hook watches the runner instead of leaving with nothing due.
+	time.Sleep(10 * autoarmIdlePoll)
+	finishTask(t, r, x)
+	if reason := receive(t, "the newer hook", h2.reason); reason != "wake-requested" || !strings.Contains(h2.stderr.String(), x.ID+" done") {
+		t.Fatalf("newer hook: %s, %q", reason, h2.stderr.String())
+	}
+}
+
+// TestAutoarmHookProcess is a Stop hook run as its own process by the
+// tests below, on the state folder they name. Its command line ends in
+// __autoarm, so a hook may signal it.
+func TestAutoarmHookProcess(t *testing.T) {
+	dir := os.Getenv("HRK_TEST_HOOK_STATE")
+	if dir == "" {
+		t.Skip("run by the hand-over tests")
+	}
+	autoarmIdlePoll = 20 * time.Millisecond
+	r := testRunner(t)
+	var err error
+	if r.Store, err = state.Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	ctx, release := handoverContext(ctx)
+	defer release()
+	fmt.Println("hook exit", autoarm(ctx, r, "/repo", &strings.Builder{}))
+}
+
+type hookProcess struct {
+	cmd *exec.Cmd
+	out strings.Builder
+}
+
+func startHookProcess(t *testing.T, r *runner.Runner) *hookProcess {
+	t.Helper()
+	p := &hookProcess{cmd: exec.Command(os.Args[0], "-test.run=^TestAutoarmHookProcess$", "-test.v", "--", "hook __autoarm")}
+	p.cmd.Env = append(os.Environ(), "HRK_TEST_HOOK_STATE="+r.Store.Dir())
+	p.cmd.Stdout, p.cmd.Stderr = &p.out, &p.out
+	if err := p.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if p.cmd.ProcessState == nil {
+			_ = p.cmd.Process.Kill()
+			_ = p.cmd.Wait()
+		}
+	})
+	return p
+}
+
+func TestAutoarmTakesTheLeaseOfAKilledHook(t *testing.T) {
+	// The newer hook asks, but the older one gets no chance to answer.
+	stubHandOver(t, func() bool { return true })
+	r := testRunner(t)
+	leaseTask(t, r, "old", task.Done, 0)
+	h1 := startHookProcess(t, r)
+	waitLease(t, r, h1.cmd.Process.Pid)
+	h2 := startHook(t, r)
+	if err := h1.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = h1.cmd.Wait()
+	waitLease(t, r, os.Getpid())
+	x := leaseTask(t, r, "X", task.Running, 0)
+	finishTask(t, r, x)
+	if reason := receive(t, "the newer hook", h2.reason); reason != "wake-requested" || !strings.Contains(h2.stderr.String(), x.ID+" done") {
+		t.Fatalf("newer hook: %s, %q", reason, h2.stderr.String())
+	}
+}
+
+func TestAutoarmHandsOverAcrossProcessesAndSurvivesAKilledSuccessor(t *testing.T) {
+	r := testRunner(t)
+	leaseTask(t, r, "old", task.Done, 0)
+	h1 := startHookProcess(t, r)
+	waitLease(t, r, h1.cmd.Process.Pid)
+	// The real signal: the older hook exits and the newer one takes over.
+	h2 := startHookProcess(t, r)
+	if err := h1.cmd.Wait(); err != nil || !strings.Contains(h1.out.String(), "hook exit handed-over") {
+		t.Fatalf("older hook: %v, %q", err, h1.out.String())
+	}
+	waitLease(t, r, h2.cmd.Process.Pid)
+	if err := h2.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = h2.cmd.Wait()
+	// The kernel freed the lease with the process: the next hook serves.
+	stubHandOver(t, func() bool { t.Error("asked a dead hook to hand over"); return false })
+	h3 := startHook(t, r)
+	waitLease(t, r, os.Getpid())
+	x := leaseTask(t, r, "X", task.Running, 0)
+	finishTask(t, r, x)
+	if reason := receive(t, "the next hook", h3.reason); reason != "wake-requested" || !strings.Contains(h3.stderr.String(), x.ID+" done") {
+		t.Fatalf("next hook: %s, %q", reason, h3.stderr.String())
+	}
+}
