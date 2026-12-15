@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -922,5 +923,23 @@ func TestAFailedLaunchReservesNothing(t *testing.T) {
 	t.Chdir(cwd + "#invalid")
 	if _, err := printMain(t, "--agent", "claude"); err != nil {
 		t.Errorf("the folder named like the label: %v", err)
+	}
+}
+
+func TestClaudeResumeIgnoresADamagedPiRegistry(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	if err := os.WriteFile(filepath.Join(s.Dir(), "main-sessions.json"), []byte("{trunc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const id = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+	// Claude keeps a folder's transcripts in a folder named after it.
+	project := regexp.MustCompile(`[^A-Za-z0-9]`).ReplaceAllString(cwd, "-")
+	if err := s.RecordMainTranscript(id, filepath.Join(t.TempDir(), project, id+".jsonl"), cwd); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resumeID(nil, func() string { return "" }, "")
+	if err != nil || got != id {
+		t.Fatalf("Claude resume beside a damaged pi registry: %q, %v", got, err)
 	}
 }

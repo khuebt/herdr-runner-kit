@@ -595,7 +595,8 @@ func resumeID(args []string, pane func() string, name string) (string, error) {
 	if name != "" {
 		owner = task.LabelOwner(runner.CallerOwner(context.Background(), cwd), name)
 	}
-	sessions, err := s.ReadMainSessions()
+	// Only Claude's registry: a damaged pi/omp one must not block a Claude resume.
+	sessions, err := s.ClaudeMainSessions()
 	if err != nil {
 		return "", err
 	}

@@ -340,6 +340,12 @@ func pruneMainSessions(sessions []MainSession, pinned map[string]bool) []MainSes
 	return out
 }
 
+// ClaudeMainSessions reads Claude's registry alone, oldest first; an error
+// means it exists but cannot be read.
+func (s *Store) ClaudeMainSessions() ([]MainSession, error) {
+	return readMainSessionsFile(s.mainSessionsPath())
+}
+
 // LookupMainSessionOwner is MainSessionOwner for a caller that must not
 // mistake a registry it cannot read for one without id.
 func (s *Store) LookupMainSessionOwner(id string) (string, error) {
