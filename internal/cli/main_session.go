@@ -58,8 +58,8 @@ func newMainCommand() *cobra.Command {
 		Long: "main prints the command that starts the main Claude Code session with the " +
 			"Telegram channel and the main-agent skill in its system prompt. With --exec it " +
 			"runs it and passes the kit's bot token to the Telegram plugin. The plugin is " +
-			"enabled for this session only, so no other Claude session polls the bot. Run " +
-			"only one such session per bot: it answers tasks of every repository. The " +
+			"enabled for this session only; that does not stop another session that polls " +
+			"the same bot, so run only one such session per bot: it answers tasks of every repository. The " +
 			"session gets the news of its folder's tasks, of the project whose repository " +
 			"holds the folder, and of each project --project attaches. The attached " +
 			"projects are kept for the folder, so its auto re-arm hook, hrk wait and a later " +
