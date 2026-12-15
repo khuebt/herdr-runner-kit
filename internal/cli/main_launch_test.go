@@ -873,7 +873,7 @@ func TestMainPaneSessionIsNeverSwapped(t *testing.T) {
 		}
 		inSub := registeredMain(t, s, h, string(h)+"-sub", task.LabelOwner(cwd, "c"), sub, time.Now())
 		for _, pane := range []herdr.PaneSession{{Agent: string(h), Kind: "id", Value: inSub.ID}, {Agent: string(h), Kind: "path", Value: inSub.Transcript}} {
-			if _, err := resolveMainResume(s, h, cwd, false, cwd, nil, pane); err == nil || !strings.Contains(err.Error(), "started in "+sub) {
+			if _, err := resolveMainResume(s, h, cwd, false, cwd, nil, pane); err == nil || !strings.Contains(err.Error(), "started in "+sub) || !strings.Contains(err.Error(), "hrk main --agent "+string(h)+" --resume") {
 				t.Errorf("%s pane %s of a session started in %s: %v", h, pane.Kind, sub, err)
 			}
 		}
