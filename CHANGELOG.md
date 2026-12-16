@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.29.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.28.0...v0.29.0) (2026-12-16)
+
+
+### Features
+
+* hrk main list and resume under the session's Claude config folder ([#201](https://github.com/khuebt/herdr-runner-kit/issues/201)) ([f464038](https://github.com/khuebt/herdr-runner-kit/commit/f464038168f3d6acb40b2cb7c6c6f86125e18aa9))
+
+
+### Bug Fixes
+
+* milestone done --external ignores the release branch tip ([#199](https://github.com/khuebt/herdr-runner-kit/issues/199)) ([6eee917](https://github.com/khuebt/herdr-runner-kit/commit/6eee9176b77fc9d31a702792836e7a36933e9192))
+
 ## [0.28.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.27.1...v0.28.0) (2026-12-16)
 
 
