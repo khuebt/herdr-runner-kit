@@ -86,6 +86,6 @@ hrk main --exec   # starts it, with the bot token from the kit's config
 CLAUDE_CONFIG_DIR=~/.claude2 hrk main --exec   # with the plugin in another config folder
 ```
 
-The skill and the plugin come from `$CLAUDE_CONFIG_DIR`, or `~/.claude`. `main` warns when that folder has no skill. It starts Claude with the Telegram channel and sets the launch PID, folder owner and known session ID for [main-session verification](setup.md#the-auto-re-arm-hook). The skill in the system prompt keeps the routing rules in force for the whole session, including after compaction.
+The skill and the plugin come from the Claude config folder the main starts in: `--claude-config`, else on `--resume` the folder the session's recorded transcript is in, else `$CLAUDE_CONFIG_DIR`, or `~/.claude`. So a resumed main gets the bot token of its own folder. `main` warns when that folder has no skill. It starts Claude with the Telegram channel and sets the launch PID, folder owner and known session ID for [main-session verification](setup.md#the-auto-re-arm-hook). The skill in the system prompt keeps the routing rules in force for the whole session, including after compaction.
 
 Run one such session per bot. It answers tasks from every repository. A reply sent while no main session is running is lost; send it again once the session is up.
