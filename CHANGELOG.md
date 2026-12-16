@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.28.0](https://github.com/khuebt/herdr-runner-kit/compare/v0.27.1...v0.28.0) (2026-12-16)
+
+
+### Features
+
+* several mains per repository with hrk main --name ([#193](https://github.com/khuebt/herdr-runner-kit/issues/193)) ([5ef4005](https://github.com/khuebt/herdr-runner-kit/commit/5ef4005edeb36604c760fefd8c0b422f6c5fe3cb))
+
+
+### Bug Fixes
+
+* wake an idle main for a runner started outside its own turns ([#196](https://github.com/khuebt/herdr-runner-kit/issues/196)) ([ac15f47](https://github.com/khuebt/herdr-runner-kit/commit/ac15f476ecf6e53452177b66cb31e4cffe2a08fe))
+
+
+### Documentation
+
+* add the [#185](https://github.com/khuebt/herdr-runner-kit/issues/185) entry to the 0.27.0 changelog ([#191](https://github.com/khuebt/herdr-runner-kit/issues/191)) ([24c0fe5](https://github.com/khuebt/herdr-runner-kit/commit/24c0fe5b99b7c57e83a723cac72bd5682549bedd))
+
 ## [0.27.1](https://github.com/khuebt/herdr-runner-kit/compare/v0.27.0...v0.27.1) (2026-12-14)
 
 
