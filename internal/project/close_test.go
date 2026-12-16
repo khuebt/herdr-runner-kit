@@ -941,3 +941,73 @@ func TestRecloseAfterAnOutsideCloseWasDoneAndReopened(t *testing.T) {
 		t.Fatalf("close after a reopen: %+v parent %v err %v", step, parent, err)
 	}
 }
+
+// A release branch merged without its notes, whose notes came later in a
+// separate commit on the default branch, is recorded with --external from
+// the commit that holds the notes, not refused for the branch tip.
+func TestDoneExternalIgnoresTheReleaseBranchTip(t *testing.T) {
+	setup := func(t *testing.T) (*state.Store, state.Project, []*task.Task, map[string]string) {
+		s, p, tasks := closingProject(t, "")
+		run(t, p.Path, "branch", "-f", "release/M0", "feat/M0-scaffold")
+		run(t, p.Path, "merge", "-q", "--no-ff", "--no-edit", "release/M0")
+		release := run(t, p.Path, "rev-parse", "HEAD")
+		run(t, p.Path, "checkout", "-q", "-b", "docs/M0-notes")
+		writeFile(t, p.Path, ReleaseNotesPath("M0"), "# M0 release notes\n")
+		run(t, p.Path, "add", ReleaseNotesPath("M0"))
+		run(t, p.Path, "commit", "-q", "-m", "docs: M0 release notes")
+		notes := run(t, p.Path, "rev-parse", "HEAD")
+		run(t, p.Path, "checkout", "-q", "main")
+		run(t, p.Path, "merge", "-q", "--no-ff", "--no-edit", "docs/M0-notes")
+		return s, p, tasks[:1], map[string]string{"release": release, "notes": notes, "merge": run(t, p.Path, "rev-parse", "HEAD")}
+	}
+	for _, c := range []string{"notes", "short", "merge", "status"} {
+		t.Run(c, func(t *testing.T) {
+			s, p, tasks, sha := setup(t)
+			merged := map[string]string{
+				"notes": sha["notes"], "short": sha["notes"][:7], "merge": sha["merge"],
+				"status": MergedRelease(context.Background(), p.Path, load(t, s).Milestones[0]),
+			}[c]
+			d, err := FinishMilestone(context.Background(), s, p, "M0", tasks, FinishOptions{MergedCommit: merged, External: true, Now: finishedAt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m := load(t, s).Milestones[0]; m.Status != MilestoneDone || m.Tag != "v0.0.0" || !tagExists(t, p.Path, "v0.0.0") || d.Commit == "" {
+				t.Fatalf("milestone %+v, finished %+v", m, d)
+			}
+		})
+	}
+	t.Run("release merge without notes", func(t *testing.T) {
+		s, p, tasks, sha := setup(t)
+		_, err := FinishMilestone(context.Background(), s, p, "M0", tasks, FinishOptions{MergedCommit: sha["release"], External: true, Now: finishedAt})
+		if err == nil || !strings.Contains(err.Error(), "holds no "+ReleaseNotesPath("M0")) || strings.Contains(err.Error(), "milestone close") {
+			t.Fatalf("a commit without the notes: %v", err)
+		}
+	})
+	t.Run("without external", func(t *testing.T) {
+		s, p, tasks, _ := setup(t)
+		closer := &task.Task{
+			ID: "t2", Project: "demo-app", Stage: "M0/close", Status: task.Done, After: []string{"t1"},
+			Worktree: &task.Worktree{Branch: "release/M0", Base: "feat/M0-scaffold"},
+		}
+		if _, err := finish(s, p, append(tasks, closer), ""); err == nil || !strings.Contains(err.Error(), "release/M0 holds no") {
+			t.Fatalf("done without --external must still check the release branch: %v", err)
+		}
+	})
+}
+
+func TestDoneExternalRefusesAnEarlierReleaseWithoutSuggestingClose(t *testing.T) {
+	s, p, tasks := closingProject(t, "")
+	ctx := context.Background()
+	run(t, p.Path, "merge", "-q", "--no-ff", "--no-edit", "release/M0")
+	merged := run(t, p.Path, "rev-parse", "HEAD")
+	if _, err := finish(s, p, tasks, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReopenMilestone(ctx, s, p, "M0", "a bug", finishedAt); err != nil {
+		t.Fatal(err)
+	}
+	_, err := FinishMilestone(ctx, s, p, "M0", tasks, FinishOptions{MergedCommit: merged, External: true, Now: finishedAt})
+	if err == nil || !strings.Contains(err.Error(), "merged before it was reopened") || strings.Contains(err.Error(), "milestone close") {
+		t.Fatalf("an earlier release with --external: %v", err)
+	}
+}
