@@ -2,7 +2,9 @@ package cli
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,61 +20,55 @@ import (
 	"github.com/khuebt/herdr-runner-kit/internal/task"
 )
 
-func newMainListCommand() *cobra.Command {
-	var all bool
-	cmd := &cobra.Command{
-		Use:   "list [--all]",
-		Short: "List the main sessions the kit knows, with the command that resumes each",
-		Long: "main list prints a row for each main the kit knows: its newest session that " +
-			"can be resumed, and the session it runs when that is another: the folder it runs in, " +
-			"its --name label, its agent, the Claude config folder its transcript is in, the start " +
-			"of its session id, its last activity, its state and the command that resumes it. " +
-			"running is shown only on positive evidence: the Claude process hrk main --exec " +
-			"recorded with that session (or one a /clear linked to it) still runs. stale means " +
-			"its recorded transcript is gone. registered means the kit knows the session, " +
-			"nothing more: it may run or not. To tell whether a pane's main gets its news, run " +
-			"hrk doctor in that pane. A folder marked (inferred) was read back from the transcript " +
-			"path and may be wrong. Without --all it lists the mains of the current repository, " +
-			"of the projects they attach and of those projects' repositories. It only reads: it " +
-			"changes no state, takes no lock and starts nothing.",
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			dir, err := stateDir()
-			if err != nil {
-				return err
-			}
-			s := state.OpenForRead(dir)
-			sessions, err := s.ReadMainSessions()
-			if err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", err)
-			}
-			if !all {
-				owner, _ := runner.MainOwner(s, os.Getenv)
-				sessions = repositoryMains(s, sessions, task.OwnerRoot(cmp.Or(owner, folderOwner(cmd))))
-			}
-			mains := mainRows(s, sessions)
-			if len(mains) == 0 {
-				_, err := fmt.Fprintln(cmd.OutOrStdout(), "no main session is registered here; hrk main list --all lists every one")
-				return err
-			}
-			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(w, "FOLDER\tLABEL\tAGENT\tCONFIG\tSESSION\tACTIVE\tSTATE\tRESUME")
-			for _, row := range mains {
-				m := row.MainSession
-				folder, exact := mainFolder(m)
-				shown := folder
-				if !exact {
-					shown += " (inferred)"
-				}
-				_, label := task.SplitOwner(m.Owner)
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", shown, label, cmp.Or(string(m.Harness), "claude"), mainConfigShown(m),
-					m.ID[:min(8, len(m.ID))], mainActivity(m), row.state, mainResumeCommand(m, folder))
-			}
-			return w.Flush()
-		},
+// mainListHelp describes hrk main list in the help of hrk main.
+const mainListHelp = "hrk main list prints a row for each main the kit knows, its newest session " +
+	"that can be resumed: the folder it runs in, its --name label, its agent, the Claude config " +
+	"folder its transcript is in, the start of its session id, its last activity, its state and " +
+	"the command that resumes it. registered means the kit knows the session and its transcript " +
+	"is there; stale means the recorded transcript or its folder is gone (pass the new folder " +
+	"with --claude-config, or the transcript's path). The column does not tell whether a session " +
+	"is open in some terminal: hrk doctor, run inside a pane, tells whether that pane's main " +
+	"gets its news. A folder marked (inferred) was read back from the transcript path and may " +
+	"be wrong. Without --all it lists the mains of the current repository, of the projects they " +
+	"attach and of those projects' repositories. It only reads: it changes no state, takes no " +
+	"lock and starts nothing."
+
+// runMainList is hrk main list. It is no subcommand: cobra would then take
+// the list of hrk main --exec --resume list, a Claude session named list,
+// for it.
+func runMainList(cmd *cobra.Command, all bool) error {
+	dir, err := stateDir()
+	if err != nil {
+		return err
 	}
-	cmd.Flags().BoolVar(&all, "all", false, "list the mains of every owner")
-	return cmd
+	s := state.OpenForRead(dir)
+	sessions, err := s.ReadMainSessions()
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", err)
+	}
+	if !all {
+		owner, _ := runner.MainOwner(s, os.Getenv)
+		sessions = repositoryMains(s, sessions, task.OwnerRoot(cmp.Or(owner, folderOwner(cmd))))
+	}
+	mains := mainRows(sessions)
+	if len(mains) == 0 {
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), "no main session is registered here; hrk main list --all lists every one")
+		return err
+	}
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "FOLDER\tLABEL\tAGENT\tCONFIG\tSESSION\tACTIVE\tSTATE\tRESUME")
+	for _, row := range mains {
+		m := row.MainSession
+		folder, exact := mainFolder(m)
+		shown := folder
+		if !exact {
+			shown += " (inferred)"
+		}
+		_, label := task.SplitOwner(m.Owner)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", shown, label, cmp.Or(string(m.Harness), "claude"), mainConfigShown(m),
+			m.ID[:min(8, len(m.ID))], mainActivity(m), row.state, mainResumeCommand(m, folder))
+	}
+	return w.Flush()
 }
 
 // mainRow is a session a main's row shows, and its state.
@@ -81,10 +77,10 @@ type mainRow struct {
 	state string
 }
 
-// mainRows gives each main, a harness and owner, its rows. Sessions are
+// mainRows gives each main, a harness and owner, its row. Sessions are
 // oldest first: Claude's are the legacy records, without a harness, newest
 // last, and so are the typed ones. A session without an owner stands alone.
-func mainRows(s *state.Store, sessions []state.MainSession) []mainRow {
+func mainRows(sessions []state.MainSession) []mainRow {
 	var groups [][]state.MainSession
 	for _, m := range sessions {
 		i := slices.IndexFunc(groups, func(g []state.MainSession) bool {
@@ -98,23 +94,17 @@ func mainRows(s *state.Store, sessions []state.MainSession) []mainRow {
 	}
 	var out []mainRow
 	for _, g := range groups {
-		out = append(out, pickMainRows(s, g)...)
+		out = append(out, pickMainRows(g)...)
 	}
 	return out
 }
 
-// pickMainRows picks the rows of one main's sessions, oldest first, without
-// taking any lock. The session to resume is the newest whose transcript
-// exists, else the newest with a transcript at all (stale: it is gone), else
-// the newest: a launch before its first turn, which has none yet, never hides
-// a session that can be resumed. A running session, when it is another, gets
-// a row too. running needs positive evidence: the live record of a Claude
-// main names this session (or one a /clear or a park linked to it), and its
-// process, PID and start time, still runs. Anything else is registered: a pi
-// or omp main, a record that names no session, as an older version wrote or
-// a resume by name does, a main started without --exec, or one that is not
-// recorded because another main of its owner was recorded first.
-func pickMainRows(s *state.Store, sessions []state.MainSession) []mainRow {
+// pickMainRows picks the row of one main's sessions, oldest first, without
+// taking any lock: the newest whose transcript is there, else the newest
+// with a transcript at all, stale because it is gone, else the newest, a
+// launch before its first turn, which has none yet. A transcript that cannot
+// be read for another reason than being gone is not stale.
+func pickMainRows(sessions []state.MainSession) []mainRow {
 	newest := func(keep func(state.MainSession) bool) (state.MainSession, bool) {
 		for _, m := range slices.Backward(sessions) {
 			if keep(m) {
@@ -123,51 +113,17 @@ func pickMainRows(s *state.Store, sessions []state.MainSession) []mainRow {
 		}
 		return state.MainSession{}, false
 	}
-	exists := func(m state.MainSession) bool {
+	there := func(m state.MainSession) bool {
 		_, err := os.Stat(m.Transcript)
-		return m.Transcript != "" && err == nil
+		return m.Transcript != "" && !errors.Is(err, fs.ErrNotExist)
 	}
-	m := sessions[len(sessions)-1]
-	if pick, ok := newest(exists); ok {
-		m = pick
-	} else if pick, ok := newest(func(m state.MainSession) bool { return m.Transcript != "" }); ok {
-		m = pick
+	if m, ok := newest(there); ok {
+		return []mainRow{{m, "registered"}}
 	}
-	row := mainRow{m, "registered"}
-	if m.Transcript != "" && !exists(m) {
-		row.state = "stale"
+	if m, ok := newest(func(m state.MainSession) bool { return m.Transcript != "" }); ok {
+		return []mainRow{{m, "stale"}}
 	}
-	run, ok := runningSession(s, sessions)
-	switch {
-	case !ok:
-		return []mainRow{row}
-	case run.ID == m.ID:
-		return []mainRow{{m, "running"}}
-	default:
-		return []mainRow{{run, "running"}, row}
-	}
-}
-
-// runningSession is the newest of a Claude main's sessions that its live
-// record shows running, if any.
-func runningSession(s *state.Store, sessions []state.MainSession) (state.MainSession, bool) {
-	m := sessions[0]
-	if harness.MainUsesExtension(m.Harness) || m.Owner == "" {
-		return state.MainSession{}, false
-	}
-	live, ok, err := s.ReadMainLive(m.Owner)
-	if err != nil || !ok || live.SessionID == "" || harness.MainUsesExtension(live.Harness) || live.Harness == "" {
-		return state.MainSession{}, false
-	}
-	if alive, err := processAlive(live.PID, live.ProcessStart); err != nil || !alive {
-		return state.MainSession{}, false
-	}
-	for _, m := range slices.Backward(sessions) {
-		if m.ID == live.SessionID || s.MainSessionParkedFrom(m.ID) == live.SessionID {
-			return m, true
-		}
-	}
-	return state.MainSession{}, false
+	return []mainRow{{sessions[len(sessions)-1], "registered"}}
 }
 
 // repositoryMains keeps the mains of root, labelled or not, and those of the

@@ -289,9 +289,7 @@ func (s *Store) RecordMainTranscript(id, transcript, owner string) error {
 		}
 		return m.ID == id
 	})
-	pinned := s.linkedMainSessions()
-	s.pinLiveMainSessions(pinned)
-	sessions = pruneMainSessions(append(sessions, MainSession{ID: id, Transcript: transcript, Owner: owner}), pinned)
+	sessions = pruneMainSessions(append(sessions, MainSession{ID: id, Transcript: transcript, Owner: owner}), s.linkedMainSessions())
 	var b strings.Builder
 	for _, m := range sessions {
 		b.WriteString(m.ID)

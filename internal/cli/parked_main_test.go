@@ -76,7 +76,7 @@ func parkedMainEnv(t *testing.T) (*state.Store, string) {
 	t.Setenv(mainNewsHarnessEnv, "claude")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", parkedSessionID)
 	for id, folder := range map[string]string{promptMainID: owner, daemonStarterID: starterOwner} {
-		if err := recordMainLaunch(s, id, folder); err != nil {
+		if err := recordMainLaunch(s, id, "", folder); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -283,13 +283,13 @@ func TestUnrelatedJobOfTheSameDaemonIsRefused(t *testing.T) {
 // A main parked before its first turn is already listed by its launch.
 func TestMainLaunchListsTheSessionWithItsOwner(t *testing.T) {
 	s := mainLaunchEnv(t)
-	if err := recordMainLaunch(s, promptMainID, "/work/app"); err != nil {
+	if err := recordMainLaunch(s, promptMainID, "", "/work/app"); err != nil {
 		t.Fatal(err)
 	}
 	if !s.IsMainSession(promptMainID) || s.MainSessionOwner(promptMainID) != "/work/app" {
 		t.Errorf("sessions = %+v", s.MainSessions())
 	}
-	if err := recordMainLaunch(s, "", "/work/app"); err != nil || len(s.MainSessions()) != 1 {
+	if err := recordMainLaunch(s, "", "", "/work/app"); err != nil || len(s.MainSessions()) != 1 {
 		t.Errorf("a launch without a session id listed %+v (%v)", s.MainSessions(), err)
 	}
 }
@@ -342,7 +342,7 @@ func TestMainLaunchKeepsTheRecordedOwnerOnResume(t *testing.T) {
 	if err := s.RecordMainTranscript(promptMainID, "/p/a/main.jsonl", "/work/app"); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordMainLaunch(s, promptMainID, "/elsewhere"); err != nil {
+	if err := recordMainLaunch(s, promptMainID, "", "/elsewhere"); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.MainSessionOwner(promptMainID); got != "/work/app" {
@@ -352,7 +352,7 @@ func TestMainLaunchKeepsTheRecordedOwnerOnResume(t *testing.T) {
 	if err := s.RecordMainSession(promptOtherID); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordMainLaunch(s, promptOtherID, "/elsewhere"); err != nil {
+	if err := recordMainLaunch(s, promptOtherID, "", "/elsewhere"); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.MainSessionOwner(promptOtherID); got != "/elsewhere" {
