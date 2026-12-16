@@ -703,8 +703,8 @@ func withEnv(env []string, key, val string) []string {
 // newAutoarmCommand is the main session's asynchronous Stop hook. It runs
 // wait in the background after every turn of the main agent. On news it
 // prints the lines and exits with install.NewsExit, which the hook turns into
-// the 2 that wakes the agent; when nothing is running, or another wait already
-// holds the cursor, it exits quietly. Errors are swallowed on purpose: waking
+// the 2 that wakes the agent; when nothing is running, or a newer hook takes
+// its place, it exits quietly. Errors are swallowed on purpose: waking
 // the agent with one would end in another Stop, and so another error, in a
 // loop.
 func newAutoarmCommand() *cobra.Command {
@@ -924,12 +924,8 @@ var (
 
 // autoarmIdlePoll is how often a hook sleeping until its next GC looks
 // whether the event log grew, and how often the hook retries a cursor
-// another wait holds. autoarmHandoverWait bounds how long a new hook waits
-// for the one it asked to hand over to exit.
-var (
-	autoarmIdlePoll     = 5 * time.Second
-	autoarmHandoverWait = time.Minute
-)
+// another wait holds.
+var autoarmIdlePoll = 5 * time.Second
 
 // autoarm waits across wait's own timeouts, offering news for a wake while
 // leaving it pending for a foreground wait. It returns the reason it stopped.
@@ -986,9 +982,6 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 		return "no-news"
 	}
 	opts := wait.Options{Owner: owner, Holder: autoarmHolder}
-	if err := settleOffer(r.Store, opts, transcript); err != nil {
-		return "error"
-	}
 	// Before the lock, so a turn end whose hook finds another wait holding
 	// it still postpones the flush of quiet news.
 	_ = wait.MarkActive(r.Store, opts)
@@ -1000,7 +993,7 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 	if err != nil {
 		return "error"
 	}
-	lease, waited, err := takeLease(ctx, r.Store, owner)
+	lease, err := takeLease(ctx, r.Store, owner)
 	switch {
 	case ctx.Err() != nil:
 		return autoarmContextReason(ctx)
@@ -1010,18 +1003,38 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 		return "error"
 	}
 	defer lease()
-	if waited {
-		// The hook that held the lease woke the main before it left. Its
-		// wake asks the main to fetch, which needs the cursor free, and the
-		// turn it starts ends in a hook of its own.
-		if mark, standing, err := wait.Offered(r.Store, opts); err != nil {
-			return "error"
-		} else if standing && mark.Offset != before.Offset {
-			return "wake-pending"
-		}
+	// woke reports that another hook woke the main since this one read
+	// before: its wake asks the main to fetch, which needs the cursor free,
+	// and the turn it starts ends in a hook of its own.
+	woke := func() (bool, error) {
+		mark, standing, err := wait.Offered(r.Store, opts)
+		return standing && mark.Offset != before.Offset, err
+	}
+	if woken, err := woke(); err != nil {
+		return "error"
+	} else if woken {
+		return "wake-pending"
+	}
+	// After the lease, so the wake of the hook that held it is not taken
+	// for one the main never received.
+	if err := settleOffer(r.Store, opts, transcript); err != nil {
+		return "error"
+	}
+	if before, _, err = wait.Offered(r.Store, opts); err != nil {
+		return "error"
 	}
 	var retry, yieldedUntil time.Time
+	var hookHeld bool
 	for {
+		// A hook of an earlier version may hold the cursor without the
+		// lease, and wake the main before it lets go.
+		if hookHeld {
+			if woken, err := woke(); err != nil {
+				return "error"
+			} else if woken {
+				return "wake-pending"
+			}
+		}
 		// Read before the offer, so a line written while it returns idle
 		// still counts as new for the GC sleep below.
 		logEnd, err := r.Store.EventsEnd()
@@ -1046,6 +1059,8 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 			// A wait or the prompt hook reads the news; the lease stays
 			// here, and the hook offers again once the cursor is free.
 			// Right after a yield, the prompt hook takes it only briefly.
+			var held *state.HeldError
+			hookHeld = hookHeld || errors.As(err, &held) && held.Holder == autoarmHolder
 			pause := autoarmIdlePoll
 			if time.Now().Before(yieldedUntil) {
 				pause = promptNewsLockPoll
@@ -1085,7 +1100,9 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 				continue
 			}
 			retry = time.Now().Add(runner.GCRetry)
-			if _, err := r.GC(ctx, mainOwners(r.Store, owner), runner.GCAge, false, false); err != nil {
+			if _, err := r.GC(ctx, mainOwners(r.Store, owner), runner.GCAge, false, false); ctx.Err() != nil {
+				return autoarmContextReason(ctx)
+			} else if err != nil {
 				return "error"
 			}
 		default:
@@ -1113,33 +1130,29 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 // takeLease takes the lock of the hook that serves owner. When another hook
 // holds it, that hook is asked to hand over and exit, and the lock is
 // retried until the kernel releases it, which also happens when that hook
-// dies, for at most autoarmHandoverWait. A holder that cannot be asked, or
-// does not exit in time, keeps the lease, and the error says it is held.
-// waited reports that the lease came from another hook.
-func takeLease(ctx context.Context, s *state.Store, owner string) (unlock func(), waited bool, err error) {
-	var asked int
-	var until time.Time
+// dies, or until ctx ends. A holder that cannot be asked, because it is not
+// a Stop hook or already gone, keeps the lease unless it let go meanwhile,
+// and the error says it is held. The lock is not the one hooks of earlier
+// versions took only when idle, so such a hook never holds it.
+func takeLease(ctx context.Context, s *state.Store, owner string) (func(), error) {
+	name := state.CursorName(owner) + "-lease"
+	asked := 0
 	for {
-		unlock, err := s.LockCursor(state.CursorName(owner)+"-gc", autoarmHolder)
+		unlock, err := s.LockCursor(name, autoarmHolder)
 		var held *state.HeldError
 		if !errors.As(err, &held) {
-			return unlock, !until.IsZero(), err
+			return unlock, err
 		}
 		// A holder that has not written its PID yet is asked once it has.
 		if held.PID > 0 && held.PID != asked {
 			if !handOverAutoarm(ctx, held.PID) {
-				return nil, false, err
+				return s.LockCursor(name, autoarmHolder)
 			}
 			asked = held.PID
 		}
-		if until.IsZero() {
-			until = time.Now().Add(autoarmHandoverWait)
-		} else if time.Now().After(until) {
-			return nil, false, err
-		}
 		select {
 		case <-ctx.Done():
-			return nil, false, ctx.Err()
+			return nil, ctx.Err()
 		case <-time.After(promptNewsLockPoll):
 		}
 	}
