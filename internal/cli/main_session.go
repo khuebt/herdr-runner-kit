@@ -764,9 +764,48 @@ func runAutoarmHook(cmd *cobra.Command) (reason string) {
 	yield := make(chan os.Signal, 1)
 	signal.Notify(yield, syscall.SIGUSR1)
 	defer signal.Stop(yield)
-	ctx, release := handoverContext(ctx)
-	defer release()
-	return autoarmServing(whileAlive(ctx, pid), r, owner, cmd.ErrOrStderr(), yield, payload.TranscriptPath)
+	return autoarmHook(ctx, r, owner, cmd.ErrOrStderr(), yield, payload.TranscriptPath, pid)
+}
+
+// autoarmHook serves the main until it hands over to a newer hook that
+// takes the lease. A request to hand over is only that: when no hook takes
+// the lease, because the one that asked has died or given up, this hook
+// serves again, so the main never ends without one. alive is the Claude
+// process whileAlive watches.
+func autoarmHook(ctx context.Context, r *runner.Runner, owner string, stderr io.Writer, yield <-chan os.Signal, transcript string, alive int) string {
+	for {
+		served, release := handoverContext(ctx)
+		reason := autoarmServing(whileAlive(served, alive), r, owner, stderr, yield, transcript)
+		release()
+		if reason != "handed-over" || ctx.Err() != nil || leaseTaken(ctx, r.Store, owner) {
+			return reason
+		}
+	}
+}
+
+// autoarmHandOverGrace is how long a hook that let the lease go waits for
+// the hook that asked for it to take it.
+var autoarmHandOverGrace = time.Second
+
+// leaseTaken reports whether another process holds the lease of owner
+// within autoarmHandOverGrace, the proof that a newer hook took over.
+func leaseTaken(ctx context.Context, s *state.Store, owner string) bool {
+	deadline := time.Now().Add(autoarmHandOverGrace)
+	for {
+		unlock, err := s.LockCursor(leaseName(owner), autoarmHolder)
+		if err != nil {
+			return true // held by another hook, or unusable: serving again would not help
+		}
+		unlock()
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return true
+		case <-time.After(promptNewsLockPoll):
+		}
+	}
 }
 
 // errHandedOver ends a Stop hook that a newer one asked to take over.
@@ -1135,7 +1174,7 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 // and the error says it is held. The lock is not the one hooks of earlier
 // versions took only when idle, so such a hook never holds it.
 func takeLease(ctx context.Context, s *state.Store, owner string) (func(), error) {
-	name := state.CursorName(owner) + "-lease"
+	name := leaseName(owner)
 	asked := 0
 	for {
 		unlock, err := s.LockCursor(name, autoarmHolder)
@@ -1157,6 +1196,9 @@ func takeLease(ctx context.Context, s *state.Store, owner string) (func(), error
 		}
 	}
 }
+
+// leaseName names the lock of the hook that serves owner.
+func leaseName(owner string) string { return state.CursorName(owner) + "-lease" }
 
 // pollUntil checks stop every autoarmIdlePoll until deadline passes or ctx
 // ends, and reports whether stop ended it.

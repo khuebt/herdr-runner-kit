@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -22,24 +23,6 @@ import (
 // leaseFile is the lock file of the hook that serves owner.
 func leaseFile(r *runner.Runner, owner string) string {
 	return filepath.Join(r.Store.Dir(), "cursor-"+state.CursorName(owner)+"-lease.lock")
-}
-
-// waitCursorHook waits until a hook of pid holds the cursor of /repo.
-func waitCursorHook(t *testing.T, r *runner.Runner, pid int) {
-	t.Helper()
-	path := filepath.Join(r.Store.Dir(), "cursor-"+state.CursorName("/repo")+".lock")
-	want := autoarmHolder + " " + strconv.Itoa(pid)
-	waitUntil(t, "the cursor held by "+want, func() bool {
-		data, _ := os.ReadFile(path)
-		if strings.TrimSpace(string(data)) != want {
-			return false
-		}
-		unlock, err := r.Store.LockCursor(state.CursorName("/repo"), "probe")
-		if err == nil {
-			unlock()
-		}
-		return err != nil
-	})
 }
 
 // waitLease waits until the lease of /repo names pid as its holder; a lock
@@ -259,9 +242,7 @@ func TestAutoarmHookProcess(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	ctx, release := handoverContext(ctx)
-	defer release()
-	fmt.Println("hook exit", autoarm(ctx, r, "/repo", &strings.Builder{}))
+	fmt.Println("hook exit", autoarmHook(ctx, r, "/repo", &strings.Builder{}, nil, "", 0))
 }
 
 type hookProcess struct {
@@ -389,19 +370,66 @@ func TestAutoarmComparesTheMarkWhenTheLeaseWasFree(t *testing.T) {
 	r := testRunner(t)
 	a := leaseTask(t, r, "A", task.Running, 0)
 	leaseTask(t, r, "B", task.Running, 0)
+	// The older hook calls herdr only once it watches, after it read the
+	// offer mark, and reads it again only after it woke the main.
+	watching := make(chan struct{})
+	var once sync.Once
+	call := r.Herdr.Exec
+	r.Herdr.Exec = func(ctx context.Context, bin string, args ...string) ([]byte, []byte, error) {
+		once.Do(func() { close(watching) })
+		return call(ctx, bin, args...)
+	}
 	h1 := startHook(t, r)
-	waitCursorHook(t, r, os.Getpid())
+	select {
+	case <-watching:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the older hook does not watch")
+	}
 	// The newer hook's first read of the offer mark blocks on a FIFO until
-	// the test writes it, which happens after the older hook woke the main
-	// and left, and so before the newer one tries the lease.
+	// the test writes it, after the older hook woke the main and left, and
+	// so before the newer one tries the lease.
 	offered := filepath.Join(r.Store.Dir(), "offered-"+state.CursorName("/repo"))
 	if err := syscall.Mkfifo(offered, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h2 := startHook(t, r)
-	fifo, err := os.OpenFile(offered, os.O_WRONLY, 0) // waits for the reader
-	if err != nil {
+	// The older hook's mark replaces the path; the link keeps the FIFO.
+	fifoPath := filepath.Join(t.TempDir(), "fifo")
+	if err := os.Link(offered, fifoPath); err != nil {
 		t.Fatal(err)
+	}
+	opened := make(chan *os.File, 1)
+	go func() {
+		f, _ := os.OpenFile(fifoPath, os.O_WRONLY, 0) // returns once a reader opens it
+		opened <- f
+	}()
+	h2 := startHook(t, r)
+	var fifo *os.File
+	// Before the hooks are joined: release every open and read of the FIFO,
+	// which cancelling a hook cannot.
+	t.Cleanup(func() {
+		reader, err := os.OpenFile(fifoPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = reader.Close() }()
+		if fifo == nil {
+			fifo = <-opened
+		}
+		if fifo != nil {
+			_ = fifo.Close()
+		}
+		if w, err := os.OpenFile(fifoPath, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = w.Close()
+		}
+	})
+	select {
+	case fifo = <-opened:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the newer hook does not read the offer mark")
+	}
+	if fifo == nil {
+		t.Fatal("cannot open the FIFO")
 	}
 	finishTask(t, r, a)
 	if reason := receive(t, "the older hook", h1.reason); reason != "wake-requested" {
@@ -492,5 +520,103 @@ func TestAutoarmLogsAHandOverDuringGC(t *testing.T) {
 	h.stop(errHandedOver)
 	if reason := receive(t, "the hook", h.reason); reason != "handed-over" {
 		t.Fatalf("hook: %s", reason)
+	}
+}
+
+// waitSignalPending waits until sig is pending for the stopped process pid.
+func waitSignalPending(t *testing.T, pid int, sig syscall.Signal) {
+	t.Helper()
+	bit := uint64(1) << (sig - 1)
+	waitUntil(t, "a pending "+sig.String(), func() bool {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+		if err != nil {
+			return false
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			name, value, _ := strings.Cut(line, ":")
+			if name != "SigPnd" && name != "ShdPnd" {
+				continue
+			}
+			if mask, err := strconv.ParseUint(strings.TrimSpace(value), 16, 64); err == nil && mask&bit != 0 {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// exitOf waits for the hook process p and returns its output.
+func exitOf(t *testing.T, p *hookProcess) string {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- p.cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("hook process: %v, %q", err, p.out.String())
+		}
+	case <-time.After(10 * time.Second):
+		_ = p.cmd.Process.Kill()
+		<-done
+		t.Fatalf("hook process did not exit: %q", p.out.String())
+	}
+	return p.out.String()
+}
+
+// askedThenAlone leaves a stopped hook process serving /repo with A
+// running, asks it to hand over through ask, and resumes it once the
+// request is pending.
+func askedThenAlone(t *testing.T, ask func(r *runner.Runner, pid int)) (*hookProcess, *runner.Runner, *task.Task) {
+	t.Helper()
+	r := testRunner(t)
+	leaseTask(t, r, "old", task.Done, 0)
+	a := leaseTask(t, r, "A", task.Running, 0)
+	h1 := startHookProcess(t, r)
+	waitLease(t, r, h1.cmd.Process.Pid)
+	if err := h1.cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	ask(r, h1.cmd.Process.Pid)
+	waitSignalPending(t, h1.cmd.Process.Pid, syscall.SIGUSR2)
+	return h1, r, a
+}
+
+func TestAutoarmServesOnWhenTheHookThatAskedDies(t *testing.T) {
+	var h2 *hookProcess
+	h1, r, a := askedThenAlone(t, func(r *runner.Runner, _ int) { h2 = startHookProcess(t, r) })
+	if err := h2.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = h2.cmd.Wait()
+	if err := h1.cmd.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	// Nobody took the lease, so the asked hook still serves and wakes.
+	waitLease(t, r, h1.cmd.Process.Pid)
+	time.Sleep(2 * autoarmHandOverGrace)
+	finishTask(t, r, a)
+	if out := exitOf(t, h1); !strings.Contains(out, "hook exit wake-requested") {
+		t.Fatalf("asked hook: %q", out)
+	}
+}
+
+func TestAutoarmServesOnWhenTheHookThatAskedGivesUp(t *testing.T) {
+	stubHandOver(t, func() bool { return false })
+	h1, r, a := askedThenAlone(t, func(r *runner.Runner, pid int) {
+		handOverAutoarm = func(ctx context.Context, _ int) bool { return signalHook(ctx, pid, syscall.SIGUSR2) }
+		ctx, cancel := context.WithTimeout(t.Context(), 700*time.Millisecond)
+		defer cancel()
+		if reason := autoarm(ctx, r, "/repo", &strings.Builder{}); reason != "timeout" {
+			t.Errorf("asking hook: %s", reason)
+		}
+	})
+	if err := h1.cmd.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	waitLease(t, r, h1.cmd.Process.Pid)
+	time.Sleep(2 * autoarmHandOverGrace)
+	finishTask(t, r, a)
+	if out := exitOf(t, h1); !strings.Contains(out, "hook exit wake-requested") {
+		t.Fatalf("asked hook: %q", out)
 	}
 }

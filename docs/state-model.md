@@ -287,7 +287,7 @@ Every cursor offset is at most the size of `events.jsonl` and falls on a line bo
 These are not rules:
 
 - A crash between the `cleanable` event and the `offered` write repeats the `cleanable` notice once.
-- Wake delivery is at most once: the cursor is saved before the wake is shown.
+- A Stop hook's wake does not move the cursor: the hook keeps a standing offer mark past the news, and the `hrk wait --all-news` fetch the wake asks for prints the lines and only then saves the cursor. A later hook that does not find the wake's `(offer N)` token in the transcript clears the mark and offers the news again (see [setup.md](setup.md#the-auto-re-arm-hook)).
 - Cleanup may offer a close runner's release branch once it is merged, before `milestone done`; `done` finds the merge without the branch.
 
 ## The checker
