@@ -174,14 +174,9 @@ func (s *Store) LockCursor(name, holder string) (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			held := &HeldError{}
 			// ponytail: a holder that has not written yet reads as unnamed.
-			if data, err := os.ReadFile(f.Name()); err == nil {
-				if who, pid, ok := strings.Cut(strings.TrimSpace(string(data)), " "); ok {
-					held.Holder = who
-					held.PID, _ = strconv.Atoi(pid)
-				}
-			}
+			held := &HeldError{}
+			held.Holder, held.PID = s.CursorHolder(name)
 			return nil, held
 		}
 		return nil, fmt.Errorf("lock cursor: %w", err)
@@ -193,6 +188,22 @@ func (s *Store) LockCursor(name, holder string) (func(), error) {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
 	}, nil
+}
+
+// CursorHolder returns the holder and PID the watcher's lock file names: the
+// process that holds the lock, or held it last. It only reads the file, so it
+// never makes a hook that wants the lock find it taken.
+func (s *Store) CursorHolder(name string) (holder string, pid int) {
+	data, err := os.ReadFile(s.cursorPath(name) + ".lock")
+	if err != nil {
+		return "", 0
+	}
+	who, p, ok := strings.Cut(strings.TrimSpace(string(data)), " ")
+	if !ok {
+		return "", 0
+	}
+	pid, _ = strconv.Atoi(p)
+	return who, pid
 }
 
 // Retention of RecordMainTranscript. Main sessions are grouped by the Claude
