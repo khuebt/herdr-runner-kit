@@ -26,14 +26,14 @@ func newMainListCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list [--all]",
 		Short: "List the main sessions the kit knows, with the command that resumes each",
-		Long: "main list prints one row per main session the kit knows, its newest " +
-			"registered session: the folder it runs in, its --name label, its agent, the Claude " +
+		Long: "main list prints one row per main session the kit knows, the session its " +
+			"recorded process runs, else its newest that can be resumed: the folder it runs in, its --name label, its agent, the Claude " +
 			"config folder its transcript is in, the start of its session id, its last activity, " +
 			"its state and the command that resumes it. The state is running when the process " +
-			"hrk main --exec started for that agent still runs, lost when an hrk hook holds the " +
-			"lease of a Claude main although no such process runs, as after herdr restored its " +
-			"pane without the launch environment (exit it and run its resume command), and " +
-			"registered otherwise. A folder marked (inferred) was read back from the transcript " +
+			"hrk main --exec started for that agent and session still runs, lost when an hrk hook " +
+			"holds the lease of a Claude main although no such process runs, as after herdr " +
+			"restored its pane without the launch environment (exit it and run its resume " +
+			"command), stale when its recorded transcript is gone, and registered otherwise. A folder marked (inferred) was read back from the transcript " +
 			"path and may be wrong. Without --all it lists the mains of the current repository, " +
 			"of the projects they attach and of those projects' repositories. It only reads: it " +
 			"changes no state, takes no lock and starts nothing.",
@@ -48,18 +48,19 @@ func newMainListCommand() *cobra.Command {
 			if err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", err)
 			}
-			mains := newestMains(sessions)
 			if !all {
 				owner, _ := runner.MainOwner(s, os.Getenv)
-				mains = repositoryMains(s, mains, task.OwnerRoot(cmp.Or(owner, folderOwner(cmd))))
+				sessions = repositoryMains(s, sessions, task.OwnerRoot(cmp.Or(owner, folderOwner(cmd))))
 			}
+			mains := mainRows(s, sessions)
 			if len(mains) == 0 {
 				_, err := fmt.Fprintln(cmd.OutOrStdout(), "no main session is registered here; hrk main list --all lists every one")
 				return err
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			fmt.Fprintln(w, "FOLDER\tLABEL\tAGENT\tCONFIG\tSESSION\tACTIVE\tSTATE\tRESUME")
-			for _, m := range mains {
+			for _, row := range mains {
+				m := row.MainSession
 				folder, exact := mainFolder(m)
 				shown := folder
 				if !exact {
@@ -67,7 +68,7 @@ func newMainListCommand() *cobra.Command {
 				}
 				_, label := task.SplitOwner(m.Owner)
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", shown, label, cmp.Or(string(m.Harness), "claude"), mainConfigShown(m),
-					m.ID[:min(8, len(m.ID))], mainActivity(m), mainState(s, m), mainResumeCommand(m, folder))
+					m.ID[:min(8, len(m.ID))], mainActivity(m), row.state, mainResumeCommand(m, folder))
 			}
 			return w.Flush()
 		},
@@ -76,25 +77,105 @@ func newMainListCommand() *cobra.Command {
 	return cmd
 }
 
-// newestMains keeps the newest session of each main, a harness and owner.
-// Claude's records are the legacy ones, without a harness, newest last; one
-// without an owner stands alone. A Claude session without a transcript yet,
-// a launch before its first turn, never hides one that has a transcript.
-func newestMains(sessions []state.MainSession) []state.MainSession {
-	var out []state.MainSession
+// mainRow is the session a main's row shows, and its state.
+type mainRow struct {
+	state.MainSession
+	state string
+}
+
+// mainRows gives each main, a harness and owner, one row. Sessions are
+// oldest first: Claude's are the legacy records, without a harness, newest
+// last, and so are the typed ones. A session without an owner stands alone.
+// The row shows the session the main's recorded process runs, when it is one
+// of them, else the newest whose transcript exists, else the newest with a
+// transcript at all (stale), else the newest: a launch before its first turn,
+// which has none yet, never hides a session that can be resumed.
+func mainRows(s *state.Store, sessions []state.MainSession) []mainRow {
+	var groups [][]state.MainSession
 	for _, m := range sessions {
-		i := slices.IndexFunc(out, func(o state.MainSession) bool {
-			return o.Harness == m.Harness && o.Owner == m.Owner && m.Owner != ""
+		i := slices.IndexFunc(groups, func(g []state.MainSession) bool {
+			return g[0].Harness == m.Harness && g[0].Owner == m.Owner && m.Owner != ""
 		})
-		switch {
-		case i < 0:
-			out = append(out, m)
-		case m.Harness == "" && (m.Transcript != "" || out[i].Transcript == ""),
-			m.Harness != "" && m.UpdatedAt.After(out[i].UpdatedAt):
-			out[i] = m
+		if i < 0 {
+			groups = append(groups, []state.MainSession{m})
+		} else {
+			groups[i] = append(groups[i], m)
 		}
 	}
+	out := make([]mainRow, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, pickMainRow(s, g))
+	}
 	return out
+}
+
+// pickMainRow picks the row of one main's sessions, oldest first, and its
+// state, as far as the state folder tells, without taking any lock. running:
+// its recorded process runs, recorded with this agent and this session (or a
+// session that a /clear or a park linked to it). lost: a Claude main whose
+// auto re-arm hook, a live hrk process, holds its lease while no recorded
+// Claude process runs, as a Claude restored without its launch environment.
+// stale: the transcript recorded for it is gone. Evidence that names no
+// agent or no session, from an older version, never counts as running or
+// lost.
+func pickMainRow(s *state.Store, sessions []state.MainSession) mainRow {
+	newest := func(keep func(state.MainSession) bool) (state.MainSession, bool) {
+		for _, m := range slices.Backward(sessions) {
+			if keep(m) {
+				return m, true
+			}
+		}
+		return state.MainSession{}, false
+	}
+	m := sessions[len(sessions)-1]
+	agent := task.Harness(cmp.Or(string(m.Harness), "claude"))
+	live, recorded, err := state.MainLive{}, false, error(nil)
+	if m.Owner != "" {
+		live, recorded, err = s.ReadMainLive(m.Owner)
+	}
+	alive := false
+	if recorded {
+		alive, err = processAlive(live.PID, live.ProcessStart)
+	}
+	if err != nil {
+		return mainRow{m, "unknown"}
+	}
+	if alive && live.Harness == agent {
+		if run, ok := newest(func(m state.MainSession) bool { return liveSession(s, live, m) }); ok {
+			return mainRow{run, "running"}
+		}
+	}
+	exists := func(m state.MainSession) bool {
+		_, err := os.Stat(m.Transcript)
+		return m.Transcript != "" && err == nil
+	}
+	if pick, ok := newest(exists); ok {
+		m = pick
+	} else if pick, ok := newest(func(m state.MainSession) bool { return m.Transcript != "" }); ok {
+		m = pick
+	}
+	// A recorded process that may be a Claude main makes a serving hook its own.
+	claudeLive := alive && (live.Harness == "" || live.Harness == agent)
+	if !harness.MainUsesExtension(m.Harness) && m.Owner != "" && !claudeLive {
+		held, known := s.CursorHeld(leaseName(m.Owner))
+		if holder, pid := s.CursorHolder(leaseName(m.Owner)); (held || !known) && holder == autoarmHolder && hrkProcess(pid) {
+			return mainRow{m, "lost"}
+		}
+	}
+	if m.Transcript != "" && !exists(m) {
+		return mainRow{m, "stale"}
+	}
+	return mainRow{m, "registered"}
+}
+
+// liveSession reports whether live, a recorded main process, runs session m:
+// the session it started, by id or file, or one a /clear or a park linked to
+// that id.
+func liveSession(s *state.Store, live state.MainLive, m state.MainSession) bool {
+	if live.SessionID != "" && (m.ID == live.SessionID || s.MainSessionParkedFrom(m.ID) == live.SessionID) {
+		return true
+	}
+	return live.SessionFile != "" && m.Transcript == live.SessionFile
 }
 
 // repositoryMains keeps the mains of root, labelled or not, and those of the
@@ -174,30 +255,6 @@ func mainActivity(m state.MainSession) string {
 		return "-"
 	}
 	return at.Local().Format(time.DateTime[:16])
-}
-
-// mainState is running, lost or registered, as far as the state folder
-// tells, without taking any lock: a running main's process is recorded and
-// alive; a lost one is served by an auto re-arm hook, a live hrk process that
-// holds its lease, while no recorded process runs, as a Claude restored
-// without its launch environment.
-func mainState(s *state.Store, m state.MainSession) string {
-	if m.Owner == "" {
-		return "registered"
-	}
-	if pid, err := runningMain(s, m.Owner, task.Harness(cmp.Or(string(m.Harness), "claude"))); err != nil {
-		return "unknown"
-	} else if pid != 0 {
-		return "running"
-	}
-	if harness.MainUsesExtension(m.Harness) {
-		return "registered"
-	}
-	held, known := s.CursorHeld(leaseName(m.Owner))
-	if holder, pid := s.CursorHolder(leaseName(m.Owner)); (held || !known) && holder == autoarmHolder && hrkProcess(pid) {
-		return "lost"
-	}
-	return "registered"
 }
 
 // hrkProcess reports whether pid runs this kit's binary, so a PID that a

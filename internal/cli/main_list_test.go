@@ -125,16 +125,16 @@ func TestMainListShowsConfigLabelAndState(t *testing.T) {
 	registeredMain(t, s, task.Pi, piRoot, cwd, cwd, time.Now())
 
 	// review and the unlabelled Claude main run, launched by hrk main
-	// --exec (review by a version that recorded no harness); docs is served
-	// by a hook although no hrk main --exec process runs: a restored pane.
+	// --exec; docs is served by a hook although no hrk main --exec process
+	// runs: a restored pane.
 	start, err := wait.ProcessStart(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordMainLive(task.LabelOwner(cwd, "review"), state.MainLive{PID: os.Getpid(), ProcessStart: start}); err != nil {
+	if err := s.RecordMainLive(task.LabelOwner(cwd, "review"), state.MainLive{PID: os.Getpid(), ProcessStart: start, Harness: "claude", SessionID: review}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordMainLive(cwd, state.MainLive{PID: os.Getpid(), ProcessStart: start, Harness: "claude"}); err != nil {
+	if err := s.RecordMainLive(cwd, state.MainLive{PID: os.Getpid(), ProcessStart: start, Harness: "claude", SessionID: plain}); err != nil {
 		t.Fatal(err)
 	}
 	unlock, err := s.LockCursor(leaseName(task.LabelOwner(cwd, "docs")), autoarmHolder)
@@ -351,5 +351,182 @@ func TestMainResumeSetsTheSessionsClaudeConfig(t *testing.T) {
 	}
 	if _, err := printMain(t, "--resume", second, "--claude-config", "claude3"); err != nil {
 		t.Errorf("--claude-config for a session whose recorded transcript is gone: %v", err)
+	}
+}
+
+// liveRecord records the test process as the main of owner.
+func liveRecord(t *testing.T, s *state.Store, owner string, live state.MainLive) {
+	t.Helper()
+	start, err := wait.ProcessStart(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.PID, live.ProcessStart = os.Getpid(), start
+	if err := s.RecordMainLive(owner, live); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMainListBindsTheLiveProcessToItsSession(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	const (
+		a     = "e1111111-1111-4111-8111-111111111111"
+		b     = "e2222222-2222-4222-8222-222222222222"
+		fresh = "e3333333-3333-4333-8333-333333333333"
+		pi    = "e4444444-4444-4444-8444-444444444444"
+		omp   = "e5555555-5555-4555-8555-555555555555"
+		old   = "e6666666-6666-4666-8666-666666666666"
+	)
+	// A runs; B was resumed beside it under another config and exited.
+	claudeMainIn(t, s, ".claude", cwd, a, cwd)
+	claudeMainIn(t, s, ".claude2", cwd, b, cwd)
+	liveRecord(t, s, cwd, state.MainLive{Harness: "claude", SessionID: a})
+	out := listMains(t)
+	if !strings.Contains(row(t, out, a), " running ") || row(t, out, b) != "" {
+		t.Errorf("the running session is not the row shown:\n%s", out)
+	}
+	// A launch that has not finished a turn runs; it is the row.
+	if err := s.RecordMainTranscript(fresh, "", cwd); err != nil {
+		t.Fatal(err)
+	}
+	liveRecord(t, s, cwd, state.MainLive{Harness: "claude", SessionID: fresh})
+	out = listMains(t)
+	if !strings.Contains(row(t, out, fresh), " running ") || row(t, out, a) != "" {
+		t.Errorf("a running launch without a transcript:\n%s", out)
+	}
+	// A process recorded for another agent or another session is not this one's.
+	pidOwner := task.LabelOwner(cwd, "agents")
+	registeredMain(t, s, task.Pi, pi, pidOwner, cwd, time.Now())
+	registeredMain(t, s, task.Omp, omp, pidOwner, cwd, time.Now())
+	liveRecord(t, s, pidOwner, state.MainLive{Harness: task.Pi, SessionID: pi})
+	out = listMains(t)
+	if !strings.Contains(row(t, out, pi), " running ") || !strings.Contains(row(t, out, omp), " registered ") {
+		t.Errorf("pi runs, omp does not:\n%s", out)
+	}
+	liveRecord(t, s, pidOwner, state.MainLive{Harness: task.Pi, SessionID: omp})
+	if out = listMains(t); strings.Contains(row(t, out, pi), " running ") || strings.Contains(row(t, out, omp), " running ") {
+		t.Errorf("a pi process recorded with an omp session id marks a main running:\n%s", out)
+	}
+	// A record from an older version names no agent and no session: neither
+	// running nor lost, even with a hook holding the lease.
+	legacy := task.LabelOwner(cwd, "legacy")
+	claudeMainIn(t, s, ".claude", cwd, old, legacy)
+	liveRecord(t, s, legacy, state.MainLive{})
+	registeredMain(t, s, task.Pi, "e7777777-7777-4777-8777-777777777777", legacy, cwd, time.Now())
+	unlock, err := s.LockCursor(leaseName(legacy), autoarmHolder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	out = listMains(t)
+	if !strings.Contains(row(t, out, old), " registered ") || !strings.Contains(row(t, out, "e7777777-"), " registered ") {
+		t.Errorf("legacy evidence counted:\n%s", out)
+	}
+}
+
+func TestMainListPrefersAnAvailableTranscript(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	const older, newer = "f1111111-1111-4111-8111-111111111111", "f2222222-2222-4222-8222-222222222222"
+	claudeMainIn(t, s, ".claude", cwd, older, cwd)
+	gone := claudeMainIn(t, s, ".claude2", cwd, newer, cwd)
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	out := listMains(t)
+	if !strings.Contains(row(t, out, older), " registered ") || row(t, out, newer) != "" {
+		t.Errorf("the row is not the session whose transcript exists:\n%s", out)
+	}
+	only := task.LabelOwner(cwd, "only")
+	const lone = "f3333333-3333-4333-8333-333333333333"
+	if err := os.Remove(claudeMainIn(t, s, ".claude2", cwd, lone, only)); err != nil {
+		t.Fatal(err)
+	}
+	if line := row(t, listMains(t), lone); !strings.Contains(line, " stale ") {
+		t.Errorf("a session whose transcript is gone: %q, want stale", line)
+	}
+}
+
+func TestMainListSurvivesABrokenLease(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	const id = "f4444444-4444-4444-8444-444444444444"
+	claudeMainIn(t, s, ".claude", cwd, id, cwd)
+	lock := filepath.Join(s.Dir(), "cursor-"+leaseName(cwd)+".lock")
+	if err := os.Symlink(lock, lock); err != nil {
+		t.Fatal(err)
+	}
+	if line := row(t, listMains(t), id); !strings.Contains(line, " registered ") {
+		t.Errorf("a self-referencing lease link: %q", line)
+	}
+}
+
+func TestADamagedDeliveryRecordBlocksOnlyALabel(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, owner := range []string{cwd, task.LabelOwner(cwd, "b")} {
+		if err := os.WriteFile(filepath.Join(s.Dir(), "main-news-"+state.CursorName(owner)+".json"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HRK_TEST_NEWS_COMMAND", "main")
+	launch := func(args ...string) error {
+		return exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestMainNewsHookProcess$", "--", "--exec"}, args...)...).Run()
+	}
+	if err := launch(); err != nil {
+		t.Errorf("an unlabelled Claude launch beside a damaged delivery record: %v", err)
+	}
+	if launch("--name", "b") == nil {
+		t.Error("a labelled launch ignored a damaged delivery record it cannot check")
+	}
+}
+
+func TestADefaultAccountResumeRunsWithoutTheVariable(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	// HOME is a link; the transcript was recorded under the physical path.
+	physical := filepath.Join(t.TempDir(), "real home")
+	link := filepath.Join(t.TempDir(), "home link")
+	for _, dir := range []string{".claude", ".claude2"} {
+		if err := os.MkdirAll(filepath.Join(physical, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(physical, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", physical)
+	const def, other = "f5555555-5555-4555-8555-555555555555", "f6666666-6666-4666-8666-666666666666"
+	claudeMainIn(t, s, ".claude", cwd, def, cwd)
+	claudeMainIn(t, s, ".claude2", cwd, other, task.LabelOwner(cwd, "two"))
+	t.Setenv("HOME", link)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nprintf '%s\\n' \"${CLAUDE_CONFIG_DIR-unset}\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HRK_TEST_NEWS_COMMAND", "main")
+	for _, env := range []string{filepath.Join(link, ".claude"), filepath.Join(physical, ".claude"), filepath.Join(link, ".claude2")} {
+		t.Setenv("CLAUDE_CONFIG_DIR", env)
+		out, err := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMainNewsHookProcess$", "--", "--exec", "--resume", def).Output()
+		if got := strings.TrimSpace(string(out)); err != nil || got != "unset" {
+			t.Errorf("CLAUDE_CONFIG_DIR=%s: a ~/.claude session ran with %s (%v)", env, got, err)
+		}
+		printed, err := printMain(t, "--resume", def)
+		if err != nil || !strings.Contains(printed, "'unset CLAUDE_CONFIG_DIR; ") {
+			t.Errorf("CLAUDE_CONFIG_DIR=%s: the printed ~/.claude resume keeps the variable: %s (%v)", env, printed, err)
+		}
+	}
+	// A matching shell still prints the folder, for a paste in another shell.
+	two := filepath.Join(physical, ".claude2")
+	t.Setenv("CLAUDE_CONFIG_DIR", two)
+	if printed, err := printMain(t, "--resume", other); err != nil || !strings.HasPrefix(printed, "CLAUDE_CONFIG_DIR="+harness.ShellQuote(two)+" ") {
+		t.Errorf("a printed resume in a matching shell: %s (%v)", printed, err)
 	}
 }

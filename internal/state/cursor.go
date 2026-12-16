@@ -214,8 +214,11 @@ func (s *Store) CursorHeld(name string) (held, known bool) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, true
 	}
+	if err != nil {
+		return false, false
+	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if err != nil || !ok {
+	if !ok {
 		return false, false
 	}
 	data, err := os.ReadFile("/proc/locks")

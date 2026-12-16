@@ -148,12 +148,15 @@ func validateMainSession(m MainSession) error {
 // MainLive is the process a main session runs as, recorded by hrk main
 // --exec, which keeps its PID through exec, so a later launch of the same
 // owner can tell whether that main still runs. ProcessStart guards against
-// PID reuse. Harness is the main's harness; a record written before it was
-// kept has none.
+// PID reuse. Harness is the main's harness, and SessionID or SessionFile the
+// session it started, when known; a record written before they were kept has
+// none.
 type MainLive struct {
 	PID          int          `json:"pid"`
 	ProcessStart string       `json:"processStart"`
 	Harness      task.Harness `json:"harness,omitempty"`
+	SessionID    string       `json:"sessionId,omitempty"`
+	SessionFile  string       `json:"sessionFile,omitempty"`
 }
 
 func (s *Store) mainLivePath(owner string) string {
