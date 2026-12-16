@@ -180,7 +180,14 @@ func newMainCommand() *cobra.Command {
 				}
 				owner, attachTo = recorded, recorded
 			}
-			if err := claimLabel(st, owner, false); err != nil {
+			var path string
+			if run {
+				if path, err = exec.LookPath("claude"); err != nil {
+					return fmt.Errorf("claude is not on PATH: %w", err)
+				}
+			}
+			// Claimed before the projects change, so a refused launch changes nothing.
+			if err := claimLabel(st, owner, run); err != nil {
 				return err
 			}
 			if err := attachProjects(cmd, attachTo, projects, noProjects); err != nil {
@@ -228,10 +235,6 @@ func newMainCommand() *cobra.Command {
 					runner.MainSessionIDEnv, harness.ShellQuote(sessionID), strings.Join(shown, " "))
 				return err
 			}
-			path, err := exec.LookPath(argv[0])
-			if err != nil {
-				return fmt.Errorf("claude is not on PATH: %w", err)
-			}
 			warnStalePin(cmd.ErrOrStderr(), "claude", path)
 			// Exec keeps this PID, so HRK_MAIN names the Claude process the
 			// auto re-arm hook belongs to.
@@ -246,12 +249,9 @@ func newMainCommand() *cobra.Command {
 			} else if setConfig {
 				env = withEnv(env, "CLAUDE_CONFIG_DIR", config)
 			}
-			if err := claimLabel(st, owner, true); err != nil {
-				return err
-			}
 			// Listed before Claude starts, so a main parked before its first
 			// turn is already a registered main the job can be linked to.
-			if err := recordMainLaunch(st, sessionID, transcript, owner); err != nil {
+			if err := recordMainLaunch(st, sessionID, launchTranscript(transcript), owner); err != nil {
 				return fmt.Errorf("register the main session: %w", err)
 			}
 			if channel && os.Getenv("TELEGRAM_BOT_TOKEN") == "" {
@@ -313,12 +313,6 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		// The session's recorded owner, label included, even without --name.
 		session, owner = m.Transcript, m.Owner
 	}
-	if err := claimLabel(s, owner, false); err != nil {
-		return err
-	}
-	if err := attachProjects(cmd, owner, projects, none); err != nil {
-		return err
-	}
 	var binary string
 	if run {
 		binary, err = exec.LookPath(string(spec.Harness))
@@ -330,6 +324,13 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		if err := check.Run(); err != nil {
 			return errors.New("main requires an interactive terminal on stdin and stdout")
 		}
+	}
+	// Claimed before the projects change, so a refused launch changes nothing.
+	if err := claimLabel(s, owner, run); err != nil {
+		return err
+	}
+	if err := attachProjects(cmd, owner, projects, none); err != nil {
+		return err
 	}
 	extension, prompt, err := materializeMainAssets(s.Dir(), spec.Harness)
 	if err != nil {
@@ -360,9 +361,6 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		if err == nil {
 			cleanup = func() {} // the printed command owns its reserved file
 		}
-		return err
-	}
-	if err := claimLabel(s, owner, true); err != nil {
 		return err
 	}
 	env := slices.DeleteFunc(os.Environ(), func(e string) bool {
@@ -544,10 +542,10 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner string, name
 // claimLabel refuses to launch a labelled main while a main of that owner
 // runs (see runningMain). With claim, it then records this process, which
 // exec turns into the main. The check and the claim hold the owner's own
-// lock, so of two launches at once the second sees the first. Callers check
-// first, without claim, and claim only once the launch checks passed, right
-// before exec, so a refused or failed launch never replaces the record. An
-// unlabelled owner keeps today's behaviour.
+// lock, so of two launches at once the second sees the first. Callers claim
+// once the launch checks passed and before the attached projects change, so
+// a refused launch changes neither. An unlabelled owner keeps today's
+// behaviour.
 // shortcut: a printed launch (no --exec) records no process, so only its
 // pi/omp lease shows it; have the printed shell record it if that matters.
 func claimLabel(s *state.Store, owner string, claim bool) error {
@@ -574,8 +572,9 @@ func claimLabel(s *state.Store, owner string, claim bool) error {
 	return s.RecordMainLive(owner, state.MainLive{PID: os.Getpid(), ProcessStart: start})
 }
 
-// runningMain is the PID of a main of owner that runs now, or 0: the one hrk main --exec recorded, or a pi or omp main whose delivery
-// lease names a running process. A record of a process that is gone is
+// runningMain is the PID of a main of owner that runs now, or 0: the one
+// hrk main --exec recorded, or a pi or omp main whose delivery lease names a
+// running process. A record of a process that is gone is
 // ignored. It only reads.
 func runningMain(s *state.Store, owner string) (int, error) {
 	live, ok, err := s.ReadMainLive(owner)
@@ -732,7 +731,7 @@ func mainClaudeConfig(stderr io.Writer, s *state.Store, explicit, transcript, id
 		}
 		// A folder renamed since keeps the user's choice; any other error
 		// is shown, never taken for a missing session.
-		if _, err := os.Stat(transcript); errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Stat(transcript); missing(err) {
 			transcript = ""
 		} else if err != nil {
 			return "", false, fmt.Errorf("main session %s: read its recorded transcript: %w", id, err)
@@ -855,6 +854,19 @@ func attachProjects(cmd *cobra.Command, owner string, projects []string, none bo
 	}
 	_, err = fmt.Fprintf(cmd.ErrOrStderr(), "attached projects: %s (hrk main --project replaces them, --no-projects clears them)\n", list)
 	return err
+}
+
+// launchTranscript is the transcript path a resume named, to record before
+// Claude starts: only a file that exists in a config folder's projects, so a
+// mistyped or outdated path, or a copy elsewhere, keeps the recorded one.
+func launchTranscript(path string) string {
+	if path == "" || claudeConfigOf(path) == "" {
+		return ""
+	}
+	if _, err := os.Stat(path); err != nil {
+		return ""
+	}
+	return path
 }
 
 // recordMainLaunch lists the session of a main about to start, with its owner.

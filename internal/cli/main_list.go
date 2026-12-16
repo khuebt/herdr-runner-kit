@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -42,15 +43,18 @@ func runMainList(cmd *cobra.Command, all bool) error {
 		return err
 	}
 	s := state.OpenForRead(dir)
-	sessions, err := s.ReadMainSessions()
-	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", err)
+	sessions, readErr := s.ReadMainSessions()
+	if readErr != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", readErr)
 	}
 	if !all {
 		owner, _ := runner.MainOwner(s, os.Getenv)
 		sessions = repositoryMains(s, sessions, task.OwnerRoot(cmp.Or(owner, folderOwner(cmd))))
 	}
 	mains := mainRows(sessions)
+	if len(mains) == 0 && readErr != nil {
+		return readErr
+	}
 	if len(mains) == 0 {
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), "no main session is registered here; hrk main list --all lists every one")
 		return err
@@ -94,17 +98,17 @@ func mainRows(sessions []state.MainSession) []mainRow {
 	}
 	var out []mainRow
 	for _, g := range groups {
-		out = append(out, pickMainRows(g)...)
+		out = append(out, pickMainRow(g))
 	}
 	return out
 }
 
-// pickMainRows picks the row of one main's sessions, oldest first, without
+// pickMainRow picks the row of one main's sessions, oldest first, without
 // taking any lock: the newest whose transcript is there, else the newest
 // with a transcript at all, stale because it is gone, else the newest, a
 // launch before its first turn, which has none yet. A transcript that cannot
 // be read for another reason than being gone is not stale.
-func pickMainRows(sessions []state.MainSession) []mainRow {
+func pickMainRow(sessions []state.MainSession) mainRow {
 	newest := func(keep func(state.MainSession) bool) (state.MainSession, bool) {
 		for _, m := range slices.Backward(sessions) {
 			if keep(m) {
@@ -115,15 +119,21 @@ func pickMainRows(sessions []state.MainSession) []mainRow {
 	}
 	there := func(m state.MainSession) bool {
 		_, err := os.Stat(m.Transcript)
-		return m.Transcript != "" && !errors.Is(err, fs.ErrNotExist)
+		return m.Transcript != "" && !missing(err)
 	}
 	if m, ok := newest(there); ok {
-		return []mainRow{{m, "registered"}}
+		return mainRow{m, "registered"}
 	}
 	if m, ok := newest(func(m state.MainSession) bool { return m.Transcript != "" }); ok {
-		return []mainRow{{m, "stale"}}
+		return mainRow{m, "stale"}
 	}
-	return []mainRow{{sessions[len(sessions)-1], "registered"}}
+	return mainRow{sessions[len(sessions)-1], "registered"}
+}
+
+// missing reports whether err says a path is gone: it does not exist, or a
+// folder on its way is now a file.
+func missing(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // repositoryMains keeps the mains of root, labelled or not, and those of the

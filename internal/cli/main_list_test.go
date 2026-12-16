@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -554,5 +555,99 @@ func TestMainResumeByPathRecordsTheTranscript(t *testing.T) {
 	}
 	if line := strings.Join(strings.Fields(row(t, listMains(t), id)), " "); !strings.Contains(line, " ~/.claude3 ") {
 		t.Errorf("row %q, want the config folder used", line)
+	}
+}
+
+func TestAResumeByAWrongPathKeepsTheRecordedTranscript(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	home, _ := os.UserHomeDir()
+	const id = "ef000000-0000-4000-8000-000000000001"
+	recorded := claudeMainIn(t, s, ".claude2", cwd, id, cwd)
+	backup := filepath.Join(home, "bak", id+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backup, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HRK_TEST_NEWS_COMMAND", "main")
+	for _, path := range []string{filepath.Join(home, ".claude3", "projects", claudeProjectDir(cwd), id+".jsonl"), backup} {
+		_ = exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMainNewsHookProcess$", "--", "--exec", "--resume", path).Run()
+		sessions, err := s.ClaudeMainSessions()
+		if err != nil || len(sessions) != 1 || sessions[0].Transcript != recorded {
+			t.Errorf("--resume %s: registered %+v (%v), want %s kept", path, sessions, err, recorded)
+		}
+	}
+	if line := strings.Join(strings.Fields(row(t, listMains(t), id)), " "); !strings.Contains(line, " ~/.claude2 ") || strings.Contains(line, "inferred") {
+		t.Errorf("row %q", line)
+	}
+	if out, err := printMain(t, "--resume"); err != nil || !strings.HasSuffix(out, " --resume "+id+"\n") {
+		t.Errorf("--resume: %s %v", out, err)
+	}
+}
+
+func TestAConfigFolderReplacedByAFileIsMissing(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	home, _ := os.UserHomeDir()
+	const id = "ef000000-0000-4000-8000-000000000002"
+	claudeMainIn(t, s, ".claude5", cwd, id, cwd)
+	if err := os.RemoveAll(filepath.Join(home, ".claude5")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude5"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := states(t); got[id[:8]] != "stale" {
+		t.Errorf("states %v, want stale", got)
+	}
+	if _, err := printMain(t, "--resume", id); err != nil {
+		t.Errorf("resume of a session whose folder is now a file: %v", err)
+	}
+}
+
+func TestARefusedLabelLaunchKeepsTheWinnersProjects(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	owner := task.LabelOwner(cwd, "r")
+	for _, name := range []string{"s1", "s2"} {
+		if _, err := s.ReserveProject(name, filepath.Join(t.TempDir(), name)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CommitProject(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetMainProjects(owner, []string{"s1"}); err != nil {
+		t.Fatal(err)
+	}
+	liveRecord(t, s, owner)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HRK_TEST_NEWS_COMMAND", "main")
+	if exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMainNewsHookProcess$", "--", "--exec", "--name", "r", "--project", "s2").Run() == nil {
+		t.Fatal("a second launch of a running label succeeded")
+	}
+	if got := s.MainProjects(owner); !slices.Equal(got, []string{"s1"}) {
+		t.Errorf("the refused launch changed the projects to %v", got)
+	}
+}
+
+func TestMainListFailsOnAnUnreadableRegistry(t *testing.T) {
+	s := mainLaunchEnv(t)
+	if err := os.Mkdir(filepath.Join(s.Dir(), "main-sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := printMain(t, "list"); err == nil {
+		t.Error("a registry that cannot be read listed nothing and succeeded")
 	}
 }
