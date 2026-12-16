@@ -454,15 +454,13 @@ func TestAutoarmTakesTheLeaseWhenTheAskedHookIsGone(t *testing.T) {
 	h1 := startHookProcess(t, r)
 	waitLease(t, r, h1.cmd.Process.Pid)
 	pid := h1.cmd.Process.Pid
-	// The older hook dies between the lock try and the check of its process.
+	// The older hook dies between the lock try and the check of its process,
+	// which then reads as a zombie while its other threads still hold the
+	// lease for some milliseconds; signalHook gives up on it the same way.
 	stubHandOver(t, func() bool {
 		_ = h1.cmd.Process.Kill()
-		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-			if start, err := wait.ProcessStart(pid); err == nil && start == "" {
-				break
-			}
-		}
-		return signalHook(t.Context(), pid, syscall.SIGUSR2)
+		waitUntil(t, "the killed hook", func() bool { return processGone(pid) })
+		return false
 	})
 	h2 := startHook(t, r)
 	waitLease(t, r, os.Getpid())
@@ -602,14 +600,16 @@ func TestAutoarmServesOnWhenTheHookThatAskedDies(t *testing.T) {
 
 func TestAutoarmServesOnWhenTheHookThatAskedGivesUp(t *testing.T) {
 	stubHandOver(t, func() bool { return false })
+	var asker *testHook
 	h1, r, a := askedThenAlone(t, func(r *runner.Runner, pid int) {
 		handOverAutoarm = func(ctx context.Context, _ int) bool { return signalHook(ctx, pid, syscall.SIGUSR2) }
-		ctx, cancel := context.WithTimeout(t.Context(), 700*time.Millisecond)
-		defer cancel()
-		if reason := autoarm(ctx, r, "/repo", &strings.Builder{}); reason != "timeout" {
-			t.Errorf("asking hook: %s", reason)
-		}
+		asker = startHook(t, r)
 	})
+	// The asking hook times out once its request is pending.
+	asker.stop(context.DeadlineExceeded)
+	if reason := receive(t, "the asking hook", asker.reason); reason != "timeout" {
+		t.Fatalf("asking hook: %s", reason)
+	}
 	if err := h1.cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}

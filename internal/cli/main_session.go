@@ -1169,10 +1169,12 @@ func autoarmServing(ctx context.Context, r *runner.Runner, owner string, stderr 
 // takeLease takes the lock of the hook that serves owner. When another hook
 // holds it, that hook is asked to hand over and exit, and the lock is
 // retried until the kernel releases it, which also happens when that hook
-// dies, or until ctx ends. A holder that cannot be asked, because it is not
-// a Stop hook or already gone, keeps the lease unless it let go meanwhile,
-// and the error says it is held. The lock is not the one hooks of earlier
-// versions took only when idle, so such a hook never holds it.
+// dies, or until ctx ends. A holder that is gone is waited for the same
+// way: its process reads as exited while its other threads still hold the
+// lock for some milliseconds. A live holder that cannot be asked, because it
+// is not a Stop hook, keeps the lease unless it let go meanwhile, and the
+// error says it is held. The lock is not the one hooks of earlier versions
+// took only when idle, so such a hook never holds it.
 func takeLease(ctx context.Context, s *state.Store, owner string) (func(), error) {
 	name := leaseName(owner)
 	asked := 0
@@ -1184,7 +1186,7 @@ func takeLease(ctx context.Context, s *state.Store, owner string) (func(), error
 		}
 		// A holder that has not written its PID yet is asked once it has.
 		if held.PID > 0 && held.PID != asked {
-			if !handOverAutoarm(ctx, held.PID) {
+			if !handOverAutoarm(ctx, held.PID) && !processGone(held.PID) {
 				return s.LockCursor(name, autoarmHolder)
 			}
 			asked = held.PID
@@ -1195,6 +1197,12 @@ func takeLease(ctx context.Context, s *state.Store, owner string) (func(), error
 		case <-time.After(promptNewsLockPoll):
 		}
 	}
+}
+
+// processGone reports whether pid has exited or is a zombie.
+func processGone(pid int) bool {
+	start, err := wait.ProcessStart(pid)
+	return err == nil && start == ""
 }
 
 // leaseName names the lock of the hook that serves owner.
