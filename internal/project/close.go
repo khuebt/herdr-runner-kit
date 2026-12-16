@@ -308,7 +308,7 @@ func FinishMilestone(ctx context.Context, s *state.Store, p state.Project, id st
 		}
 	}
 	var notes, tip string
-	if d.Merged, notes, tip, err = findMerge(ctx, p.Path, id, d.Branch, d.DefaultBranch, o.MergedCommit, m.Released); err != nil {
+	if d.Merged, notes, tip, err = findMerge(ctx, p.Path, id, d.Branch, d.DefaultBranch, o.MergedCommit, m.Released, o.External); err != nil {
 		return Finished{}, err
 	}
 	// A hand-made tag on the merged commit itself is accepted as the tag.
@@ -491,12 +491,18 @@ var commitID = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 // still found locally or on origin, and none of the earlier releases of
 // the milestone, which released lists, so a release merged before a
 // reopen never passes for a new one. A release found only on origin's
-// default branch asks for a pull.
-func findMerge(ctx context.Context, root, id, branch, def, merged string, released []string) (commit, notes, tip string, err error) {
+// default branch asks for a pull. With external, the release was merged
+// outside the runner chain: only merged and its notes count, never the
+// release branch.
+func findMerge(ctx context.Context, root, id, branch, def, merged string, released []string, external bool) (commit, notes, tip string, err error) {
 	path := ReleaseNotesPath(id)
 	// The notes at the tip of the release branch, locally and on origin.
 	var tipNotes []string
-	for _, ref := range []string{"refs/heads/" + branch, "refs/remotes/origin/" + branch} {
+	refs := []string{"refs/heads/" + branch, "refs/remotes/origin/" + branch}
+	if external {
+		refs = nil
+	}
+	for _, ref := range refs {
 		c, err := git(ctx, root, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 		if err != nil {
 			continue
@@ -555,6 +561,10 @@ func findMerge(ctx context.Context, root, id, branch, def, merged string, releas
 		}
 	}
 	if slices.Contains(released, notes) {
+		if external {
+			return "", "", "", fmt.Errorf("the release notes in %s are those of a release of %s merged before it was reopened, not a new release; merge new release notes into %s, then pass that commit with --merged-commit <sha>",
+				source, id, def)
+		}
 		return "", "", "", fmt.Errorf("the release notes in %s are those of a release of %s merged before it was reopened, not a new release; prepare one with hrk project milestone close %s, merge it, then run done again",
 			source, id, id)
 	}
