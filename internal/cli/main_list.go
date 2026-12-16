@@ -26,7 +26,8 @@ const mainListHelp = "hrk main list prints a row for each main the kit knows, it
 	"that can be resumed: the folder it runs in, its --name label, its agent, the Claude config " +
 	"folder its transcript is in, the start of its session id, its last activity, its state and " +
 	"the command that resumes it. registered means the kit knows the session and its transcript " +
-	"is there; stale means the recorded transcript or its folder is gone (pass the new folder " +
+	"is there, or not recorded yet: a main's transcript, and so its config folder and activity, " +
+	"show after its first turn; stale means the recorded transcript or its folder is gone (pass the new folder " +
 	"with --claude-config, or the transcript's path). The column does not tell whether a session " +
 	"is open in some terminal: hrk doctor, run inside a pane, tells whether that pane's main " +
 	"gets its news. A folder marked (inferred) was read back from the transcript path and may " +
@@ -44,16 +45,16 @@ func runMainList(cmd *cobra.Command, all bool) error {
 	}
 	s := state.OpenForRead(dir)
 	sessions, readErr := s.ReadMainSessions()
-	if readErr != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", readErr)
-	}
 	if !all {
 		owner, _ := runner.MainOwner(s, os.Getenv)
 		sessions = repositoryMains(s, sessions, task.OwnerRoot(cmp.Or(owner, folderOwner(cmd))))
 	}
 	mains := mainRows(sessions)
-	if len(mains) == 0 && readErr != nil {
-		return readErr
+	if readErr != nil {
+		if len(mains) == 0 {
+			return readErr
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", readErr)
 	}
 	if len(mains) == 0 {
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), "no main session is registered here; hrk main list --all lists every one")

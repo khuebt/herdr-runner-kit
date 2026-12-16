@@ -527,7 +527,9 @@ func TestMainResumeShowsAnUnreadableTranscript(t *testing.T) {
 	}
 }
 
-func TestMainResumeByPathRecordsTheTranscript(t *testing.T) {
+// A launch records no transcript: the path is used for the config folder,
+// and only the Stop hook after a real turn records it.
+func TestMainResumeByPathRecordsNoTranscript(t *testing.T) {
 	s := mainLaunchEnv(t)
 	cwd, _ := os.Getwd()
 	home, _ := os.UserHomeDir()
@@ -550,11 +552,8 @@ func TestMainResumeByPathRecordsTheTranscript(t *testing.T) {
 		t.Fatalf("resume by path ran Claude with %s (%v)", got, err)
 	}
 	sessions, err := s.ClaudeMainSessions()
-	if err != nil || len(sessions) != 1 || sessions[0].Transcript != transcript {
-		t.Fatalf("registered %+v (%v), want the transcript", sessions, err)
-	}
-	if line := strings.Join(strings.Fields(row(t, listMains(t), id)), " "); !strings.Contains(line, " ~/.claude3 ") {
-		t.Errorf("row %q, want the config folder used", line)
+	if err != nil || len(sessions) != 1 || sessions[0].ID != id || sessions[0].Transcript != "" {
+		t.Fatalf("registered %+v (%v), want the session without a transcript", sessions, err)
 	}
 }
 
@@ -577,7 +576,25 @@ func TestAResumeByAWrongPathKeepsTheRecordedTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HRK_TEST_NEWS_COMMAND", "main")
-	for _, path := range []string{filepath.Join(home, ".claude3", "projects", claudeProjectDir(cwd), id+".jsonl"), backup} {
+	in := func(config string) string {
+		return filepath.Join(home, config, "projects", claudeProjectDir(cwd), id+".jsonl")
+	}
+	for _, p := range []string{in(".claude4"), in(".claude6"), in(".claude7")} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(in(".claude4"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(in(".claude6"), []byte("{}\n"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(in(".claude7"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Missing, a copy outside projects, empty, unreadable and a directory.
+	for _, path := range []string{in(".claude3"), backup, in(".claude4"), in(".claude6"), in(".claude7")} {
 		_ = exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMainNewsHookProcess$", "--", "--exec", "--resume", path).Run()
 		sessions, err := s.ClaudeMainSessions()
 		if err != nil || len(sessions) != 1 || sessions[0].Transcript != recorded {
@@ -649,5 +666,41 @@ func TestMainListFailsOnAnUnreadableRegistry(t *testing.T) {
 	}
 	if _, err := printMain(t, "list"); err == nil {
 		t.Error("a registry that cannot be read listed nothing and succeeded")
+	}
+}
+
+// The label is claimed before the projects change: a launch whose project
+// cannot be attached has already recorded its process.
+func TestALabelIsClaimedBeforeTheProjectsChange(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	owner := task.LabelOwner(cwd, "r")
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HRK_TEST_NEWS_COMMAND", "main")
+	if exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMainNewsHookProcess$", "--", "--exec", "--name", "r", "--project", "no-such-project").Run() == nil {
+		t.Fatal("a launch with an unknown project succeeded")
+	}
+	if _, ok, err := s.ReadMainLive(owner); err != nil || !ok {
+		t.Errorf("the label was not claimed before the projects were attached (%v)", err)
+	}
+}
+
+func TestMainListPrintsARegistryErrorOnce(t *testing.T) {
+	s := mainLaunchEnv(t)
+	if err := os.Mkdir(filepath.Join(s.Dir(), "main-sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	cmd := newMainCommand()
+	cmd.SetArgs([]string{"list"})
+	cmd.SetOut(&strings.Builder{})
+	cmd.SetErr(&stderr)
+	cmd.SilenceErrors = true
+	if err := cmd.Execute(); err == nil || strings.Contains(stderr.String(), err.Error()) {
+		t.Errorf("error %v, stderr %q: want the error returned once", err, stderr.String())
 	}
 }

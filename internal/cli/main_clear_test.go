@@ -27,7 +27,7 @@ func clearedMainEnv(t *testing.T, launchID string) (*state.Store, string) {
 	t.Setenv(runner.MainSessionIDEnv, launchID)
 	t.Setenv(runner.MainOwnerEnv, owner)
 	t.Setenv(mainNewsHarnessEnv, "claude")
-	if err := recordMainLaunch(s, launchID, "", owner); err != nil {
+	if err := recordMainLaunch(s, launchID, owner); err != nil {
 		t.Fatal(err)
 	}
 	return s, owner

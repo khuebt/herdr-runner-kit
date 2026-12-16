@@ -251,7 +251,7 @@ func newMainCommand() *cobra.Command {
 			}
 			// Listed before Claude starts, so a main parked before its first
 			// turn is already a registered main the job can be linked to.
-			if err := recordMainLaunch(st, sessionID, launchTranscript(transcript), owner); err != nil {
+			if err := recordMainLaunch(st, sessionID, owner); err != nil {
 				return fmt.Errorf("register the main session: %w", err)
 			}
 			if channel && os.Getenv("TELEGRAM_BOT_TOKEN") == "" {
@@ -856,31 +856,18 @@ func attachProjects(cmd *cobra.Command, owner string, projects []string, none bo
 	return err
 }
 
-// launchTranscript is the transcript path a resume named, to record before
-// Claude starts: only a file that exists in a config folder's projects, so a
-// mistyped or outdated path, or a copy elsewhere, keeps the recorded one.
-func launchTranscript(path string) string {
-	if path == "" || claudeConfigOf(path) == "" {
-		return ""
-	}
-	if _, err := os.Stat(path); err != nil {
-		return ""
-	}
-	return path
-}
-
 // recordMainLaunch lists the session of a main about to start, with its owner.
 // An id that is not known yet (a resume by name) is left to the hooks. A
 // resumed session keeps the owner its tasks already report to, whatever
-// folder it is resumed from. transcript, the path a resume named, is
-// recorded with it; "" keeps the one recorded before.
-func recordMainLaunch(s *state.Store, sessionID, transcript, owner string) error {
+// folder it is resumed from. The transcript is left to the Stop hook after a
+// real turn, so a resume by a wrong or unreadable path never replaces it.
+func recordMainLaunch(s *state.Store, sessionID, owner string) error {
 	if recorded, err := s.LookupMainSessionOwner(sessionID); err != nil {
 		return err
 	} else if recorded != "" {
 		owner = ""
 	}
-	return s.RecordMainTranscript(sessionID, transcript, owner)
+	return s.RecordMainTranscript(sessionID, "", owner)
 }
 
 // withEnv sets key in env, dropping earlier entries: exec does not dedupe,
