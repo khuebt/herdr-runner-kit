@@ -25,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/khuebt/herdr-runner-kit/internal/fsutil"
 	"github.com/khuebt/herdr-runner-kit/internal/harness"
@@ -49,11 +50,11 @@ const mainSettings = `{"enabledPlugins":{"` + telegramPlugin + `":true}}`
 var claudeSessionUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 func newMainCommand() *cobra.Command {
-	var run, resume, noProjects, withTelegram bool
+	var run, resume, noProjects, withTelegram, all bool
 	var projects []string
-	var agent, name string
+	var agent, name, claudeConfig string
 	cmd := &cobra.Command{
-		Use:   "main [--resume [<session-id-or-file>]]",
+		Use:   "main [--resume [<session-id-or-file>]] | main list [--all]",
 		Short: "Print, or run, the main session (Claude by default)",
 		Long: "main prints the command that starts the main Claude Code session with the " +
 			"Telegram channel and the main-agent skill in its system prompt. With --exec it " +
@@ -81,9 +82,27 @@ func newMainCommand() *cobra.Command {
 			"outgoing Telegram only; incoming Telegram is unsupported. Authenticate the " +
 			"selected runtime first. Bare agents use runtime defaults; model and effort " +
 			"use harness:model:effort. Resume accepts only registered sessions of the " +
-			"same harness, owner and working directory; it never opens a session picker.",
+			"same harness, owner and working directory; it never opens a session picker. " +
+			"A resumed Claude session runs under the config folder its recorded transcript is in, " +
+			"whatever CLAUDE_CONFIG_DIR the shell has; a --claude-config that names another folder is refused, unless that folder holds the same transcript (a linked projects folder). " +
+			"hrk main list shows every main with the command that resumes it. " + mainListHelp,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 && args[0] == "list" && !resume {
+				var other []string
+				cmd.Flags().Visit(func(f *pflag.Flag) {
+					if f.Name != "all" {
+						other = append(other, "--"+f.Name)
+					}
+				})
+				if len(other) > 0 {
+					return fmt.Errorf("hrk main list takes only --all, not %s", strings.Join(other, " "))
+				}
+				return runMainList(cmd, all)
+			}
+			if all {
+				return errors.New("--all goes with hrk main list")
+			}
 			if len(args) > 0 && !resume {
 				return errors.New("a session id needs --resume")
 			}
@@ -98,9 +117,12 @@ func newMainCommand() *cobra.Command {
 				if withTelegram {
 					return errors.New("--telegram starts the Telegram channel of a Claude main; pi and omp mains have none")
 				}
+				if claudeConfig != "" {
+					return errors.New("--claude-config picks the config folder of a Claude main; pi and omp mains have none")
+				}
 				return runExtensionMain(cmd, spec, args, run, resume, projects, noProjects, name)
 			}
-			var sessionID string
+			var sessionID, transcript string
 			var session []string
 			if resume {
 				id, err := resumeID(args, func() string { return paneSession(cmd.Context()) }, name)
@@ -111,6 +133,7 @@ func newMainCommand() *cobra.Command {
 				// Claude also accepts names and an absolute transcript path.
 				// Names have no known ID until Claude resolves them.
 				if filepath.IsAbs(id) && filepath.Ext(id) == ".jsonl" {
+					transcript = id
 					id = strings.TrimSuffix(filepath.Base(id), ".jsonl")
 				}
 				if claudeSessionUUID.MatchString(id) {
@@ -141,6 +164,10 @@ func newMainCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			config, setConfig, err := mainClaudeConfig(cmd.ErrOrStderr(), st, claudeConfig, transcript, sessionID)
+			if err != nil {
+				return err
+			}
 			// A resumed session keeps the owner it was recorded with, label
 			// included, so its env matches what its hooks serve.
 			recorded, err := st.LookupMainSessionOwner(sessionID)
@@ -153,6 +180,13 @@ func newMainCommand() *cobra.Command {
 				}
 				owner, attachTo = recorded, recorded
 			}
+			var path string
+			if run {
+				if path, err = exec.LookPath("claude"); err != nil {
+					return fmt.Errorf("claude is not on PATH: %w", err)
+				}
+			}
+			// Claimed before the projects change, so a refused launch changes nothing.
 			if err := claimLabel(st, owner, run); err != nil {
 				return err
 			}
@@ -170,7 +204,11 @@ func newMainCommand() *cobra.Command {
 				argv = append(argv, "--settings", mainSettings, "--channels", telegramChannel)
 			}
 			argv = append(argv, harness.MainArgs(spec, "", "", "")[1:]...)
-			targets, err := claudeConfigs(nil)
+			var dirs []string
+			if setConfig {
+				dirs = []string{cmp.Or(config, "~/.claude")}
+			}
+			targets, err := claudeConfigs(dirs)
 			if err != nil {
 				return err
 			}
@@ -182,18 +220,20 @@ func newMainCommand() *cobra.Command {
 			}
 			argv = append(argv, session...)
 			if !run {
-				shown := append([]string{"sh", "-c", `export HRK_MAIN=$$; exec "$@"`, "hrk-main"}, argv...)
+				prefix, script := "", `export HRK_MAIN=$$; exec "$@"`
+				if setConfig && config == "" {
+					script = "unset CLAUDE_CONFIG_DIR; " + script
+				} else if setConfig {
+					prefix = "CLAUDE_CONFIG_DIR=" + harness.ShellQuote(config) + " "
+				}
+				shown := append([]string{"sh", "-c", script, "hrk-main"}, argv...)
 				for i := range shown {
 					shown[i] = harness.ShellQuote(shown[i])
 				}
-				_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s=%s %s=%s %s=%s %s\n",
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "%s%s=%s %s=%s %s=%s %s\n", prefix,
 					runner.MainOwnerEnv, harness.ShellQuote(owner), mainNewsHarnessEnv, spec.Harness,
 					runner.MainSessionIDEnv, harness.ShellQuote(sessionID), strings.Join(shown, " "))
 				return err
-			}
-			path, err := exec.LookPath(argv[0])
-			if err != nil {
-				return fmt.Errorf("claude is not on PATH: %w", err)
 			}
 			warnStalePin(cmd.ErrOrStderr(), "claude", path)
 			// Exec keeps this PID, so HRK_MAIN names the Claude process the
@@ -204,6 +244,11 @@ func newMainCommand() *cobra.Command {
 			env = withEnv(env, runner.MainOwnerEnv, owner)
 			env = withEnv(env, mainNewsHarnessEnv, string(spec.Harness))
 			env = withEnv(env, runner.MainSessionIDEnv, sessionID)
+			if setConfig && config == "" {
+				env = slices.DeleteFunc(env, func(e string) bool { return strings.HasPrefix(e, "CLAUDE_CONFIG_DIR=") })
+			} else if setConfig {
+				env = withEnv(env, "CLAUDE_CONFIG_DIR", config)
+			}
 			// Listed before Claude starts, so a main parked before its first
 			// turn is already a registered main the job can be linked to.
 			if err := recordMainLaunch(st, sessionID, owner); err != nil {
@@ -211,7 +256,8 @@ func newMainCommand() *cobra.Command {
 			}
 			if channel && os.Getenv("TELEGRAM_BOT_TOKEN") == "" {
 				if cfg, err := loadConfig(); err == nil {
-					if creds, err := telegram.Resolve(cfg.Telegram, os.Getenv); err == nil {
+					// The plugin's token is in the folder Claude starts in.
+					if creds, err := telegram.Resolve(cfg.Telegram, claudeGetenv(os.Getenv, config, setConfig)); err == nil {
 						env = withEnv(env, "TELEGRAM_BOT_TOKEN", creds.Token)
 					}
 				}
@@ -226,7 +272,9 @@ func newMainCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&noProjects, "no-projects", false, "clear the attached projects")
 	cmd.Flags().StringVar(&name, "name", "", "label of another main of the same repository, such as review: the main gets only the news of the runners it spawns and of the projects --project attaches to it")
 	cmd.Flags().BoolVar(&withTelegram, "telegram", false, "start the Telegram channel in a labelled Claude main too, which starts without it; run it in one main per bot")
+	cmd.Flags().StringVar(&claudeConfig, "claude-config", "", "Claude config folder of the main, as a path or a name such as claude2 for ~/.claude2; a resumed session's own folder is taken without it")
 	cmd.MarkFlagsMutuallyExclusive("project", "no-projects")
+	cmd.Flags().BoolVar(&all, "all", false, "with list: list the mains of every owner")
 	cmd.AddCommand(newMainNewsCommand())
 	return cmd
 }
@@ -265,12 +313,6 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		// The session's recorded owner, label included, even without --name.
 		session, owner = m.Transcript, m.Owner
 	}
-	if err := claimLabel(s, owner, run); err != nil {
-		return err
-	}
-	if err := attachProjects(cmd, owner, projects, none); err != nil {
-		return err
-	}
 	var binary string
 	if run {
 		binary, err = exec.LookPath(string(spec.Harness))
@@ -282,6 +324,13 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		if err := check.Run(); err != nil {
 			return errors.New("main requires an interactive terminal on stdin and stdout")
 		}
+	}
+	// Claimed before the projects change, so a refused launch changes nothing.
+	if err := claimLabel(s, owner, run); err != nil {
+		return err
+	}
+	if err := attachProjects(cmd, owner, projects, none); err != nil {
+		return err
 	}
 	extension, prompt, err := materializeMainAssets(s.Dir(), spec.Harness)
 	if err != nil {
@@ -491,12 +540,12 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner string, name
 }
 
 // claimLabel refuses to launch a labelled main while a main of that owner
-// runs: one hrk main --exec recorded, or a pi or omp main whose delivery
-// lease names a running process. A record of a process that is gone is
-// ignored. With claim, it then records this process, which exec turns into
-// the main. The check and the claim hold the owner's own lock, so of two
-// launches at once the second sees the first. An unlabelled owner keeps
-// today's behaviour.
+// runs (see runningMain). With claim, it then records this process, which
+// exec turns into the main. The check and the claim hold the owner's own
+// lock, so of two launches at once the second sees the first. Callers claim
+// once the launch checks passed and before the attached projects change, so
+// a refused launch changes neither. An unlabelled owner keeps today's
+// behaviour.
 // shortcut: a printed launch (no --exec) records no process, so only its
 // pi/omp lease shows it; have the printed shell record it if that matters.
 func claimLabel(s *state.Store, owner string, claim bool) error {
@@ -508,32 +557,9 @@ func claimLabel(s *state.Store, owner string, claim bool) error {
 		return err
 	}
 	defer unlock()
-	pid := 0
-	live, ok, err := s.ReadMainLive(owner)
-	if err != nil {
+	if pid, err := runningMain(s, owner); err != nil {
 		return err
-	}
-	if ok {
-		if alive, err := processAlive(live.PID, live.ProcessStart); err != nil {
-			return err
-		} else if alive {
-			pid = live.PID
-		}
-	}
-	if pid == 0 {
-		n, err := s.ReadMainNews(owner)
-		if err != nil {
-			return err
-		}
-		if n != nil && n.Lease != nil {
-			if alive, err := processAlive(n.Lease.PID, n.Lease.ProcessStart); err != nil {
-				return err
-			} else if alive {
-				pid = n.Lease.PID
-			}
-		}
-	}
-	if pid != 0 {
+	} else if pid != 0 {
 		return fmt.Errorf("main %s is already running (pid %d); pick another --name", owner, pid)
 	}
 	if !claim {
@@ -544,6 +570,30 @@ func claimLabel(s *state.Store, owner string, claim bool) error {
 		return err
 	}
 	return s.RecordMainLive(owner, state.MainLive{PID: os.Getpid(), ProcessStart: start})
+}
+
+// runningMain is the PID of a main of owner that runs now, or 0: the one
+// hrk main --exec recorded, or a pi or omp main whose delivery lease names a
+// running process. A record of a process that is gone is
+// ignored. It only reads.
+func runningMain(s *state.Store, owner string) (int, error) {
+	live, ok, err := s.ReadMainLive(owner)
+	if err != nil {
+		return 0, err
+	}
+	if ok {
+		if alive, err := processAlive(live.PID, live.ProcessStart); err != nil || alive {
+			return live.PID, err
+		}
+	}
+	n, err := s.ReadMainNews(owner)
+	if err != nil || n == nil || n.Lease == nil {
+		return 0, err
+	}
+	if alive, err := processAlive(n.Lease.PID, n.Lease.ProcessStart); err != nil || alive {
+		return n.Lease.PID, err
+	}
+	return 0, nil
 }
 
 // processAlive reports whether pid still runs as the process that started at
@@ -620,15 +670,9 @@ func paneSession(ctx context.Context) string {
 // newestMainSession returns the newest of sessions whose transcript lives in
 // the Claude project folder of dir, of owner when it is not empty, or "".
 // Without owner, sessions of several labels there are refused with their
-// list. Claude names that folder after dir with every character but letters
-// and digits turned into a dash.
+// list.
 func newestMainSession(sessions []state.MainSession, dir, owner string) (string, error) {
-	name := strings.Map(func(r rune) rune {
-		if r < utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
-			return r
-		}
-		return '-'
-	}, dir)
+	name := claudeProjectDir(dir)
 	id := ""
 	var labels []string
 	for _, m := range slices.Backward(sessions) {
@@ -646,6 +690,138 @@ func newestMainSession(sessions []state.MainSession, dir, owner string) (string,
 		return "", fmt.Errorf("main sessions of %s have several labels: %s; pass --name <label>, or the session id", dir, labelList(labels))
 	}
 	return id, nil
+}
+
+// claudeProjectDir is the name of the Claude project folder of dir: dir with
+// every character but letters and digits turned into a dash.
+func claudeProjectDir(dir string) string {
+	return strings.Map(func(r rune) rune {
+		if r < utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			return r
+		}
+		return '-'
+	}, dir)
+}
+
+// mainClaudeConfig is the config folder a Claude main runs under, as
+// CLAUDE_CONFIG_DIR takes it ("" for ~/.claude), and whether it replaces the
+// environment's. explicit is --claude-config. The transcript of a resumed
+// session, transcript or else the one recorded for id, names the folder that
+// holds the session: it replaces the environment's, and an explicit folder
+// that contradicts it is refused, since Claude would not find the session
+// there.
+func mainClaudeConfig(stderr io.Writer, s *state.Store, explicit, transcript, id string) (string, bool, error) {
+	config, set := "", explicit != ""
+	if set {
+		var err error
+		if config, err = runner.ClaudeConfigDir(explicit); err != nil {
+			return "", false, err
+		}
+		config = defaultClaudeConfig(config)
+	}
+	if transcript == "" && id != "" {
+		sessions, err := s.ClaudeMainSessions()
+		if err != nil {
+			return "", false, err
+		}
+		for _, m := range sessions {
+			if m.ID == id {
+				transcript = m.Transcript
+			}
+		}
+		// A folder renamed since keeps the user's choice; any other error
+		// is shown, never taken for a missing session.
+		if _, err := os.Stat(transcript); missing(err) {
+			transcript = ""
+		} else if err != nil {
+			return "", false, fmt.Errorf("main session %s: read its recorded transcript: %w", id, err)
+		}
+	}
+	folder := claudeConfigOf(transcript)
+	if folder == "" {
+		return config, set, nil
+	}
+	recorded := defaultClaudeConfig(folder)
+	if set {
+		if !sameClaudeConfig(config, recorded) && !holdsTranscript(config, folder, transcript) {
+			return "", false, fmt.Errorf("main session %s is recorded under %s, but --claude-config names %s, where Claude would not find it; drop --claude-config, or pass %s",
+				id, folder, cmp.Or(config, "~/.claude"), folder)
+		}
+		return config, true, nil
+	}
+	// Always explicit, even when the shell matches: a printed command may be
+	// pasted in another shell, and ~/.claude must run without the variable.
+	if current := os.Getenv("CLAUDE_CONFIG_DIR"); current != "" {
+		if abs, err := filepath.Abs(current); err != nil || !sameClaudeConfig(defaultClaudeConfig(abs), recorded) {
+			fmt.Fprintf(stderr, "note: main session %s is recorded under %s, so Claude runs there instead of CLAUDE_CONFIG_DIR=%s\n", id, folder, current)
+		}
+	}
+	return recorded, true, nil
+}
+
+// holdsTranscript reports whether the config folder config ("" for
+// ~/.claude) holds the transcript recorded under folder, as when its projects
+// folder links to the recorded one's.
+func holdsTranscript(config, folder, transcript string) bool {
+	rel, err := filepath.Rel(folder, transcript)
+	if err != nil {
+		return false
+	}
+	if config == "" {
+		home, _ := os.UserHomeDir()
+		config = filepath.Join(home, ".claude")
+	}
+	a, err := os.Stat(filepath.Join(config, rel))
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(transcript)
+	return err == nil && os.SameFile(a, b)
+}
+
+// defaultClaudeConfig is dir as CLAUDE_CONFIG_DIR takes it: "" when it is
+// ~/.claude, by file identity, so a symlinked home or a physical path counts.
+func defaultClaudeConfig(dir string) string {
+	if dir == "" || sameClaudeConfig(dir, "") {
+		return ""
+	}
+	return dir
+}
+
+// claudeGetenv is getenv as the Claude main sees it: with set, its
+// CLAUDE_CONFIG_DIR is config, where "" means ~/.claude.
+func claudeGetenv(getenv func(string) string, config string, set bool) func(string) string {
+	return func(key string) string {
+		if set && key == "CLAUDE_CONFIG_DIR" {
+			return config
+		}
+		return getenv(key)
+	}
+}
+
+// sameClaudeConfig reports whether two CLAUDE_CONFIG_DIR values, "" for
+// ~/.claude, name one folder, through a symlink too.
+func sameClaudeConfig(a, b string) bool {
+	if a == b {
+		return true
+	}
+	home, _ := os.UserHomeDir()
+	ia, err := os.Stat(cmp.Or(a, filepath.Join(home, ".claude")))
+	if err != nil {
+		return false
+	}
+	ib, err := os.Stat(cmp.Or(b, filepath.Join(home, ".claude")))
+	return err == nil && os.SameFile(ia, ib)
+}
+
+// claudeConfigOf is the Claude config folder a transcript path
+// <config>/projects/<project folder>/<id>.jsonl names, or "".
+func claudeConfigOf(transcript string) string {
+	projects := filepath.Dir(filepath.Dir(transcript))
+	if !filepath.IsAbs(transcript) || filepath.Base(projects) != "projects" {
+		return ""
+	}
+	return filepath.Dir(projects)
 }
 
 // attachProjects replaces the projects attached to the current folder's main
@@ -683,7 +859,8 @@ func attachProjects(cmd *cobra.Command, owner string, projects []string, none bo
 // recordMainLaunch lists the session of a main about to start, with its owner.
 // An id that is not known yet (a resume by name) is left to the hooks. A
 // resumed session keeps the owner its tasks already report to, whatever
-// folder it is resumed from.
+// folder it is resumed from. The transcript is left to the Stop hook after a
+// real turn, so a resume by a wrong or unreadable path never replaces it.
 func recordMainLaunch(s *state.Store, sessionID, owner string) error {
 	if recorded, err := s.LookupMainSessionOwner(sessionID); err != nil {
 		return err
