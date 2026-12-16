@@ -206,6 +206,33 @@ func (s *Store) CursorHolder(name string) (holder string, pid int) {
 	return who, pid
 }
 
+// CursorHeld reports whether some process holds the watcher's lock now, and
+// false for known when that cannot be told without taking the lock: it reads
+// the kernel's lock table, /proc/locks, which only Linux has.
+func (s *Store) CursorHeld(name string) (held, known bool) {
+	info, err := os.Stat(s.cursorPath(name) + ".lock")
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, true
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if err != nil || !ok {
+		return false, false
+	}
+	data, err := os.ReadFile("/proc/locks")
+	if err != nil {
+		return false, false
+	}
+	// A line is "1: FLOCK  ADVISORY  WRITE <pid> <major>:<minor>:<inode> 0 EOF";
+	// a waiter's line has "->" after the number.
+	suffix := ":" + strconv.FormatUint(st.Ino, 10)
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if f := strings.Fields(line); len(f) >= 6 && f[1] == "FLOCK" && strings.HasSuffix(f[5], suffix) {
+			return true, true
+		}
+	}
+	return false, true
+}
+
 // Retention of RecordMainTranscript. Main sessions are grouped by the Claude
 // project folder of their transcript and by their owner, so a folder's newest
 // main session is never pushed out by main sessions of other folders, nor by

@@ -164,7 +164,7 @@ func newMainCommand() *cobra.Command {
 				}
 				owner, attachTo = recorded, recorded
 			}
-			if err := claimLabel(st, owner, run); err != nil {
+			if err := claimLabel(st, owner, spec.Harness, false); err != nil {
 				return err
 			}
 			if err := attachProjects(cmd, attachTo, projects, noProjects); err != nil {
@@ -230,6 +230,9 @@ func newMainCommand() *cobra.Command {
 			} else if setConfig {
 				env = withEnv(env, "CLAUDE_CONFIG_DIR", config)
 			}
+			if err := claimLabel(st, owner, spec.Harness, true); err != nil {
+				return err
+			}
 			// Listed before Claude starts, so a main parked before its first
 			// turn is already a registered main the job can be linked to.
 			if err := recordMainLaunch(st, sessionID, owner); err != nil {
@@ -237,7 +240,8 @@ func newMainCommand() *cobra.Command {
 			}
 			if channel && os.Getenv("TELEGRAM_BOT_TOKEN") == "" {
 				if cfg, err := loadConfig(); err == nil {
-					if creds, err := telegram.Resolve(cfg.Telegram, os.Getenv); err == nil {
+					// The plugin's token is in the folder Claude starts in.
+					if creds, err := telegram.Resolve(cfg.Telegram, claudeGetenv(os.Getenv, config, setConfig)); err == nil {
 						env = withEnv(env, "TELEGRAM_BOT_TOKEN", creds.Token)
 					}
 				}
@@ -292,7 +296,7 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		// The session's recorded owner, label included, even without --name.
 		session, owner = m.Transcript, m.Owner
 	}
-	if err := claimLabel(s, owner, run); err != nil {
+	if err := claimLabel(s, owner, spec.Harness, false); err != nil {
 		return err
 	}
 	if err := attachProjects(cmd, owner, projects, none); err != nil {
@@ -339,6 +343,9 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		if err == nil {
 			cleanup = func() {} // the printed command owns its reserved file
 		}
+		return err
+	}
+	if err := claimLabel(s, owner, spec.Harness, true); err != nil {
 		return err
 	}
 	env := slices.DeleteFunc(os.Environ(), func(e string) bool {
@@ -519,13 +526,15 @@ func resolveMainResume(s *state.Store, selected task.Harness, owner string, name
 
 // claimLabel refuses to launch a labelled main while a main of that owner
 // runs (see runningMain). With claim, it then records this process, which
-// exec turns into the main, for every owner, so hrk main list can tell a
-// running main. The check and the claim hold the owner's own lock, so of two
-// launches at once the second sees the first. An unlabelled owner is never
-// refused.
+// exec turns into the main, with its harness h, so hrk main list can tell
+// it runs. A record whose process still runs is never replaced: a second
+// unlabelled main, never refused, is then not recorded. The check and the
+// claim hold the owner's own lock, so of two launches at once the second
+// sees the first. Callers check first, and claim only once the launch checks
+// passed, right before exec.
 // shortcut: a printed launch (no --exec) records no process, so only its
 // pi/omp lease shows it; have the printed shell record it if that matters.
-func claimLabel(s *state.Store, owner string, claim bool) error {
+func claimLabel(s *state.Store, owner string, h task.Harness, claim bool) error {
 	_, label := task.SplitOwner(owner)
 	if label == "" && !claim {
 		return nil
@@ -535,36 +544,47 @@ func claimLabel(s *state.Store, owner string, claim bool) error {
 		return err
 	}
 	defer unlock()
-	if label != "" {
-		if pid, err := runningMain(s, owner); err != nil {
-			return err
-		} else if pid != 0 {
-			return fmt.Errorf("main %s is already running (pid %d); pick another --name", owner, pid)
-		}
+	pid, err := runningMain(s, owner, "")
+	if err != nil {
+		return err
+	}
+	if pid != 0 && label != "" {
+		return fmt.Errorf("main %s is already running (pid %d); pick another --name", owner, pid)
 	}
 	if !claim {
 		return nil
+	}
+	if live, ok, err := s.ReadMainLive(owner); err != nil {
+		return err
+	} else if ok {
+		if alive, err := processAlive(live.PID, live.ProcessStart); err != nil || alive {
+			return err
+		}
 	}
 	start, err := wait.ProcessStart(os.Getpid())
 	if err != nil {
 		return err
 	}
-	return s.RecordMainLive(owner, state.MainLive{PID: os.Getpid(), ProcessStart: start})
+	return s.RecordMainLive(owner, state.MainLive{PID: os.Getpid(), ProcessStart: start, Harness: h})
 }
 
-// runningMain is the PID of the main of owner that runs now, or 0: the one
-// hrk main --exec recorded, or a pi or omp main whose delivery lease names a
-// running process. A record of a process that is gone is ignored. It only
-// reads.
-func runningMain(s *state.Store, owner string) (int, error) {
+// runningMain is the PID of the main of owner and harness h that runs now,
+// or 0: the one hrk main --exec recorded (a record without a harness counts
+// for every harness), or, for a pi or omp h, a main whose delivery lease
+// names a running process. An empty h matches every harness. A record of a
+// process that is gone is ignored. It only reads.
+func runningMain(s *state.Store, owner string, h task.Harness) (int, error) {
 	live, ok, err := s.ReadMainLive(owner)
 	if err != nil {
 		return 0, err
 	}
-	if ok {
+	if ok && (h == "" || live.Harness == "" || live.Harness == h) {
 		if alive, err := processAlive(live.PID, live.ProcessStart); err != nil || alive {
 			return live.PID, err
 		}
+	}
+	if h != "" && !harness.MainUsesExtension(h) {
+		return 0, nil
 	}
 	n, err := s.ReadMainNews(owner)
 	if err != nil || n == nil || n.Lease == nil {
@@ -708,6 +728,10 @@ func mainClaudeConfig(stderr io.Writer, s *state.Store, explicit, transcript, id
 				transcript = m.Transcript
 			}
 		}
+		// A folder renamed since keeps the user's choice.
+		if _, err := os.Stat(transcript); err != nil {
+			transcript = ""
+		}
 	}
 	folder := claudeConfigOf(transcript)
 	if folder == "" {
@@ -736,6 +760,17 @@ func mainClaudeConfig(stderr io.Writer, s *state.Store, explicit, transcript, id
 		fmt.Fprintf(stderr, "note: main session %s is recorded under %s, so Claude runs there instead of CLAUDE_CONFIG_DIR=%s\n", id, folder, os.Getenv("CLAUDE_CONFIG_DIR"))
 	}
 	return recorded, true, nil
+}
+
+// claudeGetenv is getenv as the Claude main sees it: with set, its
+// CLAUDE_CONFIG_DIR is config, where "" means ~/.claude.
+func claudeGetenv(getenv func(string) string, config string, set bool) func(string) string {
+	return func(key string) string {
+		if set && key == "CLAUDE_CONFIG_DIR" {
+			return config
+		}
+		return getenv(key)
+	}
 }
 
 // sameClaudeConfig reports whether two CLAUDE_CONFIG_DIR values, "" for

@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -28,12 +30,13 @@ func newMainListCommand() *cobra.Command {
 			"registered session: the folder it runs in, its --name label, its agent, the Claude " +
 			"config folder its transcript is in, the start of its session id, its last activity, " +
 			"its state and the command that resumes it. The state is running when the process " +
-			"hrk main --exec started still runs, lost when a hook serves it although no such " +
-			"process runs, as after herdr restored its pane without the launch environment " +
-			"(exit it and run its resume command), and registered otherwise. A folder marked " +
-			"(inferred) was read back from the transcript path and may be wrong. Without --all " +
-			"it lists the mains of the current repository and of the projects they attach. It " +
-			"only reads: it changes no state and starts nothing.",
+			"hrk main --exec started for that agent still runs, lost when an hrk hook holds the " +
+			"lease of a Claude main although no such process runs, as after herdr restored its " +
+			"pane without the launch environment (exit it and run its resume command), and " +
+			"registered otherwise. A folder marked (inferred) was read back from the transcript " +
+			"path and may be wrong. Without --all it lists the mains of the current repository, " +
+			"of the projects they attach and of those projects' repositories. It only reads: it " +
+			"changes no state, takes no lock and starts nothing.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dir, err := stateDir()
@@ -75,7 +78,8 @@ func newMainListCommand() *cobra.Command {
 
 // newestMains keeps the newest session of each main, a harness and owner.
 // Claude's records are the legacy ones, without a harness, newest last; one
-// without an owner stands alone.
+// without an owner stands alone. A Claude session without a transcript yet,
+// a launch before its first turn, never hides one that has a transcript.
 func newestMains(sessions []state.MainSession) []state.MainSession {
 	var out []state.MainSession
 	for _, m := range sessions {
@@ -85,7 +89,8 @@ func newestMains(sessions []state.MainSession) []state.MainSession {
 		switch {
 		case i < 0:
 			out = append(out, m)
-		case m.Harness == "" || m.UpdatedAt.After(out[i].UpdatedAt):
+		case m.Harness == "" && (m.Transcript != "" || out[i].Transcript == ""),
+			m.Harness != "" && m.UpdatedAt.After(out[i].UpdatedAt):
 			out[i] = m
 		}
 	}
@@ -93,7 +98,8 @@ func newestMains(sessions []state.MainSession) []state.MainSession {
 }
 
 // repositoryMains keeps the mains of root, labelled or not, and those of the
-// projects they attach.
+// projects they attach: the project's own owner and the mains of its
+// repository.
 func repositoryMains(s *state.Store, mains []state.MainSession, root string) []state.MainSession {
 	projects := s.MainProjects(root)
 	for _, m := range mains {
@@ -101,8 +107,15 @@ func repositoryMains(s *state.Store, mains []state.MainSession, root string) []s
 			projects = append(projects, s.MainProjects(m.Owner)...)
 		}
 	}
+	owners := []string{root}
+	for _, name := range projects {
+		owners = append(owners, task.ProjectOwner(name))
+		if p, err := s.ProjectByName(name); err == nil && p.Path != "" {
+			owners = append(owners, p.Path)
+		}
+	}
 	return slices.DeleteFunc(mains, func(m state.MainSession) bool {
-		return task.OwnerRoot(m.Owner) != root && !slices.ContainsFunc(projects, func(p string) bool { return m.Owner == task.ProjectOwner(p) })
+		return !slices.Contains(owners, task.OwnerRoot(m.Owner))
 	})
 }
 
@@ -115,10 +128,14 @@ func mainFolder(m state.MainSession) (string, bool) {
 	if harness.MainUsesExtension(m.Harness) {
 		return m.Cwd, m.Cwd != ""
 	}
+	project, root := filepath.Base(filepath.Dir(m.Transcript)), task.OwnerRoot(m.Owner)
 	if m.Transcript == "" {
+		// A launch before its first turn: hrk main ran in the owner's repository.
+		if filepath.IsAbs(root) {
+			return root, true
+		}
 		return "?", false
 	}
-	project, root := filepath.Base(filepath.Dir(m.Transcript)), task.OwnerRoot(m.Owner)
 	if !filepath.IsAbs(root) {
 		return strings.ReplaceAll(project, "-", "/"), false
 	}
@@ -161,23 +178,43 @@ func mainActivity(m state.MainSession) string {
 
 // mainState is running, lost or registered, as far as the state folder
 // tells, without taking any lock: a running main's process is recorded and
-// alive; a lost one is served by a live auto re-arm hook while no recorded
-// process runs, as a Claude restored without its launch environment.
+// alive; a lost one is served by an auto re-arm hook, a live hrk process that
+// holds its lease, while no recorded process runs, as a Claude restored
+// without its launch environment.
 func mainState(s *state.Store, m state.MainSession) string {
 	if m.Owner == "" {
 		return "registered"
 	}
-	if pid, err := runningMain(s, m.Owner); err != nil {
+	if pid, err := runningMain(s, m.Owner, task.Harness(cmp.Or(string(m.Harness), "claude"))); err != nil {
 		return "unknown"
 	} else if pid != 0 {
 		return "running"
 	}
-	if holder, pid := s.CursorHolder(leaseName(m.Owner)); !harness.MainUsesExtension(m.Harness) && holder == autoarmHolder && pid > 0 {
-		if start, err := wait.ProcessStart(pid); err == nil && start != "" {
-			return "lost"
-		}
+	if harness.MainUsesExtension(m.Harness) {
+		return "registered"
+	}
+	held, known := s.CursorHeld(leaseName(m.Owner))
+	if holder, pid := s.CursorHolder(leaseName(m.Owner)); (held || !known) && holder == autoarmHolder && hrkProcess(pid) {
+		return "lost"
 	}
 	return "registered"
+}
+
+// hrkProcess reports whether pid runs this kit's binary, so a PID that a
+// hook left in its lock file and another program reused does not count.
+func hrkProcess(pid int) bool {
+	if start, err := wait.ProcessStart(pid); pid <= 0 || err != nil || start == "" {
+		return false
+	}
+	own, err := ownBinary()
+	if err != nil {
+		return false
+	}
+	if exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); err == nil {
+		return strings.TrimSuffix(exe, " (deleted)") == own
+	}
+	out, err := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(pid)).Output()
+	return err == nil && filepath.Base(strings.TrimSpace(string(out))) == filepath.Base(own)
 }
 
 // mainResumeCommand is the command that resumes the main from folder.
