@@ -148,15 +148,27 @@ func validateMainSession(m MainSession) error {
 // MainLive is the process a main session runs as, recorded by hrk main
 // --exec, which keeps its PID through exec, so a later launch of the same
 // owner can tell whether that main still runs. ProcessStart guards against
-// PID reuse. Harness is the main's harness, and SessionID or SessionFile the
-// session it started, when known; a record written before they were kept has
-// none.
+// PID reuse. Harness is the main's harness, and SessionID the session it
+// started, when known; a record written before they were kept has none.
 type MainLive struct {
 	PID          int          `json:"pid"`
 	ProcessStart string       `json:"processStart"`
 	Harness      task.Harness `json:"harness,omitempty"`
 	SessionID    string       `json:"sessionId,omitempty"`
-	SessionFile  string       `json:"sessionFile,omitempty"`
+}
+
+// pinLiveMainSessions adds the session ids the live records name to pinned,
+// so pruning keeps a running main listed however many sessions of its folder
+// start meanwhile. A record of an exited main pins its session until that
+// owner's next launch replaces it.
+func (s *Store) pinLiveMainSessions(pinned map[string]bool) {
+	names, _ := filepath.Glob(filepath.Join(s.dir, "main-live-*.json"))
+	for _, name := range names {
+		var live MainLive
+		if data, err := os.ReadFile(name); err == nil && json.Unmarshal(data, &live) == nil && live.SessionID != "" {
+			pinned[live.SessionID] = true
+		}
+	}
 }
 
 func (s *Store) mainLivePath(owner string) string {

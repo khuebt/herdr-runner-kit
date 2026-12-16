@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -125,8 +127,7 @@ func TestMainListShowsConfigLabelAndState(t *testing.T) {
 	registeredMain(t, s, task.Pi, piRoot, cwd, cwd, time.Now())
 
 	// review and the unlabelled Claude main run, launched by hrk main
-	// --exec; docs is served by a hook although no hrk main --exec process
-	// runs: a restored pane.
+	// --exec; docs has no record of its own.
 	start, err := wait.ProcessStart(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -137,12 +138,6 @@ func TestMainListShowsConfigLabelAndState(t *testing.T) {
 	if err := s.RecordMainLive(cwd, state.MainLive{PID: os.Getpid(), ProcessStart: start, Harness: "claude", SessionID: plain}); err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := s.LockCursor(leaseName(task.LabelOwner(cwd, "docs")), autoarmHolder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unlock()
-
 	before := stateSnapshot(t, s.Dir())
 	out := listMains(t)
 	if after := stateSnapshot(t, s.Dir()); len(after) != len(before) {
@@ -172,7 +167,7 @@ func TestMainListShowsConfigLabelAndState(t *testing.T) {
 	if row(t, out, later) != "" || !strings.HasPrefix(row(t, out, fresh), cwd+" ") || strings.Contains(row(t, out, fresh), "inferred") {
 		t.Errorf("a launch without a transcript hides the resumable session or has no folder:\n%s", out)
 	}
-	for id, state := range map[string]string{review: " running ", docs: " lost ", plain: " running ", pi: " registered ", piRoot: " registered "} {
+	for id, state := range map[string]string{review: " running ", docs: " registered ", plain: " running ", pi: " registered ", piRoot: " registered "} {
 		if !strings.Contains(row(t, out, id), state) {
 			t.Errorf("row of %s: %q, want state%s", id, row(t, out, id), state)
 		}
@@ -188,41 +183,6 @@ func TestMainListShowsConfigLabelAndState(t *testing.T) {
 	}
 	if !strings.Contains(listMains(t, "--all"), other[:8]) {
 		t.Error("--all leaves out another repository's main")
-	}
-	// The hook has exited: its lock file still names a live hrk process.
-	unlock()
-	if _, known := s.CursorHeld(leaseName(task.LabelOwner(cwd, "docs"))); known {
-		if line := row(t, listMains(t), docs); !strings.Contains(line, " registered ") {
-			t.Errorf("a released lease still shows lost: %q", line)
-		}
-	}
-}
-
-func TestMainListLostNeedsAnHrkHolder(t *testing.T) {
-	s := mainLaunchEnv(t)
-	cwd, _ := os.Getwd()
-	const id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
-	claudeMainIn(t, s, ".claude", cwd, id, cwd)
-	unlock, err := s.LockCursor(leaseName(cwd), autoarmHolder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unlock()
-	if line := row(t, listMains(t), id); !strings.Contains(line, " lost ") {
-		t.Fatalf("a hook holding the lease: %q, want lost", line)
-	}
-	// The PID in the lock file now belongs to another program.
-	other := exec.CommandContext(t.Context(), "sleep", "60")
-	if err := other.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
-	lock := filepath.Join(s.Dir(), "cursor-"+leaseName(cwd)+".lock")
-	if err := os.WriteFile(lock, []byte(autoarmHolder+" "+strconv.Itoa(other.Process.Pid)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if line := row(t, listMains(t), id); !strings.Contains(line, " registered ") {
-		t.Fatalf("a reused PID: %q, want registered", line)
 	}
 }
 
@@ -367,61 +327,157 @@ func liveRecord(t *testing.T, s *state.Store, owner string, live state.MainLive)
 	}
 }
 
-func TestMainListBindsTheLiveProcessToItsSession(t *testing.T) {
+// states maps each listed session, by the start of its id, to its state.
+func states(t *testing.T) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for line := range strings.SplitSeq(listMains(t), "\n") {
+		f := strings.Fields(line)
+		for i, v := range f {
+			if v == "running" || v == "registered" || v == "stale" {
+				// ACTIVE is a date and time, or - without a transcript.
+				if f[i-1] == "-" {
+					out[f[i-2]] = v
+				} else {
+					out[f[i-3]] = v
+				}
+			}
+		}
+	}
+	return out
+}
+
+func TestMainListShowsRunningOnlyOnEvidence(t *testing.T) {
 	s := mainLaunchEnv(t)
 	cwd, _ := os.Getwd()
 	const (
 		a     = "e1111111-1111-4111-8111-111111111111"
 		b     = "e2222222-2222-4222-8222-222222222222"
 		fresh = "e3333333-3333-4333-8333-333333333333"
-		pi    = "e4444444-4444-4444-8444-444444444444"
-		omp   = "e5555555-5555-4555-8555-555555555555"
-		old   = "e6666666-6666-4666-8666-666666666666"
 	)
-	// A runs; B was resumed beside it under another config and exited.
+	// Two unlabelled mains in two config folders: A, launched first, is
+	// recorded; B, launched beside it, is not.
 	claudeMainIn(t, s, ".claude", cwd, a, cwd)
 	claudeMainIn(t, s, ".claude2", cwd, b, cwd)
 	liveRecord(t, s, cwd, state.MainLive{Harness: "claude", SessionID: a})
-	out := listMains(t)
-	if !strings.Contains(row(t, out, a), " running ") || row(t, out, b) != "" {
-		t.Errorf("the running session is not the row shown:\n%s", out)
+	if got := states(t); got[a[:8]] != "running" || got[b[:8]] != "registered" {
+		t.Errorf("A runs, B is known: %v", got)
 	}
-	// A launch that has not finished a turn runs; it is the row.
+	// A exited: B is the session to resume, and nothing claims it runs.
+	if err := s.RecordMainLive(cwd, state.MainLive{PID: os.Getpid(), ProcessStart: "an exited process", Harness: "claude", SessionID: a}); err != nil {
+		t.Fatal(err)
+	}
+	if got := states(t); len(got) != 1 || got[b[:8]] != "registered" {
+		t.Errorf("after A exited: %v", got)
+	}
+	// A launch that has not finished a turn runs; B stays resumable.
 	if err := s.RecordMainTranscript(fresh, "", cwd); err != nil {
 		t.Fatal(err)
 	}
 	liveRecord(t, s, cwd, state.MainLive{Harness: "claude", SessionID: fresh})
-	out = listMains(t)
-	if !strings.Contains(row(t, out, fresh), " running ") || row(t, out, a) != "" {
-		t.Errorf("a running launch without a transcript:\n%s", out)
+	if got := states(t); got[fresh[:8]] != "running" || got[b[:8]] != "registered" {
+		t.Errorf("a running launch without a transcript: %v", got)
 	}
-	// A process recorded for another agent or another session is not this one's.
-	pidOwner := task.LabelOwner(cwd, "agents")
-	registeredMain(t, s, task.Pi, pi, pidOwner, cwd, time.Now())
-	registeredMain(t, s, task.Omp, omp, pidOwner, cwd, time.Now())
-	liveRecord(t, s, pidOwner, state.MainLive{Harness: task.Pi, SessionID: pi})
-	out = listMains(t)
-	if !strings.Contains(row(t, out, pi), " running ") || !strings.Contains(row(t, out, omp), " registered ") {
-		t.Errorf("pi runs, omp does not:\n%s", out)
+	// Resumed by name, the record names no session.
+	liveRecord(t, s, cwd, state.MainLive{Harness: "claude"})
+	if got := states(t); slices.Contains(slices.Collect(maps.Values(got)), "running") {
+		t.Errorf("a main resumed by name: %v", got)
 	}
-	liveRecord(t, s, pidOwner, state.MainLive{Harness: task.Pi, SessionID: omp})
-	if out = listMains(t); strings.Contains(row(t, out, pi), " running ") || strings.Contains(row(t, out, omp), " running ") {
-		t.Errorf("a pi process recorded with an omp session id marks a main running:\n%s", out)
+}
+
+func TestMainListMixedAgentsAndOlderRecords(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	const (
+		piID   = "e4444444-4444-4444-8444-444444444444"
+		claude = "e5555555-5555-4555-8555-555555555555"
+		old    = "e6666666-6666-4666-8666-666666666666"
+		bare   = "e7777777-7777-4777-8777-777777777777"
+	)
+	mixed := task.LabelOwner(cwd, "mixed")
+	registeredMain(t, s, task.Pi, piID, mixed, cwd, time.Now())
+	claudeMainIn(t, s, ".claude", cwd, claude, mixed)
+	// pi first: the Claude main started beside it is not recorded.
+	liveRecord(t, s, mixed, state.MainLive{Harness: task.Pi, SessionID: piID})
+	if got := states(t); got[piID[:8]] != "registered" || got[claude[:8]] != "registered" {
+		t.Errorf("pi, then Claude: %v", got)
 	}
-	// A record from an older version names no agent and no session: neither
-	// running nor lost, even with a hook holding the lease.
-	legacy := task.LabelOwner(cwd, "legacy")
-	claudeMainIn(t, s, ".claude", cwd, old, legacy)
-	liveRecord(t, s, legacy, state.MainLive{})
-	registeredMain(t, s, task.Pi, "e7777777-7777-4777-8777-777777777777", legacy, cwd, time.Now())
-	unlock, err := s.LockCursor(leaseName(legacy), autoarmHolder)
-	if err != nil {
+	// Claude first.
+	liveRecord(t, s, mixed, state.MainLive{Harness: "claude", SessionID: claude})
+	if got := states(t); got[piID[:8]] != "registered" || got[claude[:8]] != "running" {
+		t.Errorf("Claude, then pi: %v", got)
+	}
+	// Mains of an older version: no record at all, or one naming no agent
+	// and no session.
+	claudeMainIn(t, s, ".claude", cwd, old, task.LabelOwner(cwd, "old"))
+	claudeMainIn(t, s, ".claude", cwd, bare, task.LabelOwner(cwd, "bare"))
+	liveRecord(t, s, task.LabelOwner(cwd, "bare"), state.MainLive{})
+	if got := states(t); got[old[:8]] != "registered" || got[bare[:8]] != "registered" {
+		t.Errorf("an upgrade: %v", got)
+	}
+}
+
+func TestMainListAfterASessionChange(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	const (
+		first   = "e8888888-8888-4888-8888-888888888888"
+		second  = "e9999999-9999-4999-8999-999999999999"
+		launch  = "eaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+		cleared = "ebbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	)
+	// pi's /new registers a new session in the same process.
+	registeredMain(t, s, task.Pi, first, cwd, cwd, time.Now())
+	registeredMain(t, s, task.Pi, second, cwd, cwd, time.Now().Add(time.Second))
+	liveRecord(t, s, cwd, state.MainLive{Harness: task.Pi, SessionID: first})
+	out := listMains(t)
+	if row(t, out, first) != "" || !strings.Contains(row(t, out, second), " registered ") || !strings.Contains(row(t, out, second), "--resume "+second) {
+		t.Errorf("after pi's /new:\n%s", out)
+	}
+	// /clear in a running Claude main links the new session to the launch.
+	owner := task.LabelOwner(cwd, "c")
+	claudeMainIn(t, s, ".claude", cwd, launch, owner)
+	liveRecord(t, s, owner, state.MainLive{Harness: "claude", SessionID: launch})
+	transcript := claudeMainIn(t, s, ".claude", cwd, cleared, owner)
+	if err := s.RecordParkedMain(cleared, transcript, owner, launch); err != nil {
 		t.Fatal(err)
 	}
-	defer unlock()
 	out = listMains(t)
-	if !strings.Contains(row(t, out, old), " registered ") || !strings.Contains(row(t, out, "e7777777-"), " registered ") {
-		t.Errorf("legacy evidence counted:\n%s", out)
+	if row(t, out, launch) != "" || !strings.Contains(row(t, out, cleared), " running ") || !strings.Contains(row(t, out, cleared), "--resume "+cleared) {
+		t.Errorf("after /clear:\n%s", out)
+	}
+}
+
+func TestARunningMainStaysRegistered(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	const running = "ec000000-0000-4000-8000-000000000000"
+	claudeMainIn(t, s, ".claude", cwd, running, cwd)
+	liveRecord(t, s, cwd, state.MainLive{Harness: "claude", SessionID: running})
+	// More sessions of its folder and owner start than the registry keeps.
+	for i := range 6 {
+		claudeMainIn(t, s, ".claude", cwd, fmt.Sprintf("ec%06d-0000-4000-8000-000000000001", i+1), cwd)
+	}
+	if got := states(t); got[running[:8]] != "running" {
+		t.Errorf("the running main fell out of the registry: %v", got)
+	}
+}
+
+func TestClaudeConfigThatLinksTheSessionIsAccepted(t *testing.T) {
+	s := mainLaunchEnv(t)
+	cwd, _ := os.Getwd()
+	home, _ := os.UserHomeDir()
+	const id = "ed000000-0000-4000-8000-000000000000"
+	claudeMainIn(t, s, ".claude2", cwd, id, cwd)
+	if err := os.MkdirAll(filepath.Join(home, ".claude4"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".claude2", "projects"), filepath.Join(home, ".claude4", "projects")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := printMain(t, "--resume", id, "--claude-config", "claude4")
+	if err != nil || !strings.HasPrefix(out, "CLAUDE_CONFIG_DIR="+harness.ShellQuote(filepath.Join(home, ".claude4"))+" ") {
+		t.Errorf("a config folder whose projects link holds the session: %s %v", out, err)
 	}
 }
 
@@ -445,20 +501,6 @@ func TestMainListPrefersAnAvailableTranscript(t *testing.T) {
 	}
 	if line := row(t, listMains(t), lone); !strings.Contains(line, " stale ") {
 		t.Errorf("a session whose transcript is gone: %q, want stale", line)
-	}
-}
-
-func TestMainListSurvivesABrokenLease(t *testing.T) {
-	s := mainLaunchEnv(t)
-	cwd, _ := os.Getwd()
-	const id = "f4444444-4444-4444-8444-444444444444"
-	claudeMainIn(t, s, ".claude", cwd, id, cwd)
-	lock := filepath.Join(s.Dir(), "cursor-"+leaseName(cwd)+".lock")
-	if err := os.Symlink(lock, lock); err != nil {
-		t.Fatal(err)
-	}
-	if line := row(t, listMains(t), id); !strings.Contains(line, " registered ") {
-		t.Errorf("a self-referencing lease link: %q", line)
 	}
 }
 

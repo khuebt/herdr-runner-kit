@@ -174,9 +174,14 @@ func (s *Store) LockCursor(name, holder string) (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			// ponytail: a holder that has not written yet reads as unnamed.
 			held := &HeldError{}
-			held.Holder, held.PID = s.CursorHolder(name)
+			// ponytail: a holder that has not written yet reads as unnamed.
+			if data, err := os.ReadFile(f.Name()); err == nil {
+				if who, pid, ok := strings.Cut(strings.TrimSpace(string(data)), " "); ok {
+					held.Holder = who
+					held.PID, _ = strconv.Atoi(pid)
+				}
+			}
 			return nil, held
 		}
 		return nil, fmt.Errorf("lock cursor: %w", err)
@@ -188,52 +193,6 @@ func (s *Store) LockCursor(name, holder string) (func(), error) {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
 	}, nil
-}
-
-// CursorHolder returns the holder and PID the watcher's lock file names: the
-// process that holds the lock, or held it last. It only reads the file, so it
-// never makes a hook that wants the lock find it taken.
-func (s *Store) CursorHolder(name string) (holder string, pid int) {
-	data, err := os.ReadFile(s.cursorPath(name) + ".lock")
-	if err != nil {
-		return "", 0
-	}
-	who, p, ok := strings.Cut(strings.TrimSpace(string(data)), " ")
-	if !ok {
-		return "", 0
-	}
-	pid, _ = strconv.Atoi(p)
-	return who, pid
-}
-
-// CursorHeld reports whether some process holds the watcher's lock now, and
-// false for known when that cannot be told without taking the lock: it reads
-// the kernel's lock table, /proc/locks, which only Linux has.
-func (s *Store) CursorHeld(name string) (held, known bool) {
-	info, err := os.Stat(s.cursorPath(name) + ".lock")
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, true
-	}
-	if err != nil {
-		return false, false
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return false, false
-	}
-	data, err := os.ReadFile("/proc/locks")
-	if err != nil {
-		return false, false
-	}
-	// A line is "1: FLOCK  ADVISORY  WRITE <pid> <major>:<minor>:<inode> 0 EOF";
-	// a waiter's line has "->" after the number.
-	suffix := ":" + strconv.FormatUint(st.Ino, 10)
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if f := strings.Fields(line); len(f) >= 6 && f[1] == "FLOCK" && strings.HasSuffix(f[5], suffix) {
-			return true, true
-		}
-	}
-	return false, true
 }
 
 // Retention of RecordMainTranscript. Main sessions are grouped by the Claude
@@ -330,7 +289,9 @@ func (s *Store) RecordMainTranscript(id, transcript, owner string) error {
 		}
 		return m.ID == id
 	})
-	sessions = pruneMainSessions(append(sessions, MainSession{ID: id, Transcript: transcript, Owner: owner}), s.linkedMainSessions())
+	pinned := s.linkedMainSessions()
+	s.pinLiveMainSessions(pinned)
+	sessions = pruneMainSessions(append(sessions, MainSession{ID: id, Transcript: transcript, Owner: owner}), pinned)
 	var b strings.Builder
 	for _, m := range sessions {
 		b.WriteString(m.ID)

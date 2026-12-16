@@ -345,7 +345,7 @@ func runExtensionMain(cmd *cobra.Command, spec task.AgentSpec, args []string, ru
 		}
 		return err
 	}
-	if err := claimLabel(s, owner, &state.MainLive{Harness: spec.Harness, SessionID: sessionID, SessionFile: session}); err != nil {
+	if err := claimLabel(s, owner, &state.MainLive{Harness: spec.Harness, SessionID: sessionID}); err != nil {
 		return err
 	}
 	env := slices.DeleteFunc(os.Environ(), func(e string) bool {
@@ -739,7 +739,7 @@ func mainClaudeConfig(stderr io.Writer, s *state.Store, explicit, transcript, id
 	}
 	recorded := defaultClaudeConfig(folder)
 	if set {
-		if !sameClaudeConfig(config, recorded) {
+		if !sameClaudeConfig(config, recorded) && !holdsTranscript(config, folder, transcript) {
 			return "", false, fmt.Errorf("main session %s is recorded under %s, but --claude-config names %s, where Claude would not find it; drop --claude-config, or pass %s",
 				id, folder, cmp.Or(config, "~/.claude"), folder)
 		}
@@ -753,6 +753,26 @@ func mainClaudeConfig(stderr io.Writer, s *state.Store, explicit, transcript, id
 		}
 	}
 	return recorded, true, nil
+}
+
+// holdsTranscript reports whether the config folder config ("" for
+// ~/.claude) holds the transcript recorded under folder, as when its projects
+// folder links to the recorded one's.
+func holdsTranscript(config, folder, transcript string) bool {
+	rel, err := filepath.Rel(folder, transcript)
+	if err != nil {
+		return false
+	}
+	if config == "" {
+		home, _ := os.UserHomeDir()
+		config = filepath.Join(home, ".claude")
+	}
+	a, err := os.Stat(filepath.Join(config, rel))
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(transcript)
+	return err == nil && os.SameFile(a, b)
 }
 
 // defaultClaudeConfig is dir as CLAUDE_CONFIG_DIR takes it: "" when it is
