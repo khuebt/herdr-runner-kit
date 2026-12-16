@@ -15,6 +15,7 @@ This page is for contributors. It lists every piece of lifecycle state the kit p
 | Cursor | `<S>/cursor-<name>`, a byte offset; `wait` holds `cursor-<name>.lock` without blocking | offset | `InitCursor` |
 | Offered mark | `<S>/offered-<name>`, JSON: log `offset`, main `transcript` and its `size` | how far the Stop hook offered news for a wake without delivering it; the next hook keeps it only if the transcript shows the wake, then the next offer starts there, while the fetch still starts at the cursor | `SaveOffered` |
 | Main session markers | `<S>/main-sessions`, `<S>/main-parked` (background job to the main it was parked from), `<S>/main-projects-<hash>`, `<S>/main-active-<cursor>` | lists and mtimes | |
+| Stop hook lease | `<S>/cursor-<cursor>-lease.lock`, held without blocking by the Stop hook that serves the main, for as long as it runs; Stop hooks of earlier versions took `cursor-<cursor>-gc.lock` only while idle, and new hooks leave that file alone | the holder's name and PID; a newer hook asks the holder to exit with `SIGUSR2` and waits until the kernel frees the lock | `takeLease` |
 | Cleanup mark | `<S>/<hash>-cleanup` mtime under `cursor-<hash>-cleanup.lock` | time of the last check | |
 | Plan run | no file of its own: the task fields `plan`, `phase`, `phaseStart`, `phaseCheck`, `review` and `fixupOf`; the `status:` line of `plan.md` and of each phase file; the marker `<S>/plans/plan-<hash>.done` | a phase is done when its newest task is done (`PhaseDone`) | `planrun.Read` |
 | Project registry | `<S>/projects.json` under `projects.lock` | reserved, committed | `CheckProjectName` |
@@ -286,7 +287,7 @@ Every cursor offset is at most the size of `events.jsonl` and falls on a line bo
 These are not rules:
 
 - A crash between the `cleanable` event and the `offered` write repeats the `cleanable` notice once.
-- Wake delivery is at most once: the cursor is saved before the wake is shown.
+- A Stop hook's wake does not move the cursor: the hook keeps a standing offer mark past the news, and the `hrk wait --all-news` fetch the wake asks for prints the lines and only then saves the cursor. A later hook that does not find the wake's `(offer N)` token in the transcript clears the mark and offers the news again (see [setup.md](setup.md#the-auto-re-arm-hook)).
 - Cleanup may offer a close runner's release branch once it is merged, before `milestone done`; `done` finds the merge without the branch.
 
 ## The checker

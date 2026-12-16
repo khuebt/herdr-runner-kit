@@ -111,8 +111,12 @@ func runPromptNewsHook(cmd *cobra.Command) (reason string) {
 // takeQuietNews is replaced by tests.
 var takeQuietNews = wait.TakeQuiet
 
-// stopAutoarm is replaced by tests, which cannot signal their own process.
-var stopAutoarm = signalAutoarm
+// stopAutoarm and handOverAutoarm are replaced by tests, which cannot
+// signal their own process.
+var (
+	stopAutoarm     = signalAutoarm
+	handOverAutoarm = func(ctx context.Context, pid int) bool { return signalHook(ctx, pid, syscall.SIGUSR2) }
+)
 
 // signalAutoarm asks the Stop hook that holds the cursor to yield it. That
 // hook keeps the quiet news in memory and offers it again later, so only it
@@ -123,6 +127,11 @@ var stopAutoarm = signalAutoarm
 // process is checked to be the hook before it is signalled, since a lock file
 // can name a process that has long exited.
 func signalAutoarm(ctx context.Context, pid int) bool {
+	return signalHook(ctx, pid, syscall.SIGUSR1)
+}
+
+// signalHook sends sig to pid if that process is a Stop hook.
+func signalHook(ctx context.Context, pid int, sig syscall.Signal) bool {
 	if pid <= 1 || pid == os.Getpid() {
 		return false
 	}
@@ -130,5 +139,5 @@ func signalAutoarm(ctx context.Context, pid int) bool {
 	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), " __autoarm") {
 		return false
 	}
-	return syscall.Kill(pid, syscall.SIGUSR1) == nil
+	return syscall.Kill(pid, sig) == nil
 }

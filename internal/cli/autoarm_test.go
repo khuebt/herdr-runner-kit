@@ -74,7 +74,7 @@ func TestAutoarm(t *testing.T) {
 	}
 
 	// While another wait holds the cursor, the hook stays quiet even with
-	// a task still running.
+	// a task still running, and waits for the cursor.
 	t2 := &task.Task{Kind: "fix", Agent: "claude", Prompt: "y", Title: "other", Owner: "/repo", Gate: task.GateAuto, Status: task.Running}
 	t2.Herdr.PaneID = "w1:p2"
 	if err := r.Store.Create(t2); err != nil {
@@ -93,7 +93,9 @@ func TestAutoarm(t *testing.T) {
 		t.Fatal(err)
 	}
 	stderr.Reset()
-	if reason := autoarm(context.Background(), r, "/repo", &stderr); reason != "locked" || stderr.Len() != 0 {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if reason := autoarm(ctx, r, "/repo", &stderr); reason != "timeout" || stderr.Len() != 0 {
 		t.Fatalf("cursor held: reason %s, %q", reason, stderr.String())
 	}
 	if info, err := os.Stat(marker); err != nil || time.Since(info.ModTime()) > time.Minute {
@@ -126,6 +128,55 @@ func TestAutoarmClosesFinishedRunnersOnTime(t *testing.T) {
 	}
 	if got, _ := r.Store.Get(tk.ID); !got.Herdr.Closed {
 		t.Fatal("not closed")
+	}
+}
+
+func TestAutoarmSleepingForGCWakesForARunnerStartedOutsideTheTurn(t *testing.T) {
+	defer func(d time.Duration) { autoarmIdlePoll = d }(autoarmIdlePoll)
+	autoarmIdlePoll = 20 * time.Millisecond
+	r := testRunner(t)
+	// A finished runner keeps the idle hook until its GC, half an hour on.
+	old := &task.Task{Kind: "fix", Agent: "claude", Prompt: "x", Title: "old", Owner: "/repo", Gate: task.GateAuto, Status: task.Done}
+	old.Herdr.PaneID, old.Herdr.TabID = "w1:p1", "w1:t1"
+	old.FinishedAt = time.Now()
+	if err := r.Store.Create(old); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var stderr strings.Builder
+	hook := make(chan string, 1)
+	go func() { hook <- autoarm(ctx, r, "/repo", &stderr) }()
+	waitIdleHook(t, r)
+
+	// While a foreground wait holds the cursor, a new line does not make the
+	// hook give up its lease.
+	unlock, err := r.Store.LockCursor(state.CursorName("/repo"), "wait")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Store.Append(state.Event{Owner: "/elsewhere", Type: "progress"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * autoarmIdlePoll)
+	unlock()
+	select {
+	case reason := <-hook:
+		t.Fatalf("left while the cursor was held: reason %s", reason)
+	default:
+	}
+
+	// A runner started from a shell, not from a turn of the main.
+	tk := &task.Task{Kind: "fix", Agent: "claude", Prompt: "y", Title: "from a shell", Owner: "/repo", Gate: task.GateAuto, Status: task.Running}
+	tk.Herdr.PaneID = "w1:p2"
+	if err := r.Store.Create(tk); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Report(tk.ID, runner.ReportOptions{Status: task.Done, Summary: "Shell fix done"}); err != nil {
+		t.Fatal(err)
+	}
+	if reason := <-hook; reason != "wake-requested" || !strings.Contains(stderr.String(), tk.ID+" done · from a shell") {
+		t.Fatalf("reason %s, %q", reason, stderr.String())
 	}
 }
 
