@@ -61,19 +61,19 @@ These are settled. They change only by a new decision, not by a review comment.
 | State stays per machine. The main keeps a stub and pulls the remote log over ssh. | [5](remote-runners-background.md#5-the-architecture-and-what-it-was-chosen-over), [6](#6-state) |
 | An unreachable machine is one news line after 5 minutes. The task is not failed. | [8.8](#88-outages) |
 | Telegram stays simple: messages go through the main's normal news. The remote sends nothing for such a task. | [7.1](#71-the-puller-on-the-main), [7.5](#75-applying-one-event) |
-| The agent account is set per machine; a separate account is advised. The user logs in on the machine. | [9.2](remote-runners-security.md#92-agent-credentials-on-the-remote) |
+| The agent account is set per machine; a separate account is advised, and the test machine of the gates has one. The user logs in on the machine. | [9.2](remote-runners-security.md#92-agent-credentials-on-the-remote) |
 | Git access is set per machine: `none` (default), `branch` or `full`. The main alone decides merges. The kit never reads or copies a key. | [10](remote-runners-security.md#10-git-access-modes) |
 | `branch` and `full` publish to a fork owned by the machine's account. Publishing to the real repository (`--same-repo`) is built only on request. | [10.2](remote-runners-security.md#102-the-publish-target) |
 | `branch` and `full` ship for GitHub targets only. A machine may hold several forks, each with its own deploy key behind a host alias. | [10.3](remote-runners-security.md#103-the-key-on-the-machine-is-a-deploy-key-of-the-target) |
 | In `full` the main opens the pull request, so no `gh` login lives on the remote. | [10.6](remote-runners-security.md#106-the-pull-request) |
 | `spawn --pr` is refused when a workflow of the real repository names a runner that is not GitHub's own, and when the workflow files cannot be read. | [10.7](remote-runners-security.md#107-when-the-kit-opens-no-pull-request) |
-| A result that changes files under `.github/` is published without a pull request. When the kit's pull request is already open, it is not published. | [10.7](remote-runners-security.md#107-when-the-kit-opens-no-pull-request) |
+| A result that changes files under `.github/` is published as usual, and the kit opens no pull request for it. | [10.7](remote-runners-security.md#107-when-the-kit-opens-no-pull-request) |
 | A code spawn whose base holds commits that are not on the real repository is refused. The consent to publish them is asked once, at a terminal, by `machine repo --url`, and stored per target. `spawn` has no flag for it. | [10.4](remote-runners-security.md#104-commits-that-are-not-pushed-yet) |
 | Nine actions need a terminal. One of them is the release of a task held for code from a machine, so Telegram cannot release it. A Telegram reply still releases a task held for any other reason. | [9.3](remote-runners-security.md#93-what-leaves-the-main), [9.5](remote-runners-security.md#95-code-from-a-machine-is-held) |
 | `hrk sync` refuses a ref that holds unreleased code from a machine, with no way to confirm it through. | [9.5](remote-runners-security.md#95-code-from-a-machine-is-held) |
 | `sync` and `usage` on a stub are not built. `--machine` together with `--after` is refused. | [8.2](#82-what-spawn---machine-refuses), [8.5](#85-commands-on-a-stub) |
 | One soak week with real research tasks comes before code tasks. | [14.2](#142-gates) |
-| The first gate is a real agent on a real Linux machine, by hand. | [14.3](#143-the-real-agent-gate) |
+| The first gate is a real Claude runner, with an account of its own, on a real Linux machine, by hand: a virtual machine on the owner's Windows laptop. | [14.3](#143-the-real-agent-gate) |
 
 ## 6. State
 
@@ -138,11 +138,11 @@ An hrk that rewrites a task drops fields it does not know (`internal/state/store
 
 **On the main, `machines/<name>.links.json`.** Per stub:
 
-- the origin key, the state, the spawner's pid and start time, the remote id, the last applied position;
+- the origin key, the state, the spawner's pid and start time, the remote id, the last applied position, and the status the puller last wrote to the stub, which shows when something else changed it;
 - the result branch, and every tip fetched for it with a `released` mark ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held));
 - the Telegram context;
 - the pending requests, each with its id and the sender's pid and start time;
-- the children queued behind it, each with the gate, the reason and the base that the user chose at spawn;
+- the children queued behind it, each with the gate, the reason and the base that the user chose at spawn, and the mark that the kit's own gate is lifted;
 - from phase 10: the publish state, the pull request's number, the `gh` context, and the checks that are owed.
 
 Per machine:
@@ -150,7 +150,7 @@ Per machine:
 - the feed position and the outage timer;
 - what the puller left out on purpose: offset ranges, each with its reason. They are kept per machine because a bad line belongs to no stub, and they are capped; past the cap the oldest are merged into one span that the audit names as not comparable.
 
-A tombstone keeps the tips of a removed machine's stubs.
+A tombstone keeps the tips of a removed machine's stubs with their `released` marks. An unreleased one still holds tasks after the last machine is gone ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held)).
 
 **On the remote, `origins.json`.** The origin key to `reserved`, a remote task id or a refusal; the request hash; the requests seen with their state; the main id. The origin key is also stored in the remote task, so the table can be rebuilt after a power loss.
 
@@ -177,11 +177,12 @@ A stub is: status `starting`, `running`, `needs-human`, or terminal; `Herdr.Pane
 |---|---|---|
 | `control.go` `Stop` | Marks stopped, fails dependents, closes nothing | Send stop to the remote, or queue it ([8.5](#85-commands-on-a-stub)) |
 | `control.go` `Keep`, `Send`, `Answer`, `Peek`, `Focus` | `liveTask` refuses; `Keep` writes | Pass through, or refuse by name |
-| `report.go` `settle`, `parentInputs` | A child starts locally from the stub's branch | Hold the child ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held)); use the kit's ref |
+| `cli/report.go`, `report.go` `Report` (`internal/runner/report.go:69-75,123-131`) | `hrk report <status> --task <id>` needs no pane and ends any started task, then starts its children | `isStub` is tested first: every report on a stub is refused before anything is written. Only the puller moves a stub |
+| `report.go` `settle`, `parentInputs` | A child starts locally from the stub's branch | Hold the child ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held)); use the kit's ref; take up a `held` child whose gate the kit lifted |
 | `planrun.go` `planDone` | `acceptPhase` on the local checkout | Never reached: `Plan` is refused on a stub |
 | `cleanup.go` `startsFrom`, `Cleanable` | Act on `Worktree{Path:""}`; skip `Worktree == nil` | Stub branches come from the link table |
 | `invariants.go` (doctor) | `worktree-recorded`, `base-branch-exists` | Stub rows and link checks |
-| `cli/project.go:760`, `project/close.go:112`, `initiative_run.go:1104` | Count a stub as a task of the main checkout | Skip stubs |
+| `cli/project.go:760`, `project/close.go:112`, `initiative_run.go:1104` | Count only tasks whose `Project` is the named project | None. `Project` is empty on a stub, so all three skip it already |
 | `spawn.go` `pendingParents`, `Spawn` (`internal/runner/spawn.go:193-208,556-571`) | A child of a done parent starts at once, from the default base when the parent has no worktree | A stub with an unfetched result is pending; `parentInputs` returns an error, never an empty base |
 | `invariants.go` `waitingTaskHasAPath` | "queued, but every parent is done" | Knows that a child may wait for a result that is not fetched yet |
 | `notify.go` `quietNews`, `chainInternal` | A first-round `done` with a queued child is quiet and its Telegram message is deferred | A stub's `done` is never chain-internal, because its child is held, not started ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held)) |
@@ -198,7 +199,7 @@ A stub is: status `starting`, `running`, `needs-human`, or terminal; `Herdr.Pane
 | Machine | Path under the state folder | Content |
 |---|---|---|
 | Main | `main-id` | Random id and the host binding |
-| Main | `machines.json` | Name, uid, ssh target and pinned route, hrk path, repositories folder, git mode, prefix, account label, agent config folders, herdr profile id, allowed repositories and their publish targets, quarantine |
+| Main | `machines.json` | Name, uid, ssh target and pinned route, hrk path, repositories folder, git mode, prefix, account label, agent config folders, herdr profile id, allowed repositories, their publish targets and the GitHub account of the main recorded with each target, quarantine |
 | Main | `machines/off` | The off switch |
 | Main | `machines/<name>.lock` | The puller's lock |
 | Main | `machines/<name>.links.json` | Format version, links, position, outage timer, tombstones |
@@ -231,14 +232,15 @@ It cannot live in `backstop.scan`, because that code does not run all the time [
 
 **One definition of work.** `needsPuller(link)` is true when any of these holds:
 
-- the stub is not terminal;
+- the link is not `settled`, also when the stub itself is terminal, because an older binary stopped or ended it on the main ([8.5](#85-commands-on-a-stub));
+- a reviewer's verdict is not here yet ([8.7](#87-reviews-run-on-the-remote));
 - an event is half applied;
 - a result or an output is not fetched yet;
 - a publish is pending;
 - a request is pending: stop, cleanup, an acknowledgement of outputs, an unresolved send, answer or spawn;
 - the link carries the mark `may-reopen`.
 
-It decides puller start, puller exit, `machine remove` and `doctor`. A narrower test, `expectsNews(link)`, leaves out the work that is not expected to produce a line for the user: a pending cleanup, a pending acknowledgement, and the mark `may-reopen`. Only `expectsNews` feeds the idle rule.
+It decides puller start, puller exit, `machine remove` and `doctor`. A narrower test, `expectsNews(link)`, leaves out the work that is not expected to produce a line for the user: a pending cleanup, a pending acknowledgement, a verdict that follows its `done`, and the mark `may-reopen`. Only `expectsNews` feeds the idle rule.
 
 **Start.**
 
@@ -261,17 +263,18 @@ It decides puller start, puller exit, `machine remove` and `doctor`. A narrower 
 - links of stubs that belong to another owner, as only its own tasks count today (`internal/wait/wait.go:394-397`, `ownTasks`) [C]: a live stub of another main on the same state folder does not keep this one awake;
 - links that wait only for housekeeping. They keep the puller and `machine remove`, not the main. Otherwise one cleanup that waits for a machine switched off over a weekend makes every `hrk wait` run its full 30 minutes.
 
-`internal/wait` therefore changes in three places: the start call, its repeat in the scan loop, and the idle rule. The lease, the cursor and the prompt hook stay as they are. The main is woken by today's Stop hook, which polls the log every 5 s [C]. Telegram goes out when the event is applied, through `Runner.record` on the main, also when no main session runs.
+`internal/wait` therefore changes in three places: the start call, its repeat in the scan loop, and the idle rule. The lease, the cursor and the prompt hook stay as they are. The main is woken by today's Stop hook: its wait watches the log, and a hook that sleeps until its next GC looks every 5 s whether the log grew (`internal/cli/main_session.go:1141-1144,1308`) [C]. Telegram goes out when the event is applied, also when no main session runs: `Runner.record` on the main hands it to the detached `hrk __notify`, so the puller never waits for Telegram (`internal/runner/notify.go:20-35,72-85`) [C].
 
 ### 7.2 The watcher on the remote
 
 Phase 4.
 
-The watchers act, they do not only report [C]: `WatchProgress` nudges and then interrupts a stalled agent, the usage-limit watcher switches the agent, `CheckLaunch` fails a dead launch, the lost-runner check fails a task whose agent is gone, and a stale held `done` is released. A prompt that blocks the agent is not answered by any watcher: it is recorded, and becomes `stalled` news when it outlasts its own timeout (`internal/runner/backstop.go:105-121`). None of this runs without a `wait` or a hook on that machine. With the main closed overnight a stalled runner would sit until morning, and its `stalled` event would not exist for the main to pull.
+The watchers act, they do not only report [C]: `WatchProgress` nudges and then interrupts a stalled agent, the usage-limit watcher switches the agent, `CheckLaunch` fails a dead launch, the lost-runner check fails a task whose agent is gone, and a stale held `done` is released. A prompt that blocks the agent is not answered by any watcher: it is `stalled` news at once, or, when it is one that the agent denies by itself after a time, only when it outlasts that time (`internal/runner/backstop.go:105-121`). None of this runs without a `wait` or a hook on that machine. With the main closed overnight a stalled runner would sit until morning, and its `stalled` event would not exist for the main to pull.
 
 So `hrk __watch` runs on the remote, one instance per state folder, with the existing backstop for tasks that have an origin. `__remote spawn`, `feed` and `check` start it. It has the start, exit and upgrade rules of the puller. The feed is a plain log reader.
 
 - **It closes finished runners.** Today `GC` does that, called from the `wait` loop and the Stop hook (`internal/wait/wait.go:423`, `internal/cli/main_session.go:1300-1319`) [C], and neither runs on the remote. So `__watch` runs `GC` for origin tasks and stays alive while `NextGC` reports one due; otherwise every finished task would keep an agent process open there.
+- **It finishes a review that lost its follow-up.** The verdict is written by the follow-up of the reviewer's `done`, and nothing repeats that for a review outside a plan run [C]. So `__watch` repeats it for a `done` origin reviewer without a verdict (phase 11); the existing check for a recorded verdict makes a second run harmless.
 - **It clears a task's watch marks** when that task's watch goroutines return. The backstop marks a task as watched once per `wait` run and never clears the mark (`internal/wait/wait.go:721-764`) [C], because every `wait` builds a new backstop; without the clearing a reopened task is never watched again. The clearing is an option that only `__watch` sets, so an ordinary `wait` keeps today's behaviour.
 - **It sends no Telegram message.** A task with an origin never does so from the remote, also when Telegram is set there.
 
@@ -294,7 +297,7 @@ Phases 3 (the checks), 4 (the units) and 7 (the refusals).
 
 Phases 3 to 5, extended in 10 and 11.
 
-A remote command line is `<absolute hrk path> __remote <verb> <flags>`, with flag values from a fixed character set. No shell syntax and no user text is ever on it. Requests go as one JSON document on stdin. Output files come back as a length-framed stream, not through `tar`.
+A remote command line is `<absolute hrk path> __remote <verb> <flags>`, with flag values from a fixed character set. No shell syntax and no user text is ever on it, nor on the command line of `ssh`. Requests go as one JSON document on stdin. On the remote itself the text then reaches the agent as it does today, as an argument of the local `herdr agent prompt` (`internal/herdr/client.go:353-355`) [C], so other users of that machine can see it in the process list. Output files come back as a length-framed stream, not through `tar`.
 
 The protocol starts at version 1. Each answer is JSON lines on stdout; errors are `{"error": {"code", "message"}}` with a non-zero exit. The protocol range (minimum and maximum) is also in `hrk version --json`, so an upgrade can be checked before it is installed. A phase that adds a verb, a `ctl` action or a request field raises the maximum. A request is decoded strictly: an unknown field or action is the error `unsupported`, never ignored, so an older remote cannot do half of a newer request, such as starting only the writer of a review request.
 
@@ -305,7 +308,7 @@ The protocol starts at version 1. Each answer is JSON lines on stdout; errors ar
 | `spawn` | `--origin <key>`, JSON with the request hash on stdin | Remote task id; the same id on a repeat with the same hash; `refused` otherwise. A request with a review carries two keys and answers two ids, the reviewer's task being queued behind the writer's. A later review of a writer is a spawn request of its own, with its own key and hash and the field that names the writer's key |
 | `feed` | `--main <id> --from <n> --after <hash> --log <id>`, heartbeat lines on stdin | `log-replaced`, or event lines with origin key and end offset, and a keepalive every 10 s |
 | `resolve` | Origin keys and request ids on stdin | For each: `applied` with its result, `refused` from now on, `in progress`, or `unknown` for good |
-| `status` | `--main <id>` | Per origin key, also one whose task is still queued: status, summary, question, decisions, outputs, branch, tip, and the worktree's git state (branch, HEAD, uncommitted and untracked counts) |
+| `status` | `--main <id>` | Per origin key, also one whose task is still queued: status, summary, question, decisions, outputs, branch, tip, the worktree's git state (branch, HEAD, uncommitted and untracked counts), whether the runner is closed, and from phase 11 a reviewer's verdict |
 | `outputs` | `--origin <key> --from <file>:<offset>` | Framed files of the task's `out/`, resumable per file; symbolic links are not followed |
 | `ctl` | `--origin <key> --request <id>` with `send`, `answer`, `peek`, `stop`, `keep`, `cleanup`, `ack-outputs`, and from phase 10 `publish --tip`; JSON on stdin | The result, by the request states of [8.5](#85-commands-on-a-stub) |
 | `audit` | `--main <id>` | Raw offset, type, task id and origin key of every event, without the feed's filter |
@@ -322,8 +325,8 @@ Phase 6; the branch from phase 9.
 The puller applies events one at a time, in remote log order:
 
 1. **Find it in the local log** by its identity. If it is there, go to step 6.
-2. **Fetch what belongs to it.** For `done` and `failed`: the branch (phase 9) and the output files, by the limits of [8.4](#84-transfers).
-3. **Update the stub:** status, summary, question, decisions, outputs.
+2. **Fetch what belongs to it.** For `done` and `failed`: the branch (phase 9) and the output files, by the limits of [8.4](#84-transfers). For `needs-human`: the output files, because a question can name a file that the user must read before the answer. The same holds when the change comes from a `status` reading.
+3. **Update the stub:** status, summary, question, decisions, and outputs under their paths on the main. Files of an earlier report stay on disk, as today; only the list is replaced.
 4. **Append the local event** through `Runner.record`, with the origin fields. That decides `quiet` and sends Telegram, with the stub's stored context.
 5. **Follow up:** queued children are settled as `report` does today; a child of a stub is held first ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held)). When the puller dies here, the existing `SettleWaiting` sweep does it.
 6. **Save the position** in the link file.
@@ -340,10 +343,11 @@ Phases 5 (remote), 6 (main) and 8 (a replaced log).
 
 - **Asking.** The feed is asked `--from <offset> --after <sha256 of the last line applied> --log <id>`. It answers `log-replaced` when the id differs or the bytes before the offset do not end in that line.
 - **Mapping.** Every line carries the origin key. The puller maps by key, never by remote id. An event for a `sent` or `unanswered` link links it on the spot.
-- **A replaced log.** The old position is dropped, every stub is settled from `status`, and only then is the new position saved. A terminal stub never goes back to running because of a status line. A task the remote no longer has fails its stub with "box no longer has this task".
+- **A replaced log.** The old position is dropped, every stub is settled from `status`, and only then is the new position saved. A terminal stub never goes back to running because of a status line; the two exceptions are a request of the main's own ([8.6](#86-send-and-answer-against-the-feed)) and a stub that an older binary ended by hand ([8.5](#85-commands-on-a-stub)). A task the remote no longer has fails its stub with "box no longer has this task".
 - **A lost remote event.** On the remote the task file is the authority and the log may lose a line: the status is written first and the event after (`internal/runner/report.go:123-205`) [C]. So the puller also calls `status` at each connect and every 5 minutes. When the feed is caught up and a stub differs from a terminal or `needs-human` status on two readings at least 10 s apart, the stub is settled from the status, with one line.
 - **A settled link takes no more events** unless the main itself reopened it with `send` or `answer`. Other events for it are counted and reported once.
-- **Bad input.** A malformed or too large line is skipped and counted, and later lines are still read. A line or stream over its limit cuts the feed with one line that names the machine; memory stays bounded.
+- **Bad input, position known.** The remote's `feed` never sends a log line over the line limit; it sends its offset range and the reason instead. The puller skips such a range, and a line that arrives whole and is malformed, counts it, stores the range and moves the position past it. So a reconnect does not meet it again, and later lines are still read.
+- **Bad input, position unknown.** A stream that breaks the limit itself, with a line that does not end or lines without end, does not come from a sound `feed`. The puller cuts it at the limit, so memory stays bounded, keeps its position, and writes one line that names the machine. It reconnects with the pause of [8.8](#88-outages), where no progress for 5 minutes counts as an outage; the same line is not written again until an event was applied.
 
 ### 7.7 Doubts are settled by a verb, not by a snapshot
 
@@ -358,7 +362,7 @@ A doubt is a spawn or a request whose local process is dead or gave up. One that
 | `applied` | The spawn or request took effect | With its result, such as the task id |
 | `refused` | The remote never started it | Recorded, so a command that arrives late does nothing |
 | `in progress` | A request that is `started` with a live process | Ask again |
-| `unknown` | A `send` or `answer` whose process died where nobody can say whether the prompt was typed | Recorded for good, so a late repeat types nothing |
+| `unknown` | A `send` or `answer` that died, or came back with an error, where nobody can say whether the prompt was typed | Recorded for good, so a late repeat types nothing |
 
 ### 7.8 Clocks
 
@@ -376,7 +380,7 @@ Phases 7 (kinds that write no code) and 9 (kinds that write code).
 1. **Check:** protocol ranges overlap; herdr runs; hooks, agent and its login, and the kind are there; lingering and login shell are right. A refusal names the command to run on the machine. Nothing was written yet.
 2. **Allowed repository** ([9.3](remote-runners-security.md#93-what-leaves-the-main)).
 3. **Link `preparing`,** with the spawner's pid and start time.
-4. **Base push** to `refs/hrk/base/<nonce>` in the kit's repository on the remote. The main picks the base commit as it does today. The remote creates that repository with `git init` on first use, in `<repositories folder>/<main id>/<name>-<hash>`. The hash covers the main id and the repository's path on the main, so two mains with a repository of the same name never share a repository, and herdr, which builds its worktree path from the folder name, never uses the same worktree path for both.
+4. **Base push** to `refs/hrk/base/<nonce>` in the kit's repository on the remote. The main picks the base as it does today: `--base`, else origin's default branch as last fetched, else the local main or master, else HEAD (`internal/runner/worktree.go:70-76`) [C]. It resolves that once to a commit, and this one commit is what is checked ([10.4](remote-runners-security.md#104-commits-that-are-not-pushed-yet)), pushed, stored in the link, compared with the result, and published under it. The remote creates that repository with `git init` on first use, in `<repositories folder>/<main id>/<name>-<hash>`. The hash covers the main id and the repository's path on the main, so two mains with a repository of the same name never share a repository, and herdr, which builds its worktree path from the folder name, never uses the same worktree path for both.
 5. **Stub,** then link `sent`.
 6. **`__remote spawn`.** The remote takes the origins lock, writes `reserved` with the request hash, releases the lock, opens or reuses a herdr workspace for the repository (`newTask` requires one), creates the task, and records its id.
 7. **Link `linked`.**
@@ -429,7 +433,7 @@ Phases 6 (outputs), 7 (base), 8 (lifetime limits) and 9 (result).
 
 **What cannot be pushed** [T]. A shallow clone on the main is refused with "run git fetch --unshallow"; the push would be rejected as a shallow update. A partial clone (a promisor remote with a filter) is refused in the same way, because the push would have to download the missing objects first. The repository's `pre-push` hook is not run, so a hook that tests or uploads LFS objects cannot block or redirect the transfer.
 
-**Output copy:** per file, resumable, completed files kept, into the stub's own `out/`. After 3 cut attempts or 5 minutes on one event, the event is applied with "outputs missing, still trying" and the copy continues as pending work. Heartbeats run in their own goroutine.
+**Output copy:** per file, resumable, completed files kept, into the stub's own `out/`. After 3 cut attempts or 5 minutes on one event, the event, a question included, is applied with "outputs missing, still trying" and the copy continues as pending work. Heartbeats run in their own goroutine.
 
 **Result fetch:**
 
@@ -451,7 +455,8 @@ Phases 5 (remote), 7 (main) and 9 (cleanup).
 
 | Command | Behaviour |
 |---|---|
-| `stop` | Sent. While the machine is unreachable it is queued and the command says that the stop is pending; stop is idempotent, so it may be repeated. The stub is `stopped` only after the remote confirmed. A stub that an older binary marked stopped is reconciled: the puller delivers the stop. No note about files in the main's checkout |
+| `stop` | Sent. While the machine is unreachable it is queued and the command says that the stop is pending; stop is idempotent, so it may be repeated. The stub is `stopped` only after the remote confirmed. A stub that an older binary marked stopped is reconciled: its link is not settled, so a puller is started, and it delivers the stop. No note about files in the main's checkout |
+| `report --task` | Refused for every status, before anything is written, naming the machine and `stop`. A stub that an older binary ended or paused this way is reconciled: its status is not the one the puller last wrote, so the puller sets it back from `status`, with one line. Its children carry the human gate, so that binary started none ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held)) |
 | `send`, `answer` | Synchronous, with a request id, and **never queued**, because a message delivered hours late is worse than one that failed. Repeated with the same id inside 30 s, then "it is not known whether box received this", and the puller resolves the request at once |
 | `peek` | Passed through, 15 s limit |
 | `keep`, `keep --off` | Passed through; the close time is computed on the remote |
@@ -461,12 +466,13 @@ Phases 5 (remote), 7 (main) and 9 (cleanup).
 | `focus` | Refused, naming the machine and the remote pane |
 | `sync` | Refused. `usage` is not shown for a stub |
 
-**Request states on the remote:** `started` is recorded before acting, `applied` or `failed` after. A repeat of the same id gets:
+**Request states on the remote:** `started` is recorded before acting, `applied`, `failed` or `unknown` after. For a `send` or `answer`, `failed` means that it was refused before herdr was asked to type. Once herdr was asked, an error of any kind is not `failed`: `Send` and `Answer` can type the prompt and then fail to write the state (`internal/runner/control.go:71-109,195-209`) [C]. Such a request becomes `applied` when its event is in the log, else `unknown`. A repeat of the same id gets:
 
 | Recorded state | Answer to a repeat |
 |---|---|
 | `applied` | `already-applied`, also after `ack-outputs` for its task |
-| `failed` | Runs again |
+| `failed` | Runs again; nothing was typed |
+| `unknown` | `unknown`, and types nothing |
 | `started`, its process alive | `in progress`, and runs nothing. The sender asks again inside its 30 s and then reports "unknown" |
 | `started`, its process dead | `stop`, `keep` and `cleanup` run again. `send` and `answer` answer `unknown`, which `resolve` settles by evidence |
 
@@ -474,18 +480,19 @@ Phases 5 (remote), 7 (main) and 9 (cleanup).
 
 Phases 5 and 7.
 
-The remote writes its `sent` or `answered` event before it answers the command, and waits up to 3 s for the agent's turn (`internal/runner/control.go`, `Send`) [C]. So that event, and even a quick `done`, can reach the puller before the main knows the answer. The remote task may also be done already while the stub on the main is still running. Four rules cover it:
+The remote writes its `sent` or `answered` event before it answers the command, and waits up to 3 s for the agent's turn (`internal/runner/control.go`, `Send`) [C]. So that event, and even a quick `done`, can reach the puller before the main knows the answer. The remote task may also be done already while the stub on the main is still running. Five rules cover it:
 
 1. **Record first.** Before every `send` or `answer`, whatever the stub's status, the main records the request id in the link, with the sender's pid and start time.
 2. **A recorded id always applies.** The remote's event carries the request id. An event whose id is recorded in the link moves a `settled` link back to `linked`, and the events after it apply in order.
 3. **A request in flight is left alone.** The puller resolves a recorded request only after its sender wrote "unknown" or is dead, and `resolve` answers `in progress`, not `refused`, for a request that is `started` with a live process.
-4. **A `send` or `answer` that is `started` with a dead process is never called `refused`.** The remote types the prompt first, reopens the task, writes the event, and only then waits for the turn (`control.go:71`, `:83-103`, `:112`, `:113`) [C], so the state can become `applied` only seconds after the prompt was typed; and on a remote with `KillUserProcesses=yes` the `ctl` process dies with the ssh session when the main gives up. `resolve` therefore decides by evidence: a `sent` or `answered` event with that id in the remote log means `applied`. Without one it answers `unknown` and records that as final.
+4. **A `send` or `answer` that is `started` with a dead process is never called `refused`.** The remote types the prompt first, reopens the task, writes the event, and only then waits for the turn (`control.go:71`, `:83-103`, `:112`, `:113`) [C], so the state can become `applied` only seconds after the prompt was typed; and on a remote with `KillUserProcesses=yes` the `ctl` process dies with the ssh session when the main gives up. `resolve` therefore decides by evidence: a `sent` or `answered` event with that id in the remote log means `applied`. Without one it answers `unknown` and records that as final. A live process that got an error after herdr was asked to type decides in the same way.
+5. **The remote takes the late report.** When the prompt was typed and the reopening did not happen, the remote task is still `done` or `failed`, and today `report` refuses it (`internal/runner/report.go:128-129`) [C]. So for a task with an origin whose last `send` is `started` with a dead process, or `unknown`, the next report from the runner's own session first does what that `send` did not: it sets the task running, writes the `sent` event with the request id, and marks the request `applied`. Then it is handled as any report. This happens once per request, types nothing, and lapses when the runner is closed. A task without such a request refuses the report as today.
 
 **After an `unknown`** the main says "it may have been typed; look with `peek` before you send it again", and reads `status` for that stub at once:
 
 - When the remote task was reopened, the link goes back to `linked` and the stub to running, with one line that says why.
-- When it was not, the prompt may still have been typed in the gap between the typing and the reopening (`control.go:71-103`) [C], and the agent may work on it and report again. So for a settled link the mark `may-reopen` is set. While it is set, events of that stub are applied instead of dropped, the first one moves the link back to `linked`, and a code result is fetched again.
-- The mark is cleared by the next ending event, or when `status` shows that the remote closed the runner, after which nothing can come. Until then it counts in `needsPuller`, so the late event is pulled, and not in `expectsNews`, so the main may report idle.
+- When it was not, the prompt may still have been typed in the gap between the typing and the reopening (`control.go:71-103`) [C], and the agent may work on it and report again, which rule 5 lets in. So for a settled link the mark `may-reopen` is set. While it is set, events of that stub are applied instead of dropped, the first one moves the link back to `linked`, and a code result is fetched again.
+- The mark is cleared by the next ending event, or when `status` shows that the remote closed the runner, after which nothing can come. That also ends it for an agent that never took the prompt. Until then it counts in `needsPuller`, so the late event is pulled, and not in `expectsNews`, so the main may report idle.
 
 A recorded id stays in the link until its event was applied, the request was refused, or that status reading was taken, also after the command itself got its answer. A request resolved as `refused` is removed and changes nothing else.
 
@@ -504,11 +511,13 @@ A review of a remote task runs on the remote, in the writer's checkout, as a loc
 
 **On the main** both stubs exist from the spawn on. The spawn answer and `resolve` return both task ids. The reviewer's link is `linked` with the mark `waiting` while `status` shows its task queued, and its stub stays `starting`. The "starting for 10 minutes" line leaves it out only while the writer is not terminal; a reviewer that is still queued 10 minutes after its writer ended is one news line.
 
+**The verdict comes after the `done`.** The remote writes the reviewer's `done` first, and its follow-up then reads the report and writes `review-verdict` (`internal/runner/report.go:205-206,359-363`, `review.go:305-331`) [C]. So a reviewer's link is not settled by `done`: it stays `linked` until the verdict was applied, from the event or from `status`, whichever comes first, and only once. The watcher makes sure that there is one ([7.2](#72-the-watcher-on-the-remote)). As for a local review, the `done` line is the news, and the verdict updates the stub and is no line of its own (`internal/wait/wait.go:53`) [C].
+
 **A reviewer wrote no code, whatever its kind says.** It carries the writer's kind (`review.go:106`) [C], so every rule that goes by "a kind that writes code" would hit it by mistake. Its stub gets no result fetch, no publish and no pull request; its outputs are copied and acknowledged; and the removal check of [8.3](#83-every-remote-task-gets-a-worktree-and-loses-it-again) skips it, because the checkout belongs to the writer.
 
 **If the remote dies between creating the writer and the reviewer,** a repeat of the same request with the same hash creates the missing reviewer. When the spawner is dead, `resolve` returns the writer's id and refuses the reviewer's key, and its stub fails once with a line that names `review <writer stub>`.
 
-The spawn check also covers the reviewer's agent, which is another harness than the writer's (`review.go:93-97`) [C], so a missing reviewer agent refuses the spawn instead of failing hours later.
+The spawn check also covers the reviewer's agent, so a missing one refuses the spawn instead of failing hours later. The remote picks that agent by today's rule and checks the one it picked: the agent named at spawn, else `review.agent` of its config, else another harness than the writer's when it is installed, else the writer's harness, on another model where the kit knows one (`internal/runner/review.go:48-69`, `internal/harness/review.go:12-34`) [C]. So another harness is preferred, not promised.
 
 ### 8.8 Outages
 
@@ -560,7 +569,7 @@ Each one is named by at least one row of the [matrix](remote-runners-matrix.md).
 | I8 | No credential passes through the kit, and the remote can open no connection to the main. |
 | I9 | Work that exists only on the remote is never deleted before the main has it or the user confirms. |
 | I10 | No hook that a turn waits for uses the network. |
-| I11 | With no machine registered, behaviour and files are the same as today. |
+| I11 | With no machine registered, and no unreleased tip left from a removed one, behaviour and files are the same as today. |
 | I12 | One process per machine applies remote events (the puller, under its lock), in remote log order. |
 | I13 | Watchers on the remote do not depend on a connection to the main. |
 | I14 | The kit never merges, never force-pushes, and never pushes to a publish target outside a machine's prefix. With `git: none` it never contacts origin from the remote. |
@@ -579,10 +588,10 @@ Each one is named by at least one row of the [matrix](remote-runners-matrix.md).
 
 - **Unchanged:** cursor files, the offered mark, the Stop hook lease, the prompt hook, the bridge's lease, batch and receipt, and the news line format for existing types. They read the local log, which stays append-only.
 - **Changed:** the three places in `internal/wait` ([7.1](#71-the-puller-on-the-main)), and two new news types, `machine-unreachable` and `machine-back`. An older process ignores an unknown type and moves on [C], so it would miss those two lines and nothing else.
-- **Older binaries on the main** show pulled news and leave a stub alone, except `stop` and `keep` typed by hand. A stub that one of them stopped is reconciled. A child of a stub stays held.
+- **Older binaries on the main** show pulled news and leave a stub alone, except `stop`, `keep` and `report --task` typed by hand. A stub that one of them stopped or ended is reconciled. A child of a stub stays held.
 - **Schema:** the new fields are optional, no existing file changes its format, and `schemaVersion` is not raised. A stub does not count as a live local runner, so it does not block a migration.
 - **Report contract:** unchanged at version 3. Runners still call the local `hrk report`.
-- **No machine registered:** output and files are the same as today, and no ssh process runs.
+- **No machine registered:** output and files are the same as today, and no ssh process runs. The one thing that outlives the last machine is the hold on its unreleased code.
 
 ### 12.2 Switches
 
@@ -642,7 +651,7 @@ Phases 10 to 14 do not depend on each other. A release happens only on the owner
 
 | Gate | Passes when | If it fails |
 |---|---|---|
-| Design (phase 1) | An independent review has no High or Medium finding, the pull request question of [10.6](remote-runners-security.md#106-the-pull-request) is answered or left open by the owner in writing, and the owner approved | Fix the documents and review again |
+| Design (phase 1) | An independent review has no High or Medium finding; the answer to the pull request question of [10.6](remote-runners-security.md#106-the-pull-request), tried with two accounts, is saved; the owner approved in the issue | Fix the documents and review again. When GitHub refuses the pull request, the owner decides another shape for `full` first |
 | Real agent (phase 2): before any pull request of phase 4 or later is merged | The required steps pass on the real machine, each with saved evidence | Stop; correct the design with the evidence |
 | Each code phase | Review rounds end with no High or Medium finding; `go vet`, `go test -race ./...`, `golangci-lint run` and `goreleaser check` pass; every row of the phase is `shipped`; the manual checklist passed with a test build | Fix and repeat |
 | Soak: after phase 8, before its closing pull request and before phase 9 | One week on one build, behind the flag: 20 or more real tasks, 2 or more real outages over 5 minutes, one sleep of the main, one killed puller, one reboot of the remote, one answered question, no task failed by the link; `machine check --audit` daily with exit 0 and equal counts | Fix, and the week starts again. So does a new build, for any reason |
@@ -651,7 +660,7 @@ Phases 10 to 14 do not depend on each other. A release happens only on the owner
 
 ### 14.3 The real-agent gate
 
-By hand, with today's hrk, on a Linux machine with systemd that is reached over a real network. Each step counts only with its saved output and process lists, before and after.
+By hand, with today's hrk and **a real Claude Code runner logged in to an account of its own**, on a Linux machine with systemd that is reached over a real network. Another agent, or the owner's usual account, does not close the gate. Each step counts only with its saved output and process lists, before and after.
 
 | Step | What to do | Pass when |
 |---|---|---|
@@ -674,7 +683,7 @@ By hand, with today's hrk, on a Linux machine with systemd that is reached over 
 
 **What a failure means.** Steps 3c, 4 or 5: the architecture rests on these; stop and go back to the design. Step 3d: the helpers of [7.3](#73-helpers-on-a-systemd-remote) need another way to start, such as a unit the user installs once. Steps 6 and 7 the other way round (noticed without a `wait`): the watcher can be smaller. Step 7 or 9 not noticed even by `hrk wait`: the lost-runner rule needs another detection. Step 10: push a branch instead of a bare ref, or give the kit's repository a first commit.
 
-**On which machine.** The first choice is a Linux virtual machine with its own address on the LAN, on a second computer. It closes the gate with step 5 recorded as "LAN" and a connection that dies silently in a NAT recorded as "simulated". A rented machine closes it with nothing simulated. A virtual machine on the main's own host can only simulate step 5. A container is a dry run: steps 3c, 5 and 9 do not count there. WSL2 does not count.
+**On which machine.** The owner chose a Linux virtual machine on their Windows laptop, with its own address on the LAN. It closes the gate with step 5 recorded as "LAN" and a connection that dies silently in a NAT recorded as "simulated", once the owner has accepted those two marks. The fallback is a rented machine, which closes it with nothing simulated. A virtual machine on the main's own host can only simulate step 5. A container is a dry run: steps 3c, 5 and 9 do not count there. WSL2 does not count.
 
 ### 14.4 How it is tested
 
@@ -686,7 +695,7 @@ By hand, with today's hrk, on a Linux machine with systemd that is reached over 
 
 ### 14.5 The matrix and the tests
 
-`TestDesignMatrixNamesExistingTests` fails when a `shipped` row names a test that does not exist, and when a `planned` row's tests all exist, so a phase cannot add its tests and forget the table. CI runs the tests of the `shipped` rows and requires a pass for each, so a skipped test and a test that was not built both fail. A test that exists for one operating system has it in its row's Level cell, such as `U (macOS)`, and is required on that system's job. Row IDs do not appear in code, test names or commit messages.
+`TestDesignMatrixNamesExistingTests` fails when a `shipped` row names a test that does not exist, and when a `planned` row's tests all exist, so a phase cannot add its tests and forget the table. A row it cannot read is an error too, never skipped, and so is a test name that two packages hold. CI runs the tests of the `shipped` rows and requires a pass for each, so a skipped test and a test that was not built both fail. A test that exists for one operating system has it in its row's Level cell, such as `U (macOS)`, and is required on that system's job. Row IDs do not appear in code, test names or commit messages.
 
 ### 14.6 Sizes
 
@@ -696,6 +705,7 @@ Phases 3 to 13 are about 7700 production and 14100 test lines, plus or minus 30%
 
 Not part of any phase:
 
+- not publishing a later result that changes `.github/` while the kit's pull request is open ([10.7](remote-runners-security.md#107-when-the-kit-opens-no-pull-request)): a proposal that needs the owner's word;
 - a check that a terminal release does not run under an agent's process tree;
 - a command that publishes again by hand after a failed publish;
 - a cap on the set of unreleased tips;
@@ -721,7 +731,7 @@ Every claim marked **[U]**, and what settles it. A result that contradicts this 
 
 | Claim | Where | Settled by |
 |---|---|---|
-| **The main's login can open a pull request whose head is a fork it does not own, and which workflows start then.** Not tried yet: it needs a second GitHub account, which does not exist. Mode `full` has its present shape only if this works. | [10.6](remote-runners-security.md#106-the-pull-request) | Two accounts and a scratch repository, no machine; as soon as the second account exists, and before phase 10 starts |
+| **The main's login can open a pull request whose head is a fork it does not own, and which workflows start then.** Not tried yet: it needs a second GitHub account, which does not exist. Mode `full` has its present shape only if this works. | [10.6](remote-runners-security.md#106-the-pull-request) | Two accounts and a scratch repository, no machine; as soon as the second account exists, and before this design is approved |
 | The user bus is reachable from a non-interactive ssh command | [7.3](#73-helpers-on-a-systemd-remote) | Gate step 3d |
 | A real agent, its scope and herdr survive the end of every ssh session with lingering and a user service | [7.3](#73-helpers-on-a-systemd-remote), [13](#13-operating-systems) | Gate steps 3a to 3c |
 | A real agent behaves over ssh as the stand-in did | [1](#1-summary) | Gate steps 1, 2 and 4 |

@@ -55,7 +55,7 @@ All [C]. The last column says what this design does. Most rows say "none" becaus
 | Place | Assumption | Change needed |
 |---|---|---|
 | `internal/runner/spawn.go` `newTask` | Needs `HERDR_ENV=1` and `HERDR_WORKSPACE_ID` in its environment, checks the folder with `os.Stat`, and copies the local `CLAUDE_CONFIG_DIR`. | A remote entry command picks the workspace. The local config folder path is never sent. |
-| `spawn.go` `MainOwner`, `checkOwner`, `CallerOwner` | The owner is an absolute path on this machine. | The stub keeps the real owner. The remote task records which main it came from. |
+| `spawn.go` `MainOwner`, `checkOwner`, `CallerOwner` | The owner is a path on this machine, `<label>@<path>` for a labelled main, or `project:<name>` (`internal/runner/spawn.go:464-481,668-703`). | The stub keeps the real owner in whichever form, and news is routed by the whole value, not by the path. The remote task records which main it came from. |
 | `spawn.go` `startDetached`; `launch.go` `Launch` | The launcher is a local child with a local PID. | None on the remote. A stub has no launcher PID. |
 | `launch.go` `openLocation`, `startAgent`, `exportEnv` | Local herdr and a POSIX shell in the pane. | None on Linux and macOS. A blocker for native Windows. |
 | `launch.go` `writeRunnerFiles`, `runnerEnv` | Hook files and the hrk path are local. | None: they are written on the remote. |
@@ -65,7 +65,7 @@ All [C]. The last column says what this design does. Most rows say "none" becaus
 
 | Place | Assumption | Change needed |
 |---|---|---|
-| `internal/runner/worktree.go` `gitOut`, `RepoRoot`, `BranchExists`, `defaultBase` | The repository is a local folder, and `origin/main` was fetched there. | The main picks the base commit and sends it ([8.1](remote-runners.md#81-spawn)). |
+| `internal/runner/worktree.go` `gitOut`, `RepoRoot`, `BranchExists`, `defaultBase` | The repository is a local folder, and `origin/main` was fetched there. | The main picks the base by the same rule, resolves it to one commit and sends that ([8.1](remote-runners.md#81-spawn)). |
 | `worktree_setup.go` `setUpWorktree` | Setup commands run here. | They run on the remote, from the remote's own configuration, and need its toolchain. |
 | `gitstate.go` `gitState` | Reads the checkout when the runner reports. | None on the remote. Its state is mirrored, and the main counts commits itself after the fetch. |
 | `sync.go` `Sync` | Fetches origin and merges into the local worktree. | Refused on a stub. For a local task it refuses unreleased code from a machine ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held)). |
@@ -78,12 +78,12 @@ All [C]. The last column says what this design does. Most rows say "none" becaus
 
 | Place | Assumption | Change needed |
 |---|---|---|
-| `internal/state/store.go` `nextID` | One counter per machine, so two machines both have `t5`. | Never show a remote id as a local one. |
+| `internal/state/store.go` `nextID` | One counter per state folder, so two machines, or two folders on one machine, both have `t5`. | Never show a remote id as a local one. |
 | `internal/fsutil/lock.go` `Lock`; `internal/state/events.go` `Append` | `flock` on a local file system. | None. This is also why sharing the state folder over a network file system is not an option. |
 | `report.go` `report` | Writes the task, then appends the event, on the same disk. | The puller keeps this order. |
-| `report.go` `validateReport` | `--output` paths exist locally and are stored as absolute paths. | Copy the files and rewrite the paths. |
+| `report.go` `validateReport` | `--output` paths exist locally and are stored as absolute paths. | Copy the files and rewrite the paths, for `done`, `failed` and `needs-human`. |
 | `report.go` `After`, `startDependents`, `SettleWaiting` | Dependent tasks are in the same store. | The puller settles the stub's children as `report` does; a child of a stub is held first. |
-| `internal/state/heavy.go` `AcquireHeavy` | Heavy-command slots belong to one machine. | None, and useful: the remote has its own slots. |
+| `internal/state/heavy.go` `AcquireHeavy` | Heavy-command slots belong to one state folder. | None, and useful: the remote has its own slots. Two state folders on one machine do not share theirs. |
 
 ### 4.4 News delivery
 
@@ -97,7 +97,7 @@ All [C]. The last column says what this design does. Most rows say "none" becaus
 | `internal/cli/main_session.go` `runAutoarmHook`, `autoarmServing`, `takeLease` | One Stop hook per owner on this machine, asked to yield with a local signal. | Starts the puller before its idle check. The lease stays as it is. |
 | `internal/cli/main_prompt_news.go` | The UserPromptSubmit hook must finish within 10 s. | None, and it must never use the network. |
 | `internal/cli/main_news.go` `register`, `run`; `internal/harness/hrk-runner.ts` | The pi/omp bridge talks to a local child process. | None. |
-| `internal/runner/notify.go` `record`, `startDetachedNotify` | The reporting process sends Telegram messages. | A task with an origin sends nothing from the remote; the puller goes through `record` on the main. |
+| `internal/runner/notify.go` `record`, `startDetachedNotify` | The process that records an event hands the Telegram message to a detached `hrk __notify`. | A task with an origin sends nothing from the remote; the puller goes through `record` on the main. |
 
 ### 4.5 Control and upkeep
 
