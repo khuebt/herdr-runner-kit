@@ -68,9 +68,9 @@ All [C]. The last column says what this design does. Most rows say "none" becaus
 | `internal/runner/worktree.go` `gitOut`, `RepoRoot`, `BranchExists`, `defaultBase` | The repository is a local folder, and `origin/main` was fetched there. | The main picks the base by the same rule, resolves it to one commit and sends that ([8.1](remote-runners.md#81-spawn)). |
 | `worktree_setup.go` `setUpWorktree` | Setup commands run here. | They run on the remote, from the remote's own configuration, and need its toolchain. |
 | `gitstate.go` `gitState` | Reads the checkout when the runner reports. | None on the remote. Its state is mirrored, and the main counts commits itself after the fetch. |
-| `sync.go` `Sync` | Fetches origin and merges into the local worktree. | Refused on a stub. For a local task it refuses unreleased code from a machine ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held)). |
+| `sync.go` `Sync` | Fetches origin and merges into the local worktree. | Refused on a stub. For a local task it cannot resolve unreleased code from a machine, which is not in that repository ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held)). |
 | `review.go` `SpawnReview`, `prepareReview` | The reviewer opens the writer's checkout. | None on the remote, where the review runs ([8.7](remote-runners.md#87-reviews-run-on-the-remote)). |
-| `report.go` `parentInputs` | An `--after` child starts from the parent's **local** branch. | The branch is fetched before `done` is shown, or the child waits for it. An error, never an empty base. The child is held ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held)). |
+| `report.go` `parentInputs` | An `--after` child starts from the parent's **local** branch. | None: a stub is refused as a parent ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held)). |
 | `cleanup.go` `Cleanable`, `markRemovedOutside` | A missing worktree path means that someone removed it. | **Dangerous for a stub that carries a remote path.** `Worktree` stays empty on a stub. |
 | `cleanup.go` `fetchOrigin`, `defaultBranch` | Local git with local credentials. | None: it runs on the main. |
 
@@ -82,7 +82,7 @@ All [C]. The last column says what this design does. Most rows say "none" becaus
 | `internal/fsutil/lock.go` `Lock`; `internal/state/events.go` `Append` | `flock` on a local file system. | None. This is also why sharing the state folder over a network file system is not an option. |
 | `report.go` `report` | Writes the task, then appends the event, on the same disk. | The puller keeps this order. |
 | `report.go` `validateReport` | `--output` paths exist locally and are stored as absolute paths. | Copy the files and rewrite the paths, for `done`, `failed` and `needs-human`. |
-| `report.go` `After`, `startDependents`, `SettleWaiting` | Dependent tasks are in the same store. | The puller settles the stub's children as `report` does; a child of a stub is held first. |
+| `report.go` `After`, `startDependents`, `SettleWaiting` | Dependent tasks are in the same store. | None: a stub has no children. |
 | `internal/state/heavy.go` `AcquireHeavy` | Heavy-command slots belong to one state folder. | None, and useful: the remote has its own slots. Two state folders on one machine do not share theirs. |
 
 ### 4.4 News delivery
@@ -189,6 +189,8 @@ Two containers with ubuntu:24.04, user `dev`, herdr 0.9.5 and hrk 0.29.0 in both
 | Result | `git fetch ssh://rbox/~/repo2 refs/heads/X:refs/heads/X` | Works; a diverged branch is refused |
 | Outputs | `tar` of `out/` over ssh | Works |
 | Builds | `GOOS`/`GOARCH` builds through `hrk heavy` | linux/arm64 and darwin/arm64 build; windows/amd64 fails |
+
+The quarantine of [9.5](remote-runners-security.md#95-code-from-a-machine-is-held) was tried later, on one host with git 2.43 and three local repositories. A result of commits A and B was fetched into a bare repository that borrows the user's objects. In the user's repository `git worktree add` and `git merge` refused A and B by id ("invalid reference", "not something we can merge"). A file that A added and B removed was missing from the diffstat and present in the list by commit. After every branch that held the base was deleted and `git gc --prune=now` ran, the base ref still kept the quarantine repository whole, and the import by commit id worked.
 
 The git command lines of [9.1](remote-runners-security.md#91-connections-and-keys) and the refusal of a push from a shallow clone were tried with git 2.43.
 
