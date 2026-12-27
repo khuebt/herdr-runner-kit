@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,6 +142,82 @@ func TestUsageByOwner(t *testing.T) {
 	}
 	if _, err := runCLI("usage", "--by", "day"); err == nil {
 		t.Error("--by day was accepted")
+	}
+}
+
+func TestUsageByKind(t *testing.T) {
+	usageState(t)
+	for _, withMain := range []bool{false, true} {
+		args := []string{"usage", "--all", "--by", "kind", "--since", "2026-10-17T00:00:00Z"}
+		want := map[string]string{
+			"KIND":  "TASKS CALLS MAX-CTX SUBAGENTS UNITS",
+			"code":  "2 4 1k 2 3k",
+			"fix":   "1 10 50k 0 100k",
+			"total": "14 50k 2 103k",
+		}
+		if withMain {
+			args = append(args, "--main")
+			want["main"], want["total"] = "1 4 1k 2 3k", "18 50k 4 106k"
+		}
+		out, err := runCLI(args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := usageLines(out); !maps.Equal(got, want) {
+			t.Errorf("main=%v: %v, want %v\n%s", withMain, got, want, out)
+		}
+		out, err = runCLI(append(args, "--json")...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Rows []usageRow `json:"rows"`
+		}
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Rows) != len(want)-2 || got.Rows[0].Kind != "code" || got.Rows[0].Tasks != 2 || got.Rows[0].Task != "" {
+			t.Errorf("main=%v JSON: %s", withMain, out)
+		}
+	}
+}
+
+func TestUsageOtherOwnersNote(t *testing.T) {
+	usageState(t)
+	t.Chdir(t.TempDir()) // an owner of no task
+	run := func(args ...string) string {
+		t.Helper()
+		root := NewRootCommand()
+		var out, errOut bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&errOut)
+		root.SetArgs(append([]string{"usage", "--json"}, args...))
+		if err := root.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		if !json.Valid(out.Bytes()) {
+			t.Errorf("%v stdout: %s", args, out.String())
+		}
+		return errOut.String()
+	}
+	note := func(n int) string {
+		return fmt.Sprintf("note: %d tasks of other owners not counted; use --all\n", n)
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{nil, note(4)},
+		{[]string{"--since", "2026-10-17T00:00:00Z"}, note(3)},
+		{[]string{"--until", "2026-10-16"}, note(1)},
+		{[]string{"--since", "2026-10-18"}, ""},
+		{[]string{"--all"}, ""},
+		{[]string{"t1"}, ""},
+		{[]string{"--owner", "/repo"}, ""},
+	} {
+		if got := run(c.args...); got != c.want {
+			t.Errorf("%v: stderr = %q, want %q", c.args, got, c.want)
+		}
 	}
 }
 
