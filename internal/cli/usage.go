@@ -23,7 +23,7 @@ func newUsageCommand() *cobra.Command {
 	var all, withMain, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "usage [id...]",
-		Short: "Total the token usage of tasks and main sessions, per task or per owner",
+		Short: "Total the token usage of tasks and main sessions, per task, owner or kind",
 		Long: "usage reads the token usage of each task's agent sessions and their subagents from " +
 			"their transcripts, so a running task counts too; a task whose transcript is gone shows " +
 			"the usage stored at its finish. Only Claude runners have usage; the others show -. " +
@@ -31,7 +31,9 @@ func newUsageCommand() *cobra.Command {
 			"mains) and of every project are listed, " +
 			"and --since and --until keep those that finished in the window, or started in it while " +
 			"running. --main adds recorded main sessions, counting supported calls in the window; " +
-			"unsupported main usage stays visible and makes totals partial. " +
+			"unsupported main usage stays visible and makes totals partial. --by kind sums per task " +
+			"kind, with main sessions as the kind main. When tasks in the window are left out only " +
+			"because another owner has them, a note on stderr counts them. " +
 			"UNITS weigh tokens by list-price ratios to an input token: input 1, cache read 0.1, " +
 			"5-minute cache write 1.25, 1-hour cache write 2, output 5. They compare runs; they are " +
 			"not money. MAX-CTX is the largest context one call of the task's own sessions carried.",
@@ -45,8 +47,8 @@ func newUsageCommand() *cobra.Command {
 			if o.to, err = parseWhen(until, now); err != nil {
 				return fmt.Errorf("--until: %w", err)
 			}
-			if by != "task" && by != "owner" {
-				return fmt.Errorf("--by takes task or owner, not %q", by)
+			if by != "task" && by != "owner" && by != "kind" {
+				return fmt.Errorf("--by takes task, owner or kind, not %q", by)
 			}
 			for _, a := range args {
 				id, err := parseTaskID(a)
@@ -67,7 +69,10 @@ func newUsageCommand() *cobra.Command {
 			if !all && owner == "" {
 				o.owner = currentOwner(cmd)
 			}
-			rows := taskUsage(tasks, o)
+			rows, others := taskUsage(tasks, o)
+			if others > 0 && owner == "" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "note: %d tasks of other owners not counted; use --all\n", others)
+			}
 			if withMain {
 				sessions, err := r.Store.ReadMainSessions()
 				if err != nil {
@@ -75,13 +80,16 @@ func newUsageCommand() *cobra.Command {
 				}
 				rows = append(rows, mainUsage(sessions, o)...)
 			}
-			if by == "owner" {
-				rows = byOwner(rows)
+			switch by {
+			case "owner":
+				rows = sumUsage(rows, func(r usageRow) usageRow { return usageRow{Owner: r.Owner} })
+			case "kind":
+				rows = sumUsage(rows, func(r usageRow) usageRow { return usageRow{Kind: r.Kind} })
 			}
 			if asJSON {
 				return printUsageJSON(cmd.OutOrStdout(), rows)
 			}
-			return printUsage(cmd.OutOrStdout(), rows, by == "owner")
+			return printUsage(cmd.OutOrStdout(), rows, by)
 		},
 	}
 	f := cmd.Flags()
@@ -89,7 +97,7 @@ func newUsageCommand() *cobra.Command {
 	f.StringVar(&until, "until", "", "only tasks and main calls up to this time, in --since's forms")
 	f.StringVar(&owner, "owner", "", "only tasks of this main session, such as /repo or review@/repo for a labelled main (default: this main session, else the main repository of the current folder, plus the tasks of every project)")
 	f.BoolVar(&all, "all", false, "tasks of every main session")
-	f.StringVar(&by, "by", "task", "one row per task, or per owner")
+	f.StringVar(&by, "by", "task", "one row per task, owner or kind")
 	f.BoolVar(&withMain, "main", false, "add the recorded main sessions")
 	f.BoolVar(&asJSON, "json", false, "print the rows and the total as JSON")
 	return cmd
@@ -102,15 +110,15 @@ type usageOptions struct {
 	from, to      time.Time
 }
 
-// usageRow is one line of usage: a task, a main session, or an owner's
-// sum. Usage is nil when none could be read.
+// usageRow is one line of usage: a task, a main session, or the sum of an
+// owner or a kind. Usage is nil when none could be read.
 type usageRow struct {
 	Task        string      `json:"task,omitempty"`
 	Kind        string      `json:"kind,omitempty"`
 	Agent       string      `json:"agent,omitempty"`
 	Status      string      `json:"status,omitempty"`
 	Owner       string      `json:"owner"`
-	Tasks       int         `json:"tasks,omitempty"` // in a per-owner row
+	Tasks       int         `json:"tasks,omitempty"` // in a summed row
 	Usage       *task.Usage `json:"usage"`
 	Unsupported int         `json:"unsupported,omitempty"` // main sessions without a usage parser
 }
@@ -119,16 +127,11 @@ type usageRow struct {
 // every repository.
 const mainOwner = "main"
 
-// taskUsage reads the usage of the tasks o selects.
-func taskUsage(tasks []*task.Task, o usageOptions) []usageRow {
-	var rows []usageRow
+// taskUsage reads the usage of the tasks o selects, and counts those in o's
+// window that only their owner leaves out, without reading their transcripts.
+func taskUsage(tasks []*task.Task, o usageOptions) (rows []usageRow, others int) {
 	for _, t := range tasks {
-		switch {
-		case len(o.ids) > 0:
-			if !slices.Contains(o.ids, t.ID) {
-				continue
-			}
-		case !o.all && t.Owner != o.owner && (!o.projects || !task.IsProjectOwner(t.Owner)):
+		if len(o.ids) > 0 && !slices.Contains(o.ids, t.ID) {
 			continue
 		}
 		at := t.FinishedAt
@@ -138,13 +141,17 @@ func taskUsage(tasks []*task.Task, o usageOptions) []usageRow {
 		if (!o.from.IsZero() && at.Before(o.from)) || (!o.to.IsZero() && at.After(o.to)) {
 			continue
 		}
+		if len(o.ids) == 0 && !o.all && t.Owner != o.owner && (!o.projects || !task.IsProjectOwner(t.Owner)) {
+			others++
+			continue
+		}
 		u := runner.ReadUsage(t.Transcripts, time.Time{}, time.Time{})
 		if u == nil {
 			u = t.Usage
 		}
 		rows = append(rows, usageRow{Task: t.ID, Kind: t.Kind, Agent: t.Agent, Status: string(t.Status), Owner: t.Owner, Usage: u})
 	}
-	return rows
+	return rows, others
 }
 
 // mainUsage reads the calls in o's window of each recorded main session.
@@ -172,16 +179,18 @@ func mainUsage(sessions []state.MainSession, o usageOptions) []usageRow {
 	return rows
 }
 
-// byOwner sums rows per owner, in the order owners first appear.
-func byOwner(rows []usageRow) []usageRow {
+// sumUsage sums the rows that share a group, in the order groups first
+// appear. group returns the row that names r's group.
+func sumUsage(rows []usageRow, group func(r usageRow) usageRow) []usageRow {
 	var out []usageRow
-	index := map[string]int{}
+	index := map[usageRow]int{}
 	for _, r := range rows {
-		i, ok := index[r.Owner]
+		g := group(r)
+		i, ok := index[g]
 		if !ok {
 			i = len(out)
-			index[r.Owner] = i
-			out = append(out, usageRow{Owner: r.Owner})
+			index[g] = i
+			out = append(out, g)
 		}
 		out[i].Tasks++
 		out[i].Unsupported += r.Unsupported
@@ -224,7 +233,8 @@ func usageTotal(rows []usageRow) (*task.Usage, int) {
 	return &total, unsupported
 }
 
-func printUsage(out io.Writer, rows []usageRow, owners bool) error {
+func printUsage(out io.Writer, rows []usageRow, by string) error {
+	summed := by != "task"
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	total, unsupported := usageTotal(rows)
 	numbers := func(u *task.Usage) string {
@@ -233,14 +243,18 @@ func printUsage(out io.Writer, rows []usageRow, owners bool) error {
 		}
 		return fmt.Sprintf("%d\t%s\t%d\t%s", u.Calls, task.Count(float64(u.MaxContext)), u.Subagents, task.Count(u.Units))
 	}
-	if owners {
+	if summed {
 		if unsupported > 0 {
-			fmt.Fprintln(w, "OWNER\tTASKS\tSTATUS\tCALLS\tMAX-CTX\tSUBAGENTS\tUNITS")
+			fmt.Fprintf(w, "%s\tTASKS\tSTATUS\tCALLS\tMAX-CTX\tSUBAGENTS\tUNITS\n", strings.ToUpper(by))
 		} else {
-			fmt.Fprintln(w, "OWNER\tTASKS\tCALLS\tMAX-CTX\tSUBAGENTS\tUNITS")
+			fmt.Fprintf(w, "%s\tTASKS\tCALLS\tMAX-CTX\tSUBAGENTS\tUNITS\n", strings.ToUpper(by))
 		}
 		for _, r := range rows {
-			fmt.Fprintf(w, "%s\t%d\t", r.Owner, r.Tasks)
+			name := r.Owner
+			if by == "kind" {
+				name = orDash(r.Kind)
+			}
+			fmt.Fprintf(w, "%s\t%d\t", name, r.Tasks)
 			if unsupported > 0 {
 				fmt.Fprintf(w, "%s\t", orDash(r.Status))
 			}
@@ -253,7 +267,7 @@ func printUsage(out io.Writer, rows []usageRow, owners bool) error {
 		}
 	}
 	status := usageStatus(total, unsupported)
-	if owners {
+	if summed {
 		fmt.Fprint(w, "total\t\t")
 		if unsupported > 0 {
 			fmt.Fprintf(w, "%s\t", status)
