@@ -18,6 +18,11 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race ./...
+      # A skipped test, or one that was not built, must not stand behind a shipped row.
+      - name: Tests of shipped design rows ran and passed
+        run: go test ./internal/archtest/ -count=1 -v -run '^TestShippedMatrixTestsPass$'
+        env:
+          HRK_RUN_SHIPPED_MATRIX_TESTS: "1"
 
   lint:
     runs-on: ubuntu-latest
