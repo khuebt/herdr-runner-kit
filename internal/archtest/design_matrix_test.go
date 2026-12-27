@@ -2,6 +2,7 @@ package archtest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -26,11 +27,16 @@ const designMatrix = "docs/design/remote-runners-matrix.md"
 const runShippedEnv = "HRK_RUN_SHIPPED_MATRIX_TESTS"
 
 var (
-	matrixRow      = regexp.MustCompile(`^\| [A-Z]{2}-[0-9]+ \|`)
-	matrixTestName = regexp.MustCompile("`(Test[A-Za-z0-9_]+)`")
+	matrixID   = regexp.MustCompile(`^[A-Z]{2}-[0-9]+$`)
+	matrixRule = regexp.MustCompile(`^:?-+:?$`)
+	// goTestName matches one entry of a row's list of Go tests.
+	goTestName = regexp.MustCompile("^`(Test[A-Za-z0-9_]+)`$")
+	// looksLikeTest finds a test name where none belongs.
+	looksLikeTest = regexp.MustCompile(`\bTest[A-Z0-9_]\w*`)
 	// goLevel matches the levels that a Go test proves, with the operating
 	// system the test needs, if any.
-	goLevel = regexp.MustCompile(`^[US](?: \((\w+)\))?$`)
+	goLevel     = regexp.MustCompile(`^[US](?: \((\w+)\))?$`)
+	otherLevels = []string{"M", "C", "CI"} // proven by a checklist or a CI job
 )
 
 // designRow is one row of the behaviour matrix.
@@ -40,26 +46,36 @@ type designRow struct {
 	goos       string   // where its tests must pass; empty means the Linux job
 }
 
-// parseMatrix reads the rows of every table and lists the malformed ones.
+// parseMatrix reads the rows of every table and lists what it cannot read, so
+// that a badly written row is an error and never a row that nobody checks.
 func parseMatrix(text string) (rows []designRow, problems []string) {
 	var header []string
 	seen := map[string]bool{}
 	for line := range strings.Lines(text) {
 		line = strings.TrimSpace(line)
-		cells := strings.Split(strings.Trim(line, "|"), " | ")
+		// A table ends at a blank line; until then every line is a row.
+		if line == "" || header == nil && !strings.HasPrefix(line, "|") {
+			header = nil
+			continue
+		}
+		cells := strings.Split(strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|"), "|")
 		for i := range cells {
 			cells[i] = strings.TrimSpace(cells[i])
 		}
-		if strings.HasPrefix(line, "| ID |") {
+		if header == nil && cells[0] == "ID" {
 			header = cells
 			continue
 		}
-		if !matrixRow.MatchString(line) {
+		if !slices.ContainsFunc(cells, func(c string) bool { return !matrixRule.MatchString(c) }) {
 			continue
 		}
 		id := cells[0]
 		fail := func(format string, args ...any) {
 			problems = append(problems, id+": "+fmt.Sprintf(format, args...))
+		}
+		if !matrixID.MatchString(id) {
+			fail("not a row id, in the line %q", line)
+			continue
 		}
 		status, level, test := slices.Index(header, "Status"), slices.Index(header, "Level"), slices.Index(header, "Test")
 		if len(cells) != len(header) || status < 0 || level < 0 || test < 0 {
@@ -75,32 +91,13 @@ func parseMatrix(text string) (rows []designRow, problems []string) {
 		if !slices.Contains([]string{"planned", "shipped", "retired"}, row.status) {
 			fail("unknown status %q", row.status)
 		}
-		for _, m := range matrixTestName.FindAllStringSubmatch(cells[test], -1) {
-			row.tests = append(row.tests, m[1])
+		goos, needsGo, err := parseLevel(cells[level])
+		if err != nil {
+			fail("%v", err)
 		}
-		systems := map[string]bool{}
-		for l := range strings.SplitSeq(cells[level], ", ") {
-			m := goLevel.FindStringSubmatch(l)
-			if m == nil {
-				continue
-			}
-			switch m[1] {
-			case "", "Linux":
-				systems[""] = true
-			case "macOS":
-				systems["darwin"] = true
-			default:
-				fail("unknown operating system in level %q", l)
-			}
-		}
-		if len(systems) > 1 {
-			fail("its tests need two operating systems; split the row")
-		}
-		for goos := range systems {
-			row.goos = goos
-		}
-		if len(systems) > 0 && len(row.tests) == 0 {
-			fail("level %q needs a Go test", cells[level])
+		row.goos = goos
+		if row.tests, err = parseTests(cells[test], needsGo); err != nil {
+			fail("level %q: %v", cells[level], err)
 		}
 		if cells[test] == "" || cells[test] == "-" && row.status == "shipped" {
 			fail("it names no test, checklist or job")
@@ -110,10 +107,77 @@ func parseMatrix(text string) (rows []designRow, problems []string) {
 	return rows, problems
 }
 
-// checkStatus compares each row's status with the tests that exist.
-func checkStatus(rows []designRow, exists func(test string) bool) (problems []string) {
+// parseLevel reads a Level cell: whether a Go test proves the row, and the
+// operating system that test needs. A lone "-" is a row nothing proves yet.
+func parseLevel(cell string) (goos string, needsGo bool, err error) {
+	if cell == "-" {
+		return "", false, nil
+	}
+	systems := map[string]bool{}
+	for l := range strings.SplitSeq(cell, ",") {
+		l = strings.TrimSpace(l)
+		if slices.Contains(otherLevels, l) {
+			continue
+		}
+		m := goLevel.FindStringSubmatch(l)
+		if m == nil {
+			return "", false, fmt.Errorf("unknown level %q", l)
+		}
+		switch m[1] {
+		case "", "Linux":
+			systems[""] = true
+		case "macOS":
+			systems["darwin"] = true
+		default:
+			return "", false, fmt.Errorf("unknown operating system in level %q", l)
+		}
+	}
+	if len(systems) > 1 {
+		return "", true, errors.New("its tests need two operating systems; split the row")
+	}
+	for goos = range systems {
+		needsGo = true
+	}
+	return goos, needsGo, nil
+}
+
+// parseTests reads a Test cell. With needsGo it starts with a comma-separated
+// list of Go tests, each in backquotes; a checklist or a job may follow after
+// a semicolon. Without it the cell names a checklist or a job only.
+func parseTests(cell string, needsGo bool) (tests []string, err error) {
+	rest := cell
+	if needsGo {
+		var list string
+		list, rest, _ = strings.Cut(cell, ";")
+		for name := range strings.SplitSeq(list, ",") {
+			m := goTestName.FindStringSubmatch(strings.TrimSpace(name))
+			if m == nil {
+				return tests, fmt.Errorf("it needs a Go test in backquotes, not %q", strings.TrimSpace(name))
+			}
+			tests = append(tests, m[1])
+		}
+	}
+	if name := looksLikeTest.FindString(rest); name != "" {
+		return tests, fmt.Errorf("%s is not in the list of Go tests", name)
+	}
+	return tests, nil
+}
+
+// checkStatus compares each row's status with the tests that exist; tests maps
+// a test name to the packages that hold it.
+func checkStatus(rows []designRow, tests map[string][]string) (problems []string) {
 	for _, r := range rows {
-		missing := slices.DeleteFunc(slices.Clone(r.tests), exists)
+		var missing []string
+		for _, name := range r.tests {
+			switch pkgs := tests[name]; {
+			case len(pkgs) == 0:
+				missing = append(missing, name)
+			case len(pkgs) > 1 && r.status != "retired":
+				// A row names a test without its package, so a pass in one
+				// package could stand in for a test that did not run in another.
+				problems = append(problems, fmt.Sprintf("%s: %s is in %s; rename one", r.id, name, strings.Join(pkgs, " and ")))
+			}
+		}
 		switch {
 		case r.status == "shipped" && len(missing) > 0:
 			problems = append(problems, fmt.Sprintf("%s: shipped, but there is no %s", r.id, strings.Join(missing, ", ")))
@@ -147,9 +211,15 @@ func goTests(t *testing.T) map[string][]string {
 		if err != nil {
 			return err
 		}
+		pkg := "./" + filepath.ToSlash(dir)
 		for _, decl := range f.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && strings.HasPrefix(fn.Name.Name, "Test") {
-				tests[fn.Name.Name] = append(tests[fn.Name.Name], "./"+filepath.ToSlash(dir))
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+				continue
+			}
+			// Files for different systems may each hold the same test.
+			if name := fn.Name.Name; !slices.Contains(tests[name], pkg) {
+				tests[name] = append(tests[name], pkg)
 			}
 		}
 		return nil
@@ -180,14 +250,14 @@ func readMatrix(t *testing.T) []designRow {
 // a shipped row names tests that exist, and a row whose tests all exist is
 // no longer planned.
 func TestDesignMatrixNamesExistingTests(t *testing.T) {
-	tests := goTests(t)
-	for _, p := range checkStatus(readMatrix(t), func(name string) bool { return tests[name] != nil }) {
+	for _, p := range checkStatus(readMatrix(t), goTests(t)) {
 		t.Errorf("%s: %s", designMatrix, p)
 	}
 }
 
 // notPassed reads `go test -json` output and says, for each name that did not
-// pass, what happened. A skip anywhere inside a test counts against it.
+// pass, what happened. A skip anywhere inside a test counts against it,
+// and only the test itself, not one of its subtests, can pass it.
 func notPassed(events io.Reader, names []string) (map[string]string, error) {
 	passed, bad := map[string]bool{}, map[string]string{}
 	for dec := json.NewDecoder(events); ; {
@@ -200,7 +270,7 @@ func notPassed(events io.Reader, names []string) (map[string]string, error) {
 		name, _, _ := strings.Cut(e.Test, "/")
 		switch e.Action {
 		case "pass":
-			passed[name] = true
+			passed[e.Test] = true
 		case "skip":
 			bad[name] = "skipped " + e.Test
 		case "fail":
@@ -265,7 +335,7 @@ func TestShippedMatrixTestsPass(t *testing.T) {
 
 func TestMatrixChecksFindBadRows(t *testing.T) {
 	const head = "| ID | Status | Level | Test |\n|---|---|---|---|\n"
-	exists := func(name string) bool { return name == "TestHere" || name == "TestAlsoHere" }
+	tests := map[string][]string{"TestHere": {"./a"}, "TestAlsoHere": {"./a"}, "TestTwice": {"./a", "./b"}}
 	for _, c := range []struct{ name, rows, want string }{
 		{"shipped with its tests", "| XX-1 | shipped | U, M | `TestHere`, `TestAlsoHere`; checklist |", ""},
 		{"shipped with a missing test", "| XX-1 | shipped | U | `TestHere`, `TestGone` |", "there is no TestGone"},
@@ -280,11 +350,25 @@ func TestMatrixChecksFindBadRows(t *testing.T) {
 		{"unknown system", "| XX-1 | planned | U (Plan9) | `TestGone` |", "unknown operating system"},
 		{"two systems", "| XX-1 | planned | U, S (macOS) | `TestGone` |", "split the row"},
 		{"repeated id", "| XX-1 | planned | M | a |\n| XX-1 | planned | M | b |", "used twice"},
+		{"extra spaces around the id", "| XX-1  | shipped | U | `TestGone` |", "there is no TestGone"},
+		{"no spaces around the cells", "|XX-1|shipped|U|`TestGone`|", "there is no TestGone"},
+		{"no outer bars", "XX-1 | shipped | U | `TestGone`", "there is no TestGone"},
+		{"broken id", "| XX1 | shipped | U | `TestHere` |", "not a row id"},
+		{"lower-case id", "| xx-1 | shipped | U | `TestHere` |", "not a row id"},
+		{"row outside a table", "\n| XX-1 | shipped | U | `TestHere` |", "does not fit"},
+		{"second test without backquotes", "| XX-1 | shipped | U | `TestHere`, TestGone |", `not "TestGone"`},
+		{"subtest", "| XX-1 | shipped | U | `TestHere`, `TestGone/sub` |", "not \"`TestGone/sub`\""},
+		{"test after the semicolon", "| XX-1 | shipped | U, M | `TestHere`; `TestGone` |", "TestGone is not in the list"},
+		{"levels without a space", "| XX-1 | planned | U,M | checklist |", "needs a Go test"},
+		{"unknown level", "| XX-1 | shipped | X | `TestHere` |", `unknown level "X"`},
+		{"empty level", "| XX-1 | shipped | | checklist |", `unknown level ""`},
+		{"checklist level with a Go test", "| XX-1 | shipped | M | `TestGone` |", "TestGone is not in the list"},
+		{"test in two packages", "| XX-1 | shipped | U | `TestTwice` |", "is in ./a and ./b"},
 		{"missing cell", "| XX-1 | planned | `TestGone` |", "does not fit"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rows, problems := parseMatrix(head + c.rows + "\n")
-			problems = append(problems, checkStatus(rows, exists)...)
+			problems = append(problems, checkStatus(rows, tests)...)
 			got := strings.Join(problems, "\n")
 			if c.want == "" && got != "" || !strings.Contains(got, c.want) {
 				t.Errorf("problems = %q, want %q", got, c.want)
@@ -303,17 +387,19 @@ func TestNotPassedNeedsAPass(t *testing.T) {
 {"Action":"skip","Test":"TestPartly/case"}
 {"Action":"pass","Test":"TestPartly"}
 {"Action":"fail","Test":"TestBroken"}
+{"Action":"pass","Test":"TestUnfinished/case"}
 {"Action":"pass"}
 `
-	got, err := notPassed(strings.NewReader(events), []string{"TestGood", "TestSkipped", "TestPartly", "TestBroken", "TestNotBuilt"})
+	got, err := notPassed(strings.NewReader(events), []string{"TestGood", "TestSkipped", "TestPartly", "TestBroken", "TestUnfinished", "TestNotBuilt"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"TestSkipped":  "skipped TestSkipped",
-		"TestPartly":   "skipped TestPartly/case",
-		"TestBroken":   "failed",
-		"TestNotBuilt": "did not run on " + runtime.GOOS,
+		"TestSkipped":    "skipped TestSkipped",
+		"TestPartly":     "skipped TestPartly/case",
+		"TestBroken":     "failed",
+		"TestUnfinished": "did not run on " + runtime.GOOS,
+		"TestNotBuilt":   "did not run on " + runtime.GOOS,
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("notPassed = %v, want %v", got, want)
