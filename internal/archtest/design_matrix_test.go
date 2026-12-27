@@ -54,7 +54,7 @@ func parseMatrix(text string) (rows []designRow, problems []string) {
 	for line := range strings.Lines(text) {
 		line = strings.TrimSpace(line)
 		// A table ends at a blank line; until then every line is a row.
-		if line == "" || header == nil && !strings.HasPrefix(line, "|") {
+		if line == "" {
 			header = nil
 			continue
 		}
@@ -62,12 +62,20 @@ func parseMatrix(text string) (rows []designRow, problems []string) {
 		for i := range cells {
 			cells[i] = strings.TrimSpace(cells[i])
 		}
-		if header == nil && cells[0] == "ID" {
+		if header == nil && len(cells) > 1 && cells[0] == "ID" {
 			header = cells
 			continue
 		}
 		if !slices.ContainsFunc(cells, func(c string) bool { return !matrixRule.MatchString(c) }) {
+			// The outer bars are optional in Markdown, so the ruled line is
+			// what tells a table with an unknown header from prose.
+			if header == nil && len(cells) > 1 {
+				problems = append(problems, fmt.Sprintf("a table without an ID header, at the line %q", line))
+			}
 			continue
+		}
+		if header == nil && !strings.HasPrefix(line, "|") {
+			continue // prose
 		}
 		id := cells[0]
 		fail := func(format string, args ...any) {
@@ -96,6 +104,9 @@ func parseMatrix(text string) (rows []designRow, problems []string) {
 			fail("%v", err)
 		}
 		row.goos = goos
+		if cells[level] == "-" && row.status == "shipped" {
+			fail(`level "-" proves nothing; name the level that does`)
+		}
 		if row.tests, err = parseTests(cells[test], needsGo); err != nil {
 			fail("level %q: %v", cells[level], err)
 		}
@@ -108,7 +119,8 @@ func parseMatrix(text string) (rows []designRow, problems []string) {
 }
 
 // parseLevel reads a Level cell: whether a Go test proves the row, and the
-// operating system that test needs. A lone "-" is a row nothing proves yet.
+// operating system that test needs. A lone "-" is a row nothing proves yet,
+// which cannot be shipped.
 func parseLevel(cell string) (goos string, needsGo bool, err error) {
 	if cell == "-" {
 		return "", false, nil
@@ -353,6 +365,9 @@ func TestMatrixChecksFindBadRows(t *testing.T) {
 		{"extra spaces around the id", "| XX-1  | shipped | U | `TestGone` |", "there is no TestGone"},
 		{"no spaces around the cells", "|XX-1|shipped|U|`TestGone`|", "there is no TestGone"},
 		{"no outer bars", "XX-1 | shipped | U | `TestGone`", "there is no TestGone"},
+		{"second table without outer bars", "| XX-1 | shipped | U | `TestHere` |\n\nID | Status | Level | Test\n---|---|---|---\nXX-2 | shipped | U | `TestGone`", "XX-2: shipped, but there is no TestGone"},
+		{"table without outer bars or an ID header", "\nId | Status | Level | Test\n---|---|---|---\nXX-1 | shipped | U | `TestGone`", "a table without an ID header"},
+		{"prose with a bar and a rule", "\nID or name | either\n\n---\n", ""},
 		{"broken id", "| XX1 | shipped | U | `TestHere` |", "not a row id"},
 		{"lower-case id", "| xx-1 | shipped | U | `TestHere` |", "not a row id"},
 		{"row outside a table", "\n| XX-1 | shipped | U | `TestHere` |", "does not fit"},
@@ -361,6 +376,8 @@ func TestMatrixChecksFindBadRows(t *testing.T) {
 		{"test after the semicolon", "| XX-1 | shipped | U, M | `TestHere`; `TestGone` |", "TestGone is not in the list"},
 		{"levels without a space", "| XX-1 | planned | U,M | checklist |", "needs a Go test"},
 		{"unknown level", "| XX-1 | shipped | X | `TestHere` |", `unknown level "X"`},
+		{"shipped without a level", "| XX-1 | shipped | - | checklist |", `level "-" proves nothing`},
+		{"planned without a level", "| XX-1 | planned | - | - |", ""},
 		{"empty level", "| XX-1 | shipped | | checklist |", `unknown level ""`},
 		{"checklist level with a Go test", "| XX-1 | shipped | M | `TestGone` |", "TestGone is not in the list"},
 		{"test in two packages", "| XX-1 | shipped | U | `TestTwice` |", "is in ./a and ./b"},
