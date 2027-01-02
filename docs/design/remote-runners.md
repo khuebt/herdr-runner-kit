@@ -5,7 +5,7 @@
 | File | What is in it |
 |---|---|
 | This page | The decisions, state, processes, protocol, tasks, invariants, delivery, and what is still open |
-| [Security](remote-runners-security.md) | Sections 9 and 10: ssh, what leaves the main, what comes back, the hold, the git access modes, and [what the kit cannot do](remote-runners-security.md#109-what-the-kit-cannot-do) |
+| [Security](remote-runners-security.md) | Sections 9 and 10: ssh, what leaves the main, what comes back, the hold, git access, and [what the kit cannot do](remote-runners-security.md#102-what-the-kit-cannot-do) |
 | [Background](remote-runners-background.md) | Sections 3 to 5 and the appendices: what herdr provides, where the kit assumes one machine, the architectures compared, what was tested |
 | [Behaviour matrix](remote-runners-matrix.md) | Every behaviour, its invariant, and the test that proves it |
 
@@ -62,22 +62,17 @@ These are settled. They change only by a new decision, not by a review comment.
 | State stays per machine. The main keeps a stub and pulls the remote log over ssh. | [5](remote-runners-background.md#5-the-architecture-and-what-it-was-chosen-over), [6](#6-state) |
 | An unreachable machine is one news line after 5 minutes. The task is not failed. | [8.8](#88-outages) |
 | Telegram stays simple: messages go through the main's normal news. The remote sends nothing for such a task. | [7.1](#71-the-puller-on-the-main), [7.5](#75-applying-one-event) |
-| The agent account is set per machine; a separate account is advised, and the test machine of the gates has one. The user logs in on the machine. | [9.2](remote-runners-security.md#92-agent-credentials-on-the-remote) |
-| Git access is set per machine: `none` (default), `branch` or `full`. The main alone decides merges. The kit never reads or copies a key. | [10](remote-runners-security.md#10-git-access-modes) |
-| `branch` and `full` publish to a fork owned by the machine's account. Publishing to the real repository (`--same-repo`) is built only on request. | [10.2](remote-runners-security.md#102-the-publish-target) |
-| `branch` and `full` ship for GitHub targets only. A machine may hold several forks, each with its own deploy key behind a host alias. | [10.3](remote-runners-security.md#103-the-key-on-the-machine-is-a-deploy-key-of-the-target) |
-| In `full` the main opens the pull request, so no `gh` login lives on the remote. | [10.6](remote-runners-security.md#106-the-pull-request) |
-| `spawn --pr` is refused when a workflow of the real repository names a runner that is not GitHub's own, and when the workflow files cannot be read. | [10.7](remote-runners-security.md#107-when-the-kit-opens-no-pull-request) |
-| A result that changes files under `.github/` is published as usual, and the kit opens no pull request for it. | [10.7](remote-runners-security.md#107-when-the-kit-opens-no-pull-request) |
-| A code spawn whose base holds commits that are not on the real repository is refused. The consent to publish them is asked once, at a terminal, by `machine repo --url`, and stored per target. `spawn` has no flag for it. | [10.4](remote-runners-security.md#104-commits-that-are-not-pushed-yet) |
-| Nine actions need a terminal. One of them is the release of a result fetched from a machine, so Telegram cannot release it. A Telegram reply still releases a held task, as today. | [9.3](remote-runners-security.md#93-what-leaves-the-main), [9.5](remote-runners-security.md#95-code-from-a-machine-is-held) |
-| Commits fetched from a machine stay in the quarantine repository until `hrk release <stub>` at a terminal. No test of ancestry decides anything. The price, accepted: in mode `none` a result can no longer be merged after only a yes on Telegram. | [9.5](remote-runners-security.md#95-code-from-a-machine-is-held), [8.4](#84-transfers) |
+| The agent account is set per machine. The test machine of the gates logs in to the same Claude account as the main, the one of its `~/.claude` folder. The user logs in on the machine; credentials are never copied. | [9.2](remote-runners-security.md#92-agent-credentials-on-the-remote), [14.3](#143-the-real-agent-gate) |
+| The remote holds no git key. Only git mode `none` ships: the base and the result travel over ssh, and no kit code on the remote contacts origin. The main alone decides merges. The kit never reads or copies a key. | [10](remote-runners-security.md#10-git-access) |
+| Git modes `branch` and `full`, in which a machine publishes its own branch, are not part of this design. | [14.7](#147-left-for-later) |
+| Six actions need a terminal. One of them is the release of a result fetched from a machine, so Telegram cannot release it. A Telegram reply still releases a held task, as today. | [9.3](remote-runners-security.md#93-what-leaves-the-main), [9.5](remote-runners-security.md#95-code-from-a-machine-is-held) |
+| Commits fetched from a machine stay in the quarantine repository until `hrk release <stub>` at a terminal. No test of ancestry decides anything. The price, accepted: a result can no longer be merged after only a yes on Telegram. | [9.5](remote-runners-security.md#95-code-from-a-machine-is-held), [8.4](#84-transfers) |
 | A local `spawn --after <stub>` is refused for good. When the stub is done, the main spawns the next task itself. | [8.2](#82-what-spawn---machine-refuses), [9.5](remote-runners-security.md#95-code-from-a-machine-is-held) |
 | The remote takes no late report. A `send` or `answer` that ends unknown stays unknown, and the user recovers with `peek`, `keep` and `send`. | [8.6](#86-send-and-answer-against-the-feed) |
 | `hrk sync` refuses unreleased code from a machine, with no way to confirm it through. | [9.5](remote-runners-security.md#95-code-from-a-machine-is-held) |
 | `sync` and `usage` on a stub are not built. `--machine` together with `--after` is refused. | [8.2](#82-what-spawn---machine-refuses), [8.5](#85-commands-on-a-stub) |
 | One soak week with real research tasks comes before code tasks. | [14.2](#142-gates) |
-| The first gate is a real Claude runner, with an account of its own, on a real Linux machine, by hand: a virtual machine on the owner's Windows laptop. | [14.3](#143-the-real-agent-gate) |
+| The first gate is a real Claude runner on a real Linux machine, by hand: a virtual machine on the owner's Windows laptop. | [14.3](#143-the-real-agent-gate) |
 
 ## 6. State
 
@@ -109,7 +104,7 @@ send, answer, peek, keep, stop        --ssh-->    hrk __remote ctl, on t4
 Phases 3 to 7.
 
 1. **Machine list**, `machines.json` in the state folder. It is not in `config.yaml`: that file is parsed strictly (`KnownFields(true)` in `internal/config/config.go`) [C], so a new key there would stop every older hrk from starting.
-2. **`internal/remote`** runs ssh with fixed options and a deadline, builds every git and `gh` call of this feature, parses feed lines and reads files.
+2. **`internal/remote`** runs ssh with fixed options and a deadline, builds every git call of this feature, parses feed lines and reads files.
 3. **`hrk __remote <verb>`**, hidden, on the far side ([7.4](#74-the-wire-protocol)).
 4. **`hrk __pull <machine>`**, hidden and detached, on the main ([7.1](#71-the-puller-on-the-main)).
 5. **`hrk __watch`**, hidden and detached, on the remote ([7.2](#72-the-watcher-on-the-remote)).
@@ -128,12 +123,10 @@ Phases 3 to 7.
 | `machine off`, `machine on` | The switch for all machines ([12.2](#122-switches)) | 3 |
 | `machine adopt` | After the state folder was copied to another host: "this is the same main, moved" or "new main" | 3 |
 | `machine repo <name> --allow` | Run in a repository: allows it for that machine | 7 |
-| `machine repo <name> --url <fork>` | Records the publish target of the repository for that machine | 10 |
 | `machine prepare <name>` | Pushes the default branch with no time limit; can be interrupted and repeated | 7 |
 | `machine quarantine <name>`, `--off` | Off for one machine; lifting it needs a terminal | 7 |
 | `machine check <name> --audit` | Proves that no event was lost, doubled or reordered ([8.9](#89-audit)) | 8 |
 | `machine stop-leftover <name> [--main <id>]` | Stops live tasks on the machine that have an origin but no link here | 8 |
-| `machine set <name> --git none\|branch\|full` | Changes the git mode | 10 |
 | `machine upgrade <name>` | Upgrades hrk on the machine ([8.10](#810-upgrading-a-machine)) | 11 |
 
 Names, targets and paths are checked against a fixed character set. A target may not start with `-`. The name `off` is reserved, because the switch file and a machine's folder share one parent.
@@ -149,8 +142,7 @@ An hrk that rewrites a task drops fields it does not know (`internal/state/store
 - the origin key, the state, the spawner's pid and start time, the remote id, the last applied position, and the status the puller last wrote to the stub, which shows when something else changed it;
 - the result branch, its base, the tip that was fetched last and the one that was released last ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held));
 - the Telegram context;
-- the pending requests, each with its id and the sender's pid and start time;
-- from phase 10: the publish state, the pull request's number, the `gh` context, and the checks that are owed.
+- the pending requests, each with its id and the sender's pid and start time.
 
 Per machine:
 
@@ -200,7 +192,7 @@ A stub is: status `starting`, `running`, `needs-human`, or terminal; `Herdr.Pane
 | Machine | Path under the state folder | Content |
 |---|---|---|
 | Main | `main-id` | Random id and the host binding |
-| Main | `machines.json` | Name, uid, ssh target and pinned route, hrk path, repositories folder, git mode, prefix, account label, agent config folders, herdr profile id, allowed repositories, their publish targets and the GitHub account of the main recorded with each target, quarantine |
+| Main | `machines.json` | Name, uid, ssh target and pinned route, hrk path, repositories folder, account label, agent config folders, herdr profile id, allowed repositories, quarantine |
 | Main | `machines/off` | The off switch |
 | Main | `machines/<name>.lock` | The puller's lock |
 | Main | `machines/<name>.links.json` | Format version, links, position, outage timer, tombstones |
@@ -239,7 +231,6 @@ It cannot live in `backstop.scan`, because that code does not run all the time [
 - a reviewer that is `done` has no verdict here yet ([8.7](#87-reviews-run-on-the-remote));
 - an event is half applied;
 - a result or an output is not fetched yet;
-- a publish is pending;
 - a request is pending: stop, cleanup, an acknowledgement of outputs, an unresolved spawn, or a send or answer whose id is still in the link ([8.6](#86-send-and-answer-against-the-feed)).
 
 A result that waits for its release is not on this list: it is on the main.
@@ -257,7 +248,7 @@ It decides puller start, puller exit, `machine remove` and `doctor`. A narrower 
 
 **Upgrade.** Before each applied event and at each heartbeat the puller compares the binary on disk with its own and re-executes the new one.
 
-**Environment.** Built, not inherited: no `HRK_TASK`, no `HRK_ATTEMPT`, no caller's `CLAUDE_CONFIG_DIR`. The Telegram context of a stub (the spawner's `CLAUDE_CONFIG_DIR`, `TELEGRAM_STATE_DIR` and `HRK_TELEGRAM`; the code reads all three, `internal/telegram/creds.go:82-92` [C]) is stored in its link at spawn and used when its events are recorded. `gh` gets an environment of its own ([10.8](remote-runners-security.md#108-which-login-gh-uses-on-the-main)).
+**Environment.** Built, not inherited: no `HRK_TASK`, no `HRK_ATTEMPT`, no caller's `CLAUDE_CONFIG_DIR`. The Telegram context of a stub (the spawner's `CLAUDE_CONFIG_DIR`, `TELEGRAM_STATE_DIR` and `HRK_TELEGRAM`; the code reads all three, `internal/telegram/creds.go:82-92` [C]) is stored in its link at spawn and used when its events are recorded.
 
 **Authentication.** A failed ssh authentication is its own error and its own news line. After 3 in a row the puller exits, so that the next starter's environment (its `SSH_AUTH_SOCK`) is tried, and `spawn --machine` replaces a puller that is failing this way. The link file records that the line was written, until a connection succeeds, so a restarted puller does not write it again.
 
@@ -299,7 +290,7 @@ Phases 3 (the checks), 4 (the units) and 7 (the refusals).
 
 ### 7.4 The wire protocol
 
-Phases 3 to 5, extended in 10 and 11.
+Phases 3 to 5, extended in 11.
 
 A remote command line is `<absolute hrk path> __remote <verb> <flags>`, with flag values from a fixed character set. No shell syntax and no user text is ever on it, nor on the command line of `ssh`. Requests go as one JSON document on stdin. On the remote itself the text then reaches the agent as it does today, as an argument of the local `herdr agent prompt` (`internal/herdr/client.go:353-355`) [C], so other users of that machine can see it in the process list. Output files come back as a length-framed stream, not through `tar`.
 
@@ -307,18 +298,16 @@ The protocol starts at version 1. Each answer is JSON lines on stdout; errors ar
 
 | Verb | Request | Answer |
 |---|---|---|
-| `check` | None. From phase 10, optionally a JSON list of target hosts on stdin | hrk version, protocol minimum and maximum, executable path, OS, herdr state and how it was started, agents and their login state, hooks, kinds, git and its identity, linger, `KillUserProcesses`, user bus, login shell, clock, free disk, kept worktrees, mode of the repositories folder, live origin tasks per main as counts, traces of a `gh` login (not read), and in `branch` and `full`, for each target, the greeting's kind and the real host name behind the target's host |
+| `check` | None | hrk version, protocol minimum and maximum, executable path, OS, herdr state and how it was started, agents and their login state, hooks, kinds, git and its identity, linger, `KillUserProcesses`, user bus, login shell, clock, free disk, kept worktrees, mode of the repositories folder, live origin tasks per main as counts, traces of a git host login (not read) |
 | `repo` | `--main <id> --name <name>` | Absolute repository path, created with `git init` when missing |
 | `spawn` | `--origin <key>`, JSON with the request hash on stdin | Remote task id; the same id on a repeat with the same hash; `refused` otherwise. A request with a review carries two keys and answers two ids, the reviewer's task being queued behind the writer's. A later review of a writer is a spawn request of its own, with its own key and hash and the field that names the writer's key |
 | `feed` | `--main <id> --from <n> --after <hash> --log <id>`, heartbeat lines on stdin | `log-replaced`, or event lines with origin key and end offset, and a keepalive every 10 s |
 | `resolve` | Origin keys and request ids on stdin | For each: `applied` with its result, `refused` from now on, `in progress`, or `unknown` for good |
 | `status` | `--main <id>` | Per origin key, also one whose task is still queued: status, summary, question, decisions, outputs, branch, tip, the worktree's git state (branch, HEAD, uncommitted and untracked counts), the request id stored in the task, and from phase 11 a reviewer's verdict |
 | `outputs` | `--origin <key> --from <file>:<offset>` | Framed files of the task's `out/`, resumable per file; symbolic links are not followed |
-| `ctl` | `--origin <key> --request <id>` with `send`, `answer`, `peek`, `stop`, `keep`, `cleanup`, `ack-outputs`, and from phase 10 `publish --tip`; JSON on stdin | The result, by the request states of [8.5](#85-commands-on-a-stub) |
+| `ctl` | `--origin <key> --request <id>` with `send`, `answer`, `peek`, `stop`, `keep`, `cleanup`, `ack-outputs`; JSON on stdin | The result, by the request states of [8.5](#85-commands-on-a-stub) |
 | `audit` | `--main <id>` | Raw offset, type, task id and origin key of every event, without the feed's filter |
 | `upgrade` (phase 11) | `--to <version>` | Both versions, or a refusal that names the protocol gap |
-
-**A `check` with target hosts is sent only after a plain `check`** showed that the remote's protocol range knows the field. The plain form carries no field, so any remote with the verb answers it. A remote below that range is refused for `branch` and `full` with "upgrade hrk on box".
 
 **The feed ends by itself.** After a network cut the main's side noticed in 12 s with a 3 s keepalive, but the remote process was still running after the reconnect [T]. So the main writes a heartbeat to the feed every 10 s, and the feed ends on stdin EOF, on a write error, or after 45 s without a heartbeat. The puller ends a feed after 30 s without a line and reconnects. The limits are injectable for tests.
 
@@ -385,7 +374,7 @@ Phases 7 (kinds that write no code) and 9 (kinds that write code).
 1. **Check:** protocol ranges overlap; herdr runs; hooks, agent and its login, and the kind are there; lingering and login shell are right. A refusal names the command to run on the machine. Nothing was written yet.
 2. **Allowed repository** ([9.3](remote-runners-security.md#93-what-leaves-the-main)).
 3. **Link `preparing`,** with the spawner's pid and start time.
-4. **Base push** to `refs/hrk/base/<nonce>` in the kit's repository on the remote. For a code task the main also keeps the base under a ref of its own ([6.5](#65-where-things-are-stored)). The main picks the base as it does today: `--base`, else origin's default branch as last fetched, else the local main or master, else HEAD (`internal/runner/worktree.go:70-76`) [C]. It resolves that once to a commit, and this one commit is what is checked ([10.4](remote-runners-security.md#104-commits-that-are-not-pushed-yet)), pushed, stored in the link, compared with the result, and published under it. The remote creates that repository with `git init` on first use, in `<repositories folder>/<main id>/<name>-<hash>`. The hash covers the main id and the repository's path on the main, so two mains with a repository of the same name never share a repository, and herdr, which builds its worktree path from the folder name, never uses the same worktree path for both.
+4. **Base push** to `refs/hrk/base/<nonce>` in the kit's repository on the remote. For a code task the main also keeps the base under a ref of its own ([6.5](#65-where-things-are-stored)). The main picks the base as it does today: `--base`, else origin's default branch as last fetched, else the local main or master, else HEAD (`internal/runner/worktree.go:70-76`) [C]. It resolves that once to a commit, and this one commit is what is pushed, stored in the link and compared with the result. The remote creates that repository with `git init` on first use, in `<repositories folder>/<main id>/<name>-<hash>`. The hash covers the main id and the repository's path on the main, so two mains with a repository of the same name never share a repository, and herdr, which builds its worktree path from the folder name, never uses the same worktree path for both.
 5. **Stub,** then link `sent`.
 6. **`__remote spawn`.** The remote takes the origins lock, writes `reserved` with the request hash, releases the lock, opens or reuses a herdr workspace for the repository (`newTask` requires one), creates the task, and records its id.
 7. **Link `linked`.**
@@ -426,7 +415,7 @@ One removal check does it, called from three places: the watcher's `GC` pass, `a
 
 Until the runner is closed a `send` reopens the task as it does locally. Removing at once would refuse every follow-up message (`internal/runner/control.go:40`) [C].
 
-**A kind that writes code.** Cleanup is refused until the result is on the main, in the quarantine repository or released. As today it removes only what is merged. For a stub that test runs in the quarantine repository, against the commit of the default branch, so a pull request that was merged on GitHub without a release counts too. After a merge it removes the local branch, the kit's refs in both repositories on the main, the remote worktree, the remote branch and the base refs. A result that is neither merged nor released stays until the user deletes it. The remote part is queued while the machine is unreachable. The remote removes a worktree only when its HEAD equals the tip the main names and the tree is clean; anything else needs the user.
+**A kind that writes code.** Cleanup is refused until the result is on the main, in the quarantine repository or released. As today it removes only what is merged. For a stub that test runs in the quarantine repository, on the newest fetched tip and against the commit of the default branch, so a second result that nobody released yet is never taken for merged. After a merge it removes the local branch, the kit's refs in both repositories on the main, the remote worktree, the remote branch and the base refs. A result that is not merged, released or not, stays until the user deletes it. The remote part is queued while the machine is unreachable. The remote removes a worktree only when its HEAD equals the tip the main names and the tree is clean; anything else needs the user.
 
 `machine check` shows the free disk and the number of kept worktrees.
 
@@ -446,7 +435,7 @@ Phases 6 (outputs), 7 (base), 8 (lifetime limits) and 9 (result).
 2. Fetch the one branch into the **quarantine repository** under the state folder, one per repository, as `refs/hrk/result/<stub>`. It borrows the user's object store as an alternate and names only the task's own base as borrowed (`core.alternateRefsPrefixes`) [T], so only the new objects travel, the limit counts only them, and nothing else that the user may delete is needed later. The size limit is watched during the fetch: 2 GB by default, set per machine. It also covers the unpacked size of the tip's tree (the sum of `git ls-tree -r -l`), so a small pack that unpacks to a huge checkout stops here too.
 3. Write the tip into the link.
 
-**The fetch ends there.** Nothing enters the user's repository before a person releases the result ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held)). The commit count, the marks of the `done` line and the publish check are read in the quarantine repository.
+**The fetch ends there.** Nothing enters the user's repository before a person releases the result ([9.5](remote-runners-security.md#95-code-from-a-machine-is-held)). The commit count and the marks of the `done` line are read in the quarantine repository.
 
 A git fetch cannot resume, so the rule of the output copy applies here too: after 3 cut attempts or 5 minutes on one event, `done` is applied with "branch missing, still trying", later events flow, and the fetch goes on as pending work. When the link is up and the fetch itself fails, `done` is shown, loud, says what is missing and where it is, and the fetch is tried again with a growing pause.
 
@@ -523,7 +512,7 @@ A review of a remote task runs on the remote, in the writer's checkout, as a loc
 
 **The verdict is not news.** As for a local review, the `done` line is, and the verdict updates the stub without a line of its own (`internal/wait/wait.go:53`) [C].
 
-**A reviewer wrote no code, whatever its kind says.** It carries the writer's kind (`review.go:106`) [C], so every rule that goes by "a kind that writes code" would hit it by mistake. Its stub gets no result fetch, no publish and no pull request; its outputs are copied and acknowledged; and the removal check of [8.3](#83-every-remote-task-gets-a-worktree-and-loses-it-again) skips it, because the checkout belongs to the writer.
+**A reviewer wrote no code, whatever its kind says.** It carries the writer's kind (`review.go:106`) [C], so every rule that goes by "a kind that writes code" would hit it by mistake. Its stub gets no result fetch; its outputs are copied and acknowledged; and the removal check of [8.3](#83-every-remote-task-gets-a-worktree-and-loses-it-again) skips it, because the checkout belongs to the writer.
 
 **If the remote dies between creating the writer and the reviewer,** a repeat of the same request with the same hash creates the missing reviewer. When the spawner is dead, `resolve` returns the writer's id and refuses the reviewer's key, and its stub fails once with a line that names `review <writer stub>`.
 
@@ -582,15 +571,15 @@ Each one is named by at least one row of the [matrix](remote-runners-matrix.md).
 | I11 | With no machine registered, behaviour and files are the same as today. |
 | I12 | One process per machine applies remote events (the puller, under its lock), in remote log order. |
 | I13 | Watchers on the remote do not depend on a connection to the main. |
-| I14 | The kit never merges, never force-pushes, and never pushes to a publish target outside a machine's prefix. With `git: none` it never contacts origin from the remote. |
-| I15 | A repository is sent to a machine only after it was allowed there, and published only to a recorded target. |
+| I14 | No git call of this feature merges or force-pushes, and the kit never contacts origin from the remote: its repository there has no git remote. |
+| I15 | A repository is sent to a machine only after it was allowed there. The kit publishes it nowhere. |
 | I16 | Everything a remote sends is data: bounded in size, checked against a schema, cleaned, redacted again, and marked with the machine's name. It never chooses a local path or ref. |
 | I17 | A remote command line holds no shell syntax and no user text. |
 | I18 | Every hrk process on the main that has an ssh child kills it when it exits or yields, and no hook waits for the network. |
 | I19 | A commit fetched from a machine stays out of the user's repository until a person releases it with `hrk release <stub>` at a terminal, which imports exactly the commit it showed. So nothing of the kit can check it out, merge it or run it before. No local task waits for a stub. |
 | I20 | Work that can still produce news keeps the main from reporting idle, unless its machine is off or quarantined. All work that still needs the puller, housekeeping included, keeps the puller alive and `machine remove` refused. |
 | I21 | Remote locks are taken in one order, origins before events, with a timeout. |
-| I22 | The remote hrk never runs `gh`. A pull request is opened only by the main, with the login recorded at spawn, for a commit the main fetched and verified on the publish target, and only when neither that commit nor the workflows of the real repository rule it out ([10.7](remote-runners-security.md#107-when-the-kit-opens-no-pull-request)). |
+| I22 | The remote hrk never runs `gh`, and no request of the protocol asks a remote to push to a git host or to open a pull request. |
 
 ## 12. Compatibility and switches
 
@@ -649,28 +638,27 @@ One issue and one pull request per phase. Every phase ships alone, has tests and
 | 7 | `spawn --machine` for research and report tasks; `stop`, `peek`, `send`, `answer`, `keep`; allow, prepare, quarantine | 930 / 1650 | 6 |
 | 8 | Outages and audit. Then the soak week. Then a closing pull request that removes the preview gate | 650 / 1300 | 7 |
 | 9 | Code tasks with `git: none`: fetch into quarantine before `done`, release, cleanup of both sides | 700 / 1350 | 8 and the soak |
-| 10 | `branch` and `full` | 880 / 1600 | 9 |
+| 10 | Nothing: git modes `branch` and `full` are [left for later](#147-left-for-later). The number is kept so that the others do not move | - | - |
 | 11 | Reviews on the remote; `machine upgrade` | 500 / 900 | 9 |
 | 12 | macOS as a remote; the whole suite on macOS CI | 300 / 600 | 9, and a Mac |
 | 13 | WSL2 as a Linux remote | 80 / 120 | 9 |
 | 14 | Native Windows: a decision report | - | 9 |
 
-Phases 10 to 14 do not depend on each other. A release happens only on the owner's word. Until the closing pull request of phase 8 it ships the feature behind the preview flag only.
+Phases 11 to 14 do not depend on each other. A release happens only on the owner's word. Until the closing pull request of phase 8 it ships the feature behind the preview flag only.
 
 ### 14.2 Gates
 
 | Gate | Passes when | If it fails |
 |---|---|---|
-| Design (phase 1) | An independent review has no High or Medium finding; the answer to the pull request question of [10.6](remote-runners-security.md#106-the-pull-request), tried with two accounts, is saved; the owner approved in the issue | Fix the documents and review again. When GitHub refuses the pull request, the owner decides another shape for `full` first |
+| Design (phase 1) | An independent review has no High or Medium finding; the owner approved in the issue | Fix the documents and review again |
 | Real agent (phase 2): before any pull request of phase 4 or later is merged | The required steps pass on the real machine, each with saved evidence | Stop; correct the design with the evidence |
 | Each code phase | Review rounds end with no High or Medium finding; `go vet`, `go test -race ./...`, `golangci-lint run` and `goreleaser check` pass; every row of the phase is `shipped`; the manual checklist passed with a test build | Fix and repeat |
 | Soak: after phase 8, before its closing pull request and before phase 9 | One week on one build, behind the flag: 20 or more real tasks, 2 or more real outages over 5 minutes, one sleep of the main, one killed puller, one reboot of the remote, one answered question, no task failed by the link; `machine check --audit` daily with exit 0 and equal counts | Fix, and the week starts again. So does a new build, for any reason |
-| GitHub checklist (inside phase 10) | With the machine's deploy key GitHub refuses, or makes harmless, every item of row GM-13; with the main's login the pull request opens | The mode does not ship until documented settings stop it |
 | Platform (phases 12, 13) | The real-agent checklist passes on that platform | The platform stays unsupported |
 
 ### 14.3 The real-agent gate
 
-By hand, with today's hrk and **a real Claude Code runner logged in to an account of its own**, on a Linux machine with systemd that is reached over a real network. Another agent, or the owner's usual account, does not close the gate. Each step counts only with its saved output and process lists, before and after.
+By hand, with today's hrk and **a real Claude Code runner**, on a Linux machine with systemd that is reached over a real network. The user logs in on that machine, to the same Claude account as the main; no credential file is copied there. Another agent does not close the gate. Each step counts only with its saved output and process lists, before and after.
 
 | Step | What to do | Pass when |
 |---|---|---|
@@ -701,7 +689,7 @@ By hand, with today's hrk and **a real Claude Code runner logged in to an accoun
 - **Crashes:** the apply loop and the spawn sequence have named stop points, a function field that a test sets to abort there; a new instance on the same folders then recovers. One test at the next level really kills a built puller.
 - **Real ssh in CI:** a helper package `internal/remotetest` (not a `_test.go` file, so other packages can use it) starts `sshd` on a high port with throwaway keys, builds a real `hrk` once per run, puts a fake `herdr` script on the remote side's `PATH`, and runs a TCP proxy that can stall or cut. When `CI` is set and `sshd` is missing, the tests fail instead of skipping. The 30 s and 45 s limits are injectable.
 - **Older binaries:** one CI job builds v0.29.0 and runs its `wait`, `stop` and `keep` against a state folder that holds a stub.
-- **By hand:** one checklist per phase on a real machine, with a test build at a separate path and a separate `HRK_STATE_DIR` on the main, never the user's working installation. The test main session has a Claude config folder of its own, set up by the test build's `hrk setup --claude-config`: the Stop hook holds the absolute path of the binary that installed it (`internal/install/hooks.go:44-50`) [C], so under the usual folder the released hook would run and the changes in `internal/wait` would never be tried. The evidence records the hook's command line and the version of the binary it names. A redacted summary goes into the pull request.
+- **By hand:** one checklist per phase on a real machine, with a test build at a separate path and a separate `HRK_STATE_DIR` on the main, never the user's working installation. The test main session has a Claude config folder of its own, set up by the test build's `hrk setup --claude-config`: the Stop hook holds the absolute path of the binary that installed it (`internal/install/hooks.go:44-50`) [C], so under the usual folder the released hook would run and the changes in `internal/wait` would never be tried. The evidence, also that of the soak week, records the hook's command line and the version of the binary it names. A redacted summary goes into the pull request.
 
 ### 14.5 The matrix and the tests
 
@@ -709,16 +697,15 @@ By hand, with today's hrk and **a real Claude Code runner logged in to an accoun
 
 ### 14.6 Sizes
 
-Phases 3 to 13 are about 7350 production and 13400 test lines, plus or minus 30%. The closest precedent in this repository is #112, durable main news for pi and omp: 2007 production and 2935 test lines for exactly-once delivery with a lease and crash recovery, without a network. Other recent pull requests have 1.4 to 2.8 times as many test lines as production lines. Phase 6 is the largest and the most likely to run over.
+Phases 3 to 13 are about 6500 production and 11800 test lines, plus or minus 30%. The closest precedent in this repository is #112, durable main news for pi and omp: 2007 production and 2935 test lines for exactly-once delivery with a lease and crash recovery, without a network. Other recent pull requests have 1.4 to 2.8 times as many test lines as production lines. Phase 6 is the largest and the most likely to run over.
 
 ### 14.7 Left for later
 
 Not part of any phase:
 
-- not publishing a later result that changes `.github/` while the kit's pull request is open ([10.7](remote-runners-security.md#107-when-the-kit-opens-no-pull-request)): a proposal that needs the owner's word;
+- git modes `branch` and `full`: a machine with a git key of its own that publishes the task's branch, and a pull request opened from it. Deferred by the owner on 2027-01-03: there is one GitHub account, Bitbucket is used too, and the remote holds no git key. They need a design of their own; an earlier draft is in the history of pull request #203;
 - a check that a terminal release does not run under an agent's process tree;
-- a command that publishes again by hand after a failed publish;
-- `--machine` together with `--after`; `sync` and `usage` on a stub; `--same-repo`.
+- `--machine` together with `--after`; `sync` and `usage` on a stub.
 
 ## 15. Set-up from nothing
 
@@ -726,7 +713,7 @@ For a Linux remote.
 
 1. Create an ordinary user and add a public key made for this machine only.
 2. Connect once from a terminal and accept the host key.
-3. Install git, herdr, hrk and the agent program, and run `hrk setup`. Log the agent in on the remote.
+3. Install git, herdr, hrk and the agent program, and run `hrk setup`. Log the agent in on the remote; do not copy a credential file. Put no git key and no login of a git host there: the kit needs none.
 4. With sudo, once: `loginctl enable-linger <user>`. Set herdr up as a user service, so that it starts after a reboot.
 5. On the main: `hrk machine add box --ssh <alias>`, then `hrk machine check box`.
 6. In each repository: `hrk machine repo box --allow`, then `hrk machine prepare box`.
@@ -740,7 +727,6 @@ Every claim marked **[U]**, and what settles it. A result that contradicts this 
 
 | Claim | Where | Settled by |
 |---|---|---|
-| **The main's login can open a pull request whose head is a fork it does not own, and which workflows start then.** Not tried yet: it needs a second GitHub account, which does not exist. Mode `full` has its present shape only if this works. | [10.6](remote-runners-security.md#106-the-pull-request) | Two accounts and a scratch repository, no machine; as soon as the second account exists, and before this design is approved |
 | The user bus is reachable from a non-interactive ssh command | [7.3](#73-helpers-on-a-systemd-remote) | Gate step 3d |
 | A real agent, its scope and herdr survive the end of every ssh session with lingering and a user service | [7.3](#73-helpers-on-a-systemd-remote), [13](#13-operating-systems) | Gate steps 3a to 3c |
 | A real agent behaves over ssh as the stand-in did | [1](#1-summary) | Gate steps 1, 2 and 4 |
@@ -749,9 +735,6 @@ Every claim marked **[U]**, and what settles it. A result that contradicts this 
 | Why `hrk show` on the remote counted 3 commits where 2 were expected, with `refs/remotes/origin/main` also pushed. The design avoids depending on it: the main counts commits after the fetch | [9.4](remote-runners-security.md#94-what-comes-back-is-untrusted) | Gate step 11 |
 | Why `hrk stop --remove-worktree` failed once with `agent_not_ready` | [8.3](#83-every-remote-task-gets-a-worktree-and-loses-it-again) | Gate step 8 |
 | The feed ends within 45 s, and the puller reconnects within about 30 s, on a dead but open connection | [7.4](#74-the-wire-protocol) | Phase 8, row PF-8, and its manual checklist |
-| GitHub greets a deploy key with the repository's name and an account key with the user's name, also for two forks behind two host aliases | [10.3](remote-runners-security.md#103-the-key-on-the-machine-is-a-deploy-key-of-the-target) | GitHub checklist, row GM-13 |
-| A deploy key on a fork of a private repository of a personal account reaches the fork alone | [10.2](remote-runners-security.md#102-the-publish-target) | GitHub checklist |
-| Which workflow files GitHub runs for a pull request from a fork whose branch changes them, and on which runner | [10.7](remote-runners-security.md#107-when-the-kit-opens-no-pull-request), [10.9](remote-runners-security.md#109-what-the-kit-cannot-do) | GitHub checklist |
 | macOS: Remote Login, survival of ssh logout under launchd, the sleep assertion | [13](#13-operating-systems) | Platform gate of phase 12; waits for a Mac |
 | WSL2: hrk and herdr behave as on Linux, memory scopes work, and what survives when it is idle or Windows sleeps | [13](#13-operating-systems) | Platform gate of phase 13 |
 | The line counts of the comparison and of the phases | [5.2](remote-runners-background.md#52-comparison), [14.6](#146-sizes) | Each phase's pull request |
@@ -760,16 +743,14 @@ Every claim marked **[U]**, and what settles it. A result that contradicts this 
 
 Known and accepted. They are not findings.
 
-- The main agent has a shell, so the kit can keep fetched code out of the user's repository but cannot stop an agent that was talked into fetching it by hand, from the quarantine repository or from a fork.
-- In mode `none` every result that is to be merged needs one command at a terminal. A yes on Telegram is not enough.
+- The main agent has a shell, so the kit can keep fetched code out of the user's repository but cannot stop an agent that was talked into fetching it by hand from the quarantine repository.
+- Every result that is to be merged needs one command at a terminal. A yes on Telegram is not enough.
 - A `send` that ends unknown while the agent did get the message leaves that work unreported until the user asks for it again.
 - An older hrk on the main still accepts `--after <stub>` and puts the parent's text into the child's prompt unfenced.
 - A terminal is a hurdle for an agent, not a proof of a person.
-- Every agent on a machine holds that machine's credentials. A reviewer on the remote shares the writer's trust.
-- No git mode makes fetched code safe for CI. A pull request that the main opens starts the repository's `pull_request` workflows at once.
-- The remote's deploy key can move the fork's branch without the kit, also after the pull request was opened.
+- Every agent on a machine holds that machine's credentials, which for the test machine is a login to the main's own Claude account. A reviewer on the remote shares the writer's trust.
+- The main and the test machine share one Claude account, so they reach its usage limit together.
+- Nothing makes fetched code safe for CI once it is pushed.
 - Commit messages written on a remote are text the kit does not change.
-- The key check sees only the key that ssh picks for the target.
-- Nothing is published, and no pull request is opened, while the main is away.
 - What a later phase adds to a matrix row that is already shipped is checked by review, not by a machine.
 - A large repository is slow to push once. Later pushes send only new commits.

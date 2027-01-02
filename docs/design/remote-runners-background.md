@@ -117,7 +117,7 @@ All [C]. The last column says what this design does. Most rows say "none" becaus
 ### 4.6 Accounts, credentials and clocks
 
 - **`CLAUDE_CONFIG_DIR`** is an absolute path that names a Claude account on this machine. The same path on the remote is missing or belongs to another account.
-- **Git credentials** are the user's own on this machine. With `git: none` the remote needs none.
+- **Git credentials** are the user's own on this machine. The remote needs none.
 - **Clocks** are compared in `beforeAttach`, in `CheckLaunch`, and in the keep and GC times. Each comparison is safe on one machine and wrong across two.
 
 ### 4.7 A useful property of stubs
